@@ -38,6 +38,9 @@ pub struct Message {
     /// The model's thinking before the answer; shown folded, never sent back.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reasoning: String,
+    /// An agent answer written in the planning step, awaiting approval.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AnswerVersion {
@@ -67,6 +70,7 @@ impl Message {
             agent_wire: vec![],
             time: now(),
             reasoning: String::new(),
+            plan: false,
         }
     }
     pub fn save_version(&mut self) {

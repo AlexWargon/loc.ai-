@@ -2710,6 +2710,7 @@ impl App {
             CancelEdit,
             Retry(usize),
             Version(usize, usize),
+            ExecutePlan,
         }
         // Discard only the old wheel momentum after an explicit jump. A new
         // wheel event or mouse press gives scrolling back to the user at once.
@@ -2774,11 +2775,15 @@ impl App {
                     for (n,m) in self.store.chats[i].messages.iter().enumerate() {
                         let cacheable = !searching && self.editing.is_none() && !selecting_text
                             && !(self.busy && n+1 == self.store.chats[i].messages.len())
-                            && m.attachments.is_empty() && m.agent_actions.is_empty() && !m.content.is_empty() && !m.content.contains("![");
+                            && m.attachments.is_empty() && m.agent_actions.is_empty() && !m.content.is_empty() && !m.content.contains("![")
+                            // The reasoning card opens and closes, changing the height.
+                            && m.reasoning.is_empty();
                         let signature = if cacheable {
                             use std::hash::{Hash, Hasher};
                             let mut hash = std::collections::hash_map::DefaultHasher::new();
                             (&m.role, &m.content, &m.model_name, m.interrupted, m.versions.len(), m.version_index).hash(&mut hash);
+                            // The plan button shows only on the last plan while plan-first is on.
+                            (m.plan, self.store.chats[i].agent.plan_first && self.store.chats[i].agent.enabled).hash(&mut hash);
                             m.stats.as_ref().map(|s| stats_line(s,s.elapsed_s)).hash(&mut hash);
                             hash.finish()
                         } else { 0 };
@@ -2837,6 +2842,15 @@ impl App {
                                                 ui.add_space(5.0);
                                                 stats_fields(ui,stats);
                                             }
+                                        }
+                                        if m.plan && !self.busy && n+1==self.store.chats[i].messages.len() && self.store.chats[i].agent.enabled && self.store.chats[i].agent.plan_first && !m.content.is_empty() {
+                                            ui.add_space(10.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                let go=egui::Button::new(RichText::new(tr("Выполнить план")).size(theme::size::EMPHASIS).color(colors.bg)).fill(colors.accent).corner_radius(9).min_size(egui::vec2(0.0,34.0));
+                                                if ui.add_enabled(can_reply && !self.connecting, go).on_hover_text(tr("Агент начнёт работу строго по этому плану")).clicked() {action=Some(Action::ExecutePlan);}
+                                                ui.add_space(6.0);
+                                                ui.label(RichText::new(tr("или напишите, что поменять в плане")).size(theme::size::SMALL).color(colors.muted));
+                                            });
                                         }
                                         if m.interrupted && !m.content.is_empty() {ui.label(RichText::new(tr("Ответ прерван; текст сохранён")).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted));}
                                     });
@@ -2922,6 +2936,7 @@ impl App {
             Some(Action::CancelEdit) => self.editing = None,
             Some(Action::Retry(n)) => self.regenerate(n, ctx),
             Some(Action::Version(n, v)) => self.choose_version(n, v),
+            Some(Action::ExecutePlan) => self.execute_plan(ctx),
             None => {}
         }
     }

@@ -40,6 +40,25 @@ pub struct Config {
     /// Experimental: work far past the usual limits, folding the context
     /// into a progress note whenever it fills up.
     pub long_run: bool,
+    /// Plan first: the agent proposes a plan with read-only tools and acts
+    /// only after the user approves it.
+    pub plan_first: bool,
+    /// What this request is for; set per request, never saved.
+    #[serde(skip)]
+    pub phase: Phase,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Phase {
+    #[default]
+    Normal,
+    Plan,
+    Execute,
+}
+/// The message the "Carry out the plan" button sends, in both languages.
+pub const PLAN_APPROVAL: &str = "Выполни этот план.";
+pub fn approves_plan(text: &str) -> bool {
+    let text = text.trim();
+    text == PLAN_APPROVAL || text == crate::i18n::tr(PLAN_APPROVAL)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
@@ -867,6 +886,8 @@ pub mod tests {
                 read_only: false,
                 auto_approve: false,
                 long_run: false,
+                plan_first: false,
+                phase: Phase::Normal,
             };
             Self { root, config }
         }

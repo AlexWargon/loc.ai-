@@ -498,6 +498,19 @@ impl App {
         let message = merge_queued(&std::mem::take(&mut chat.queued));
         self.submit(message, ctx);
     }
+    /// Approves the plan in the last answer: the agent starts working.
+    fn execute_plan(&mut self, ctx: &egui::Context) {
+        let i = self.index();
+        if self.busy || self.connecting || !self.selected_model_ready() {
+            return;
+        }
+        if let Err(error) = self.check_reply(i, &[]) {
+            self.error = Some(error);
+            return;
+        }
+        let text = i18n::tr(agent_tools::PLAN_APPROVAL).to_string();
+        self.submit(Message::new("user", text), ctx);
+    }
     /// Problems that would make a reply in chat `i` fail before it starts.
     fn check_reply(&self, i: usize, attachments: &[crate::attachments::Attachment]) -> Result<(), String> {
         let chat = &self.store.chats[i];
@@ -561,7 +574,14 @@ impl App {
     fn begin_reply(&mut self, choice: ModelChoice, messages: Vec<Message>, ctx: &egui::Context) {
         self.start_reply_tracking();
         self.persist();
-        let config = self.store.chats[self.index()].agent.clone();
+        let i = self.index();
+        let mut config = self.store.chats[i].agent.clone();
+        config.phase = reply_phase(&config, &messages);
+        if let Some(m) = self.store.chats[i].messages.last_mut() {
+            if m.role == "assistant" {
+                m.plan = config.enabled && config.phase == agent_tools::Phase::Plan;
+            }
+        }
         if config.enabled {
             agent::generate(
                 choice,
@@ -1515,6 +1535,19 @@ mod app_tests {
         );
     }
 }
+/// With "plan first" on, a request is a planning step unless the user just
+/// approved the plan (also when that answer is retried).
+fn reply_phase(config: &agent_tools::Config, messages: &[Message]) -> agent_tools::Phase {
+    if !config.enabled || !config.plan_first || config.read_only {
+        return agent_tools::Phase::Normal;
+    }
+    let approved = messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .is_some_and(|m| agent_tools::approves_plan(&m.content));
+    if approved { agent_tools::Phase::Execute } else { agent_tools::Phase::Plan }
+}
 /// Several messages queued during one reply are sent as one, in order.
 fn merge_queued(queued: &[Message]) -> Message {
     let text = queued
@@ -1530,6 +1563,25 @@ fn merge_queued(queued: &[Message]) -> Message {
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+    #[test]
+    fn plan_first_plans_until_the_user_approves() {
+        let mut config = agent_tools::Config { enabled: true, plan_first: true, ..Default::default() };
+        let ask = vec![Message::new("user", "добавь анимации".into())];
+        assert_eq!(reply_phase(&config, &ask), agent_tools::Phase::Plan);
+        let mut approve = ask.clone();
+        approve.push(Message::new("assistant", "1. ...".into()));
+        approve.push(Message::new("user", agent_tools::PLAN_APPROVAL.into()));
+        assert_eq!(reply_phase(&config, &approve), agent_tools::Phase::Execute);
+        // Asking for changes plans again.
+        approve.push(Message::new("assistant", "done".into()));
+        approve.push(Message::new("user", "поменяй шаг 2".into()));
+        assert_eq!(reply_phase(&config, &approve), agent_tools::Phase::Plan);
+        config.plan_first = false;
+        assert_eq!(reply_phase(&config, &ask), agent_tools::Phase::Normal);
+        config.plan_first = true;
+        config.read_only = true;
+        assert_eq!(reply_phase(&config, &ask), agent_tools::Phase::Normal);
+    }
     #[test]
     fn messages_sent_during_a_reply_wait_and_go_out_together() {
         let mut app = crate::app_tests::app();

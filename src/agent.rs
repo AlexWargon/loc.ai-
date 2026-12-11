@@ -169,6 +169,8 @@ const WRAP_UP: &str = "Stop using tools now. Using only what you have already ga
 fn wrap_up_due(round: usize, calls: usize, size: usize, budget: usize) -> bool {
     round + 1 >= MAX_ROUNDS || calls >= MAX_CALLS || size > budget * 9 / 10
 }
+const PLAN_STEP: &str = "PLANNING STEP: change nothing now. Read only what you need (file_outline first, then the exact lines), then answer with a plan: 1) the goal in one sentence; 2) numbered steps, each naming the file, the function or area and the exact change; 3) how you will verify it (the check tool, tests); 4) risks or open questions. Keep it under 300 words and in the user's language. The user will approve the plan or ask for changes; if they ask for changes, answer with the revised plan.";
+const EXECUTE_STEP: &str = "EXECUTION STEP: the user approved the plan in your previous answer. Carry it out step by step and nothing else; every Rust edit is compile-checked automatically. If the plan turns out to be wrong, stop, explain what you found and propose a corrected plan instead of improvising. End with what was done and how it was verified.";
 /// A successful edit of a Rust file in a Cargo project is checked at once.
 fn auto_check_due(action: &Action, project: &str) -> bool {
     action.tool == "edit_file"
@@ -598,6 +600,11 @@ impl Session {
     fn run(&mut self, messages: Vec<Message>) -> Result<bool, String> {
         let root = agent_tools::project(&self.config.project)?;
         self.config.project = root.to_string_lossy().into();
+        if self.config.phase == agent_tools::Phase::Plan {
+            // Planning only reads; the work waits for the user's approval.
+            self.config.read_only = true;
+            self.config.long_run = false;
+        }
         // Thinking spends output tokens before the tool call or answer.
         let max_output = (self.settings.max_tokens as u64)
             .min(self.choice.context / 4)
@@ -621,6 +628,11 @@ impl Session {
                 "Use edit_file to create files or change code, and run_command for tests."
             }
         );
+        let instructions = match self.config.phase {
+            agent_tools::Phase::Normal => instructions,
+            agent_tools::Phase::Plan => format!("{instructions} {PLAN_STEP}"),
+            agent_tools::Phase::Execute => format!("{instructions} {EXECUTE_STEP}"),
+        };
         let mut turns = vec![json!({"role":"system","content":instructions})];
         if !self.settings.system_prompt.trim().is_empty() {
             turns.push(json!({"role":"system","content":self.settings.system_prompt}));
