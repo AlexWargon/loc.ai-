@@ -56,57 +56,210 @@ fn code(ui: &mut egui::Ui, text: &str, id: impl std::hash::Hash) {
             );
         });
 }
+/// Tools that only look at the project; successful runs of them in a row
+/// are folded into one step.
+const READS: [&str; 4] = ["list_files", "read_file", "search_files", "file_outline"];
+fn folds(action: &Action) -> bool {
+    action.state == State::Done && READS.contains(&action.tool.as_str())
+}
+/// What an action works on, short for the row and full for the tooltip.
+pub fn subject(action: &Action) -> (String, String) {
+    let args = &action.arguments;
+    match action.tool.as_str() {
+        "run_command" => {
+            let command = args["command"].as_str().unwrap_or("").trim().to_string();
+            let first = command.lines().next().unwrap_or("");
+            let short: String = first.chars().take(60).collect();
+            let short = if short.len() < command.len() { format!("{short}…") } else { short };
+            (short, command)
+        }
+        "search_files" => {
+            let query = args["query"].as_str().unwrap_or("");
+            (format!("«{query}»"), format!("«{query}» in {}", args["path"].as_str().unwrap_or(".")))
+        }
+        _ => {
+            let path = args["path"].as_str().unwrap_or("");
+            let short = std::path::Path::new(path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty() && path != ".")
+                .unwrap_or_default();
+            (short, path.to_string())
+        }
+    }
+}
+fn status_icon(ui: &mut egui::Ui, state: State) {
+    let colors = theme::current(ui.ctx());
+    let danger = ui.visuals().error_fg_color;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+    let c = rect.center();
+    let p = ui.painter();
+    match state {
+        State::Done => {
+            let stroke = egui::Stroke::new(1.8, colors.green);
+            p.line_segment([c + egui::vec2(-4.5, 0.5), c + egui::vec2(-1.5, 3.5)], stroke);
+            p.line_segment([c + egui::vec2(-1.5, 3.5), c + egui::vec2(4.5, -3.5)], stroke);
+        }
+        State::Failed => {
+            let stroke = egui::Stroke::new(1.8, danger);
+            p.line_segment([c + egui::vec2(-3.5, -3.5), c + egui::vec2(3.5, 3.5)], stroke);
+            p.line_segment([c + egui::vec2(3.5, -3.5), c + egui::vec2(-3.5, 3.5)], stroke);
+        }
+        State::Running | State::Waiting => {
+            p.circle_filled(c, 3.5, colors.accent);
+        }
+        State::Denied | State::Cancelled | State::Undone => {
+            p.line_segment([c + egui::vec2(-3.5, 0.0), c + egui::vec2(3.5, 0.0)], egui::Stroke::new(1.8, colors.muted));
+        }
+    }
+}
+fn details(ui: &mut egui::Ui, action: &Action, n: usize, busy: bool, undo: &mut Option<usize>) {
+    let colors = theme::current(ui.ctx());
+    if action.tool == "edit_file" && action.after.is_some() {
+        code(ui, &diff(action), ("diff", action.id));
+    } else if action.tool == "run_command" {
+        code(ui, action.arguments["command"].as_str().unwrap_or(""), ("command", action.id));
+    } else {
+        ui.label(
+            RichText::new(action.arguments.to_string())
+                .size(theme::size::CAPTION)
+                .color(colors.muted),
+        );
+    }
+    if !action.result.is_empty() {
+        code(ui, &action.result, ("result", action.id));
+    }
+    if !busy
+        && action.tool == "edit_file"
+        && action.state == State::Done
+        && ui.button(tr("Отменить правку")).clicked()
+    {
+        *undo = Some(n);
+    }
+}
+fn step(ui: &mut egui::Ui, action: &Action, n: usize, busy: bool, undo: &mut Option<usize>) {
+    let colors = theme::current(ui.ctx());
+    let danger = ui.visuals().error_fg_color;
+    let id = ui.make_persistent_id(("agent-action", action.id));
+    let (short, full) = subject(action);
+    egui::collapsing_header::CollapsingState::load_with_default_open(
+        ui.ctx(),
+        id,
+        action.state == State::Waiting,
+    )
+    .show_header(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        status_icon(ui, action.state);
+        ui.label(RichText::new(tr(action.label())).size(theme::size::UI).color(colors.text));
+        if !short.is_empty() {
+            ui.add(egui::Label::new(RichText::new(&short).size(theme::size::UI).color(colors.muted)).truncate())
+                .on_hover_text(&full);
+        }
+        if action.state != State::Done {
+            let color = match action.state {
+                State::Failed => danger,
+                State::Running | State::Waiting => colors.accent,
+                _ => colors.muted,
+            };
+            ui.label(RichText::new(tr(action.state.label())).size(theme::size::CAPTION).color(color));
+        }
+    })
+    .body(|ui| details(ui, action, n, busy, undo));
+    // A failure explains itself without opening the step.
+    if action.state == State::Failed {
+        if let Some(line) = action.result.lines().find(|l| !l.trim().is_empty()) {
+            let line = line.trim().trim_start_matches("Tool error:").trim();
+            ui.horizontal(|ui| {
+                ui.add_space(42.0);
+                ui.add(egui::Label::new(RichText::new(line).size(theme::size::CAPTION).color(colors.muted)).wrap());
+            });
+        }
+    }
+}
+/// Agent steps as a compact list with a rail on the left. Consecutive
+/// successful reads fold into one expandable step.
 pub fn cards(ui: &mut egui::Ui, actions: &[Action], busy: bool) -> Option<usize> {
     let colors = theme::current(ui.ctx());
     let mut undo = None;
-    for (n, action) in actions.iter().enumerate() {
-        egui::Frame::new()
-            .fill(colors.surface)
-            .stroke(egui::Stroke::new(1.0, colors.line))
-            .corner_radius(9)
-            .inner_margin(9)
-            .show(ui, |ui| {
-                let path = action.arguments["path"].as_str().unwrap_or("");
-                let title = format!(
-                    "{} {} · {}",
-                    tr(action.label()),
-                    path,
-                    tr(action.state.label())
-                );
-                egui::CollapsingHeader::new(RichText::new(title).size(theme::size::UI))
-                    .id_salt(("agent-action", action.id))
-                    .default_open(action.state == State::Waiting || action.state == State::Failed)
-                    .show(ui, |ui| {
-                        if action.tool == "edit_file" && action.after.is_some() {
-                            code(ui, &diff(action), ("diff", action.id));
-                        } else if action.tool == "run_command" {
-                            code(
-                                ui,
-                                action.arguments["command"].as_str().unwrap_or(""),
-                                ("command", action.id),
-                            );
-                        } else {
-                            ui.label(
-                                RichText::new(action.arguments.to_string())
-                                    .size(theme::size::CAPTION)
-                                    .color(colors.muted),
-                            );
-                        }
-                        if !action.result.is_empty() {
-                            code(ui, &action.result, ("result", action.id));
-                        }
-                        if !busy
-                            && action.tool == "edit_file"
-                            && action.state == State::Done
-                            && ui.button(tr("Отменить правку")).clicked()
-                        {
-                            undo = Some(n);
-                        }
-                    });
-            });
-        ui.add_space(5.0);
-    }
+    let frame = egui::Frame::new()
+        .inner_margin(egui::Margin { left: 14, right: 0, top: 2, bottom: 2 })
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let mut i = 0;
+            while i < actions.len() {
+                let mut j = i;
+                while j < actions.len() && folds(&actions[j]) {
+                    j += 1;
+                }
+                if j - i >= 2 {
+                    let group = &actions[i..j];
+                    let names: Vec<String> = group.iter().map(|a| subject(a).0).filter(|n| !n.is_empty()).collect();
+                    let shown = names.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+                    let rest = names.len().saturating_sub(4);
+                    let id = ui.make_persistent_id(("agent-reads", group[0].id));
+                    egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+                        .show_header(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            status_icon(ui, State::Done);
+                            ui.label(RichText::new(tr("Изучение проекта")).size(theme::size::UI).color(colors.text));
+                            ui.label(RichText::new(group.len().to_string()).size(theme::size::UI).color(colors.muted));
+                            let text = if rest > 0 { format!("{shown} +{rest}") } else { shown };
+                            ui.add(egui::Label::new(RichText::new(text).size(theme::size::UI).color(colors.muted)).truncate())
+                                .on_hover_text(names.join("\n"));
+                        })
+                        .body(|ui| {
+                            for (k, action) in group.iter().enumerate() {
+                                step(ui, action, i + k, busy, &mut undo);
+                            }
+                        });
+                    i = j;
+                } else {
+                    step(ui, &actions[i], i, busy, &mut undo);
+                    i += 1;
+                }
+            }
+        });
+    let rect = frame.response.rect;
+    ui.painter().vline(
+        rect.left() + 1.0,
+        rect.y_range(),
+        egui::Stroke::new(2.0, colors.line),
+    );
     undo
+}
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+    use serde_json::json;
+    fn action(tool: &str, arguments: serde_json::Value, state: State) -> Action {
+        Action {
+            id: 1,
+            tool: tool.into(),
+            arguments,
+            project: String::new(),
+            state,
+            result: String::new(),
+            before: None,
+            after: None,
+        }
+    }
+    #[test]
+    fn steps_show_short_subjects_and_only_successful_reads_fold() {
+        let read = action("read_file", json!({"path":"desktop-src\\src\\ui.rs"}), State::Done);
+        assert_eq!(subject(&read), ("ui.rs".into(), "desktop-src\\src\\ui.rs".into()));
+        let root = action("list_files", json!({"path":"."}), State::Done);
+        assert_eq!(subject(&root).0, "");
+        let search = action("search_files", json!({"query":"fn main"}), State::Done);
+        assert_eq!(subject(&search).0, "«fn main»");
+        let long = "cargo test --offline -- --nocapture --test-threads=1 some::very::long::test::path";
+        let run = action("run_command", json!({"command":long}), State::Done);
+        assert!(subject(&run).0.ends_with('…') && subject(&run).0.chars().count() == 61);
+        assert_eq!(subject(&run).1, long);
+        assert!(folds(&read) && folds(&search));
+        assert!(!folds(&run));
+        assert!(!folds(&action("read_file", json!({"path":"a"}), State::Failed)));
+        assert!(!folds(&action("edit_file", json!({"path":"a"}), State::Done)));
+    }
 }
 impl App {
     pub(super) fn agent_controls(&mut self, ui: &mut egui::Ui) {

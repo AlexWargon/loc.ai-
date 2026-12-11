@@ -643,5 +643,11 @@
   "Скорость генерации текущего ответа, токенов в секунду": "Generation speed of the current reply, tokens per second",
   "Скорость генерации последнего ответа, токенов в секунду": "Generation speed of the last reply, tokens per second",
   "Общая загрузка оперативной памяти компьютера. Обновление раз в 3 с.": "Total RAM use on this computer. Updates every 3 s.",
-  "Загрузка видеопамяти. Strata намеренно занимает почти всю карту; если свободно меньше 1 ГиБ, Windows может начать выгружать видеопамять и генерация замедлится.": "Video memory use. Strata fills most of the card on purpose; with less than 1 GiB free, Windows may start paging video memory and generation slows down."
+  "Загрузка видеопамяти. Strata намеренно занимает почти всю карту; если свободно меньше 1 ГиБ, Windows может начать выгружать видеопамять и генерация замедлится.": "Video memory use. Strata fills most of the card on purpose; with less than 1 GiB free, Windows may start paging video memory and generation slows down.",
+  "скорость": "speed",
+  "время": "time",
+  "токенов": "tokens",
+  "первый токен": "first token",
+  "Скорость измерена программой: сервер её не сообщил.": "Speed measured by the app: the server did not report it.",
+  "Изучение проекта": "Exploring the project"
 }

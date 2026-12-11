@@ -81,6 +81,48 @@ fn stats_line(s: &GenerationStats, elapsed: f64) -> String {
         "{speed} · {elapsed:.1} s · {output}{ttft}{omitted}"
     )
 }
+/// Reply statistics as labelled fields: caption above, value below.
+fn stats_fields(ui: &mut egui::Ui, s: &GenerationStats) {
+    let colors = theme::current(ui.ctx());
+    let mut fields: Vec<(&str, String)> = vec![];
+    if let Some(v) = s.tokens_per_s {
+        fields.push((tr("скорость"), lformat!("{v:.1} т/с", "{v:.1} t/s")));
+    }
+    if s.elapsed_s > 0.0 {
+        fields.push((tr("время"), lformat!("{:.1} с", "{:.1} s", s.elapsed_s)));
+    }
+    if let Some(v) = s.output_tokens {
+        fields.push((tr("токенов"), v.to_string()));
+    }
+    if let Some(v) = s.ttft_s {
+        fields.push((tr("первый токен"), lformat!("{v:.2} с", "{v:.2} s")));
+    }
+    let response = ui
+        .horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(22.0, 6.0);
+            for (label, value) in &fields {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new(*label).font(theme::figures(theme::size::CAPTION)).color(colors.muted));
+                    ui.label(RichText::new(value).font(theme::figures(theme::size::UI)).color(colors.text));
+                });
+            }
+        })
+        .response;
+    if s.speed_source == "client" {
+        response.on_hover_text(tr("Скорость измерена программой: сервер её не сообщил."));
+    }
+    if let Some(n) = s.omitted_messages.filter(|n| *n > 0) {
+        ui.label(
+            RichText::new(lformat!(
+                "Ранних сообщений вне контекста: {n}",
+                "Earlier messages left out of context: {n}"
+            ))
+            .size(theme::size::CAPTION)
+            .color(colors.accent),
+        );
+    }
+}
 fn section(ui: &mut egui::Ui, title: &str) {
     let colors = theme::current(ui.ctx());
     ui.add_space(17.0);
@@ -2510,7 +2552,6 @@ impl App {
                     });
                     return;
                 }
-                crate::motion::track_messages(ctx, self.store.active, self.store.chats[i].messages.len());
                 let scroll=egui::ScrollArea::vertical().id_salt(("thread",self.store.active))
                     .auto_shrink([false,false]).stick_to_bottom(!searching).show(ui, |ui| {
                     let available = ui.available_width();
@@ -2523,8 +2564,7 @@ impl App {
                     geometry.prepare(full, self.store.settings.font_size, ctx.pixels_per_point(), i18n::english(), self.busy, can_reply, self.store.chats[i].messages.len());
                     let selecting_text = ctx.input(|i| i.pointer.any_down() && i.pointer.press_origin().is_some_and(|p| ui.clip_rect().contains(p)));
                     for (n,m) in self.store.chats[i].messages.iter().enumerate() {
-                        let appear = crate::motion::message_progress(ctx, self.store.active, n);
-                        let cacheable = appear >= 1.0 && !searching && self.editing.is_none() && !selecting_text
+                        let cacheable = !searching && self.editing.is_none() && !selecting_text
                             && !(self.busy && n+1 == self.store.chats[i].messages.len())
                             && m.attachments.is_empty() && m.agent_actions.is_empty() && !m.content.is_empty() && !m.content.contains("![");
                         let signature = if cacheable {
@@ -2536,10 +2576,6 @@ impl App {
                         } else { 0 };
                         if cacheable && geometry.skip(ui, n, signature) { continue; }
                         let rendered = ui.push_id((self.store.active,n), |ui| {
-                            if appear < 1.0 {
-                                ui.multiply_opacity(appear);
-                                ui.add_space((1.0 - appear) * 14.0);
-                            }
                             let user = m.role == "user";
                             let streaming = self.busy && n+1 == self.store.chats[i].messages.len();
                             let max_width = if user { (full * 0.78).min(660.0) } else if self.store.settings.transcript_width > 0.0 { full * 0.94 } else { (full * 0.94).min(920.0) };
@@ -2587,7 +2623,7 @@ impl App {
                                         if let Some(stats)=&m.stats {
                                             if !self.busy || n+1<self.store.chats[i].messages.len() {
                                                 ui.add_space(5.0);
-                                                ui.label(RichText::new(stats_line(stats,stats.elapsed_s)).font(theme::figures((self.store.settings.font_size-3.0).clamp(theme::size::UI,theme::size::TITLE))).color(colors.muted));
+                                                stats_fields(ui,stats);
                                             }
                                         }
                                         if m.interrupted && !m.content.is_empty() {ui.label(RichText::new(tr("Ответ прерван; текст сохранён")).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted));}
