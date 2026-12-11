@@ -255,8 +255,8 @@ impl ImageViewer {
             .backdrop_color(egui::Color32::from_black_alpha(190))
             .show(ctx, |ui| {
                 ui.set_width(size.x);
-                ui.style_mut().text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
-                ui.style_mut().text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+                ui.style_mut().text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(theme::size::UI));
+                ui.style_mut().text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(theme::size::UI));
                 ui.horizontal(|ui| {
                     ui.add_sized([ui.available_width() - 42.0, 30.0], egui::Label::new(RichText::new(&self.name).strong()).truncate()).on_hover_text(&self.name);
                     close |= ui.add_sized([30.0, 30.0], egui::Button::new("×").frame(false)).on_hover_text(tr("Закрыть изображение · Esc")).clicked();
@@ -297,12 +297,12 @@ impl ImageViewer {
                     let image_rect = egui::Rect::from_center_size(rect.center() + self.pan, self.original * self.zoom);
                     painter.image(self.texture.as_ref().unwrap().id(), image_rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                 } else if let Some(error) = &self.error {
-                    painter.text(rect.center(), egui::Align2::CENTER_CENTER, tr("Не удалось открыть изображение"), egui::FontId::proportional(16.0), colors.text);
+                    painter.text(rect.center(), egui::Align2::CENTER_CENTER, tr("Не удалось открыть изображение"), egui::FontId::proportional(theme::size::EMPHASIS), colors.text);
                     response.on_hover_text(tr(error));
                 } else {
                     ui.put(egui::Rect::from_center_size(rect.center(), egui::vec2(30.0, 30.0)), egui::Spinner::new());
                 }
-                ui.add(egui::Label::new(RichText::new(tr("Колесо — масштаб · перетаскивание — перемещение · двойной клик — вписать / увеличить")).size(13.0).color(colors.muted)).wrap());
+                ui.add(egui::Label::new(RichText::new(tr("Колесо — масштаб · перетаскивание — перемещение · двойной клик — вписать / увеличить")).size(theme::size::SMALL).color(colors.muted)).wrap());
             });
         if self.zoom != previous_zoom {
             ctx.request_repaint();

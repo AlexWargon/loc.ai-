@@ -84,7 +84,7 @@ fn stats_line(s: &GenerationStats, elapsed: f64) -> String {
 fn section(ui: &mut egui::Ui, title: &str) {
     let colors = theme::current(ui.ctx());
     ui.add_space(17.0);
-    ui.label(RichText::new(title).size(14.0).strong().color(colors.text));
+    ui.label(RichText::new(title).size(theme::size::UI).strong().color(colors.text));
     ui.add_space(5.0);
 }
 fn disclosure(ui: &mut egui::Ui, id: &str, title: &str, body: impl FnOnce(&mut egui::Ui)) {
@@ -93,7 +93,7 @@ fn disclosure(ui: &mut egui::Ui, id: &str, title: &str, body: impl FnOnce(&mut e
         ui.spacing_mut().interact_size.y = 28.0;
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.spacing_mut().button_padding.y = 4.0;
-        egui::CollapsingHeader::new(RichText::new(title).size(14.0).color(colors.text))
+        egui::CollapsingHeader::new(RichText::new(title).size(theme::size::UI).color(colors.text))
             .id_salt(id)
             .default_open(false)
             .show(ui, |ui| {
@@ -110,7 +110,7 @@ fn metric_row(ui: &mut egui::Ui, label: &str, value: &str, prominent: bool) -> e
     let colors = theme::current(ui.ctx());
     let width = ui.available_width().max(1.0);
     let gap = 12.0_f32.min(width * 0.1);
-    let font = egui::FontId::proportional(if prominent { 19.0 } else { 14.0 });
+    let font = theme::figures(if prominent { theme::size::TITLE } else { theme::size::UI });
     let natural = ui
         .painter()
         .layout_no_wrap(value.into(), font.clone(), colors.text);
@@ -127,7 +127,7 @@ fn metric_row(ui: &mut egui::Ui, label: &str, value: &str, prominent: bool) -> e
     );
     let label = ui.painter().layout(
         label.into(),
-        egui::FontId::proportional(14.0),
+        egui::FontId::proportional(theme::size::UI),
         colors.muted,
         (width - gap - value_width).max(1.0),
     );
@@ -203,7 +203,7 @@ fn flat_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response 
         rect.left_center() + egui::vec2(10.0, 0.0),
         egui::Align2::LEFT_CENTER,
         text,
-        egui::FontId::proportional(16.0),
+        egui::FontId::proportional(theme::size::EMPHASIS),
         colors.text,
     );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -516,7 +516,7 @@ fn composer_button(
                 egui::pos2(rect.left() + 35.0, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 label,
-                egui::FontId::proportional(15.0),
+                egui::FontId::proportional(theme::size::EMPHASIS),
                 color,
             );
         }
@@ -592,7 +592,7 @@ fn attachment_cards(
                                         22.0,
                                     ],
                                     egui::Label::new(
-                                        RichText::new(&file.name).size(14.0).color(colors.text),
+                                        RichText::new(&file.name).size(theme::size::UI).color(colors.text),
                                     )
                                     .truncate(),
                                 )
@@ -606,7 +606,7 @@ fn attachment_cards(
                                     remove = Some(index);
                                 }
                             });
-                            ui.label(RichText::new(file.summary()).size(12.0).color(
+                            ui.label(RichText::new(file.summary()).size(theme::size::CAPTION).color(
                                 if file.truncated {
                                     colors.accent
                                 } else {
@@ -621,7 +621,7 @@ fn attachment_cards(
                                         .show(ui, |ui| {
                                             ui.add(
                                                 egui::Label::new(
-                                                    RichText::new(&file.text).size(13.0),
+                                                    RichText::new(&file.text).size(theme::size::SMALL),
                                                 )
                                                 .wrap()
                                                 .selectable(true),
@@ -758,7 +758,7 @@ impl App {
                             let title = ui.add_sized(
                                 [85.0, 27.0],
                                 egui::Label::new(
-                                    RichText::new("loc.ai").size(13.0).color(colors.muted),
+                                    RichText::new("loc.ai").size(theme::size::SMALL).color(colors.muted),
                                 )
                                 .sense(egui::Sense::click_and_drag()),
                             );
@@ -779,7 +779,7 @@ impl App {
                                 } else {
                                     tr("Модель выключена")
                                 })
-                                .size(13.0)
+                                .size(theme::size::SMALL)
                                 .color(colors.text),
                             );
                             let label = if self.ready {
@@ -795,7 +795,7 @@ impl App {
                                 .add_sized(
                                     [name_width, 27.0],
                                     egui::Label::new(
-                                        RichText::new(&label).size(13.0).color(colors.muted),
+                                        RichText::new(&label).size(theme::size::SMALL).color(colors.muted),
                                     )
                                     .truncate()
                                     .sense(egui::Sense::click_and_drag()),
@@ -813,7 +813,7 @@ impl App {
                                         }
                                         _ => tr("ОЗУ — · VRAM —").into(),
                                     };
-                                ui.label(RichText::new(memory).size(13.0).color(colors.muted))
+                                ui.label(RichText::new(memory).size(theme::size::SMALL).color(colors.muted))
                                     .on_hover_text(tr("Общая загрузка памяти компьютера"));
                             }
                             self.model_power_button(ui, ctx, false);
@@ -898,7 +898,7 @@ impl App {
                     [width, 28.0],
                     egui::Label::new(
                         RichText::new(format!("⠿  {title}"))
-                            .size(14.0)
+                            .size(theme::size::UI)
                             .color(colors.muted),
                     )
                     .truncate()
@@ -1120,7 +1120,7 @@ impl App {
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 label,
-                egui::FontId::proportional(15.0),
+                egui::FontId::proportional(theme::size::EMPHASIS),
                 colors.text,
             );
         }
@@ -1153,7 +1153,7 @@ impl App {
                         .add_enabled(
                             !self.busy,
                             egui::Button::new(
-                                RichText::new(tr("Восстановить удалённый чат")).size(12.0),
+                                RichText::new(tr("Восстановить удалённый чат")).size(theme::size::CAPTION),
                             )
                             .frame(false),
                         )
@@ -1183,7 +1183,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.label(
                     RichText::new("loc.ai")
-                        .size(20.0)
+                        .font(theme::figures(theme::size::TITLE))
                         .strong()
                         .color(colors.text),
                 );
@@ -1204,7 +1204,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(tr("Разговоры"))
-                    .size(15.0)
+                    .size(theme::size::EMPHASIS)
                     .color(colors.muted),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1223,7 +1223,7 @@ impl App {
         ui.add(
             egui::TextEdit::singleline(&mut self.search)
                 .hint_text(tr("Поиск по чатам и сообщениям"))
-                .font(egui::FontId::proportional(14.0))
+                .font(egui::FontId::proportional(theme::size::UI))
                 .margin(egui::vec2(10.0, 8.0))
                 .desired_width(f32::INFINITY),
         );
@@ -1262,7 +1262,7 @@ impl App {
                                     ui.add_sized(
                                         [button_width, 37.0],
                                         egui::Button::new(
-                                            RichText::new(title).size(14.0).color(colors.text),
+                                            RichText::new(title).size(theme::size::UI).color(colors.text),
                                         )
                                         .fill(if c.id == active {
                                             colors.selection
@@ -1341,7 +1341,7 @@ impl App {
                 (tr("Настройки"), self.settings_open),
             ] {
                 let r = ui.add(
-                    egui::Button::new(RichText::new(title).size(16.0).color(if selected {
+                    egui::Button::new(RichText::new(title).size(theme::size::EMPHASIS).color(if selected {
                         colors.text
                     } else {
                         colors.muted
@@ -1372,8 +1372,8 @@ impl App {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 ui.spacing_mut().interact_size.y = 34.0;
                 ui.spacing_mut().slider_width = ui.available_width().max(32.0);
-                ui.style_mut().text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
-                ui.style_mut().text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+                ui.style_mut().text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(theme::size::UI));
+                ui.style_mut().text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(theme::size::UI));
                 ui.visuals_mut().selection.bg_fill = colors.selection;
                 ui.visuals_mut().selection.stroke = egui::Stroke::new(1.0, colors.bg);
                 ui.visuals_mut().widgets.active.bg_stroke.color = colors.accent;
@@ -1407,14 +1407,14 @@ impl App {
                     changed|=num_slider(ui,&mut self.store.settings.max_tokens,256..=8192,64.0).changed();
                     ui.add_space(16.0);
                     disclosure(ui, "system-instruction", tr("Системная инструкция"), |ui| {
-                    changed|=ui.add(egui::TextEdit::multiline(&mut self.store.settings.system_prompt).font(egui::FontId::proportional(14.0)).margin(egui::vec2(10.0,9.0)).hint_text(tr("Например: отвечай по-русски, кратко и по делу.")).desired_rows(4).desired_width(f32::INFINITY)).changed();
+                    changed|=ui.add(egui::TextEdit::multiline(&mut self.store.settings.system_prompt).font(egui::FontId::proportional(theme::size::UI)).margin(egui::vec2(10.0,9.0)).hint_text(tr("Например: отвечай по-русски, кратко и по делу.")).desired_rows(4).desired_width(f32::INFINITY)).changed();
                     });
                     disclosure(ui, "advanced-generation", tr("Дополнительные параметры"), |ui| {
                     ui.add_space(10.0);row(ui,"Top-p",&format!("{:.2}",self.store.settings.top_p));
                     changed|=num_slider(ui,&mut self.store.settings.top_p,0.05..=1.0,0.01).changed();
                     ui.add_space(10.0);row(ui,"Presence penalty",&format!("{:.2}",self.store.settings.presence_penalty));
                     changed|=num_slider(ui,&mut self.store.settings.presence_penalty,0.0..=2.0,0.05).changed();
-                    ui.add(egui::Label::new(RichText::new(tr("Штраф за повтор уже встречавшихся слов. Высокие значения у Qwen вызывают переход на другой язык (например, вставки на китайском); попробуйте 0.5–1.0.")).size(13.0).color(colors.muted)).wrap());
+                    ui.add(egui::Label::new(RichText::new(tr("Штраф за повтор уже встречавшихся слов. Высокие значения у Qwen вызывают переход на другой язык (например, вставки на китайском); попробуйте 0.5–1.0.")).size(theme::size::SMALL).color(colors.muted)).wrap());
                     });
                     ui.add_space(8.0);
                     let i = self.index();
@@ -1437,7 +1437,7 @@ impl App {
                 }
                     if self.settings_open{
                         ui.add_space(10.0);section(ui,tr("Масштаб интерфейса"));
-                        ui.add(egui::Label::new(RichText::new(tr("Левый Ctrl + колесо · шаг 5%")) .size(13.0).color(colors.muted)).wrap());
+                        ui.add(egui::Label::new(RichText::new(tr("Левый Ctrl + колесо · шаг 5%")) .size(theme::size::SMALL).color(colors.muted)).wrap());
                         let mut scale=(self.store.settings.ui_scale*100.0).round() as i32;
                         ui.horizontal(|ui| {
                             if ui.add_enabled(scale>65,egui::Button::new("−")).clicked(){scale=(scale-5).max(65);}
@@ -1463,13 +1463,13 @@ impl App {
                                 }
                             });
                         if width != self.store.settings.transcript_width { self.store.settings.transcript_width = width; changed = true; }
-                        ui.add(egui::Label::new(RichText::new(tr("Сообщения располагаются по центру и подстраиваются под узкое окно.")).size(13.0).color(colors.muted)).wrap());
+                        ui.add(egui::Label::new(RichText::new(tr("Сообщения располагаются по центру и подстраиваются под узкое окно.")).size(theme::size::SMALL).color(colors.muted)).wrap());
                         ui.add_space(10.0);
                         if ui.checkbox(&mut self.store.settings.animations,tr("Анимации интерфейса")).changed() {
                             crate::motion::set_enabled(ctx,self.store.settings.animations);
                             changed=true;
                         }
-                        ui.add(egui::Label::new(RichText::new(tr("Плавное появление сообщений, индикатор ответа и подсветка поля ввода.")).size(13.0).color(colors.muted)).wrap());
+                        ui.add(egui::Label::new(RichText::new(tr("Плавное появление сообщений, индикатор ответа и подсветка поля ввода.")).size(theme::size::SMALL).color(colors.muted)).wrap());
                         ui.add_space(16.0);
                         disclosure(ui, "idle-settings", tr("Память и автовыгрузка"), |ui| {
                         let mut idle=self.store.settings.idle_unload_minutes;
@@ -1478,15 +1478,15 @@ impl App {
                         });
                         if idle!=self.store.settings.idle_unload_minutes {self.store.settings.idle_unload_minutes=idle;self.last_activity=Instant::now();changed=true;}
                         changed|=ui.checkbox(&mut self.store.settings.unload_on_exit,tr("Выгружать при закрытии окна")).changed();
-                        ui.label(RichText::new(tr("Автовыгрузка ждёт окончания ответа. Для продолжения нажмите «Загрузить модель».")).size(13.0).color(colors.muted));
+                        ui.label(RichText::new(tr("Автовыгрузка ждёт окончания ответа. Для продолжения нажмите «Загрузить модель».")).size(theme::size::SMALL).color(colors.muted));
                         });
                         ui.add_space(8.0);
                         disclosure(ui, "storage-settings", tr("Хранение и подключение"), |ui| {
-                        ui.label(RichText::new(tr("История сохраняется на этом ПК автоматически.")).size(13.0).color(colors.muted));
+                        ui.label(RichText::new(tr("История сохраняется на этом ПК автоматически.")).size(theme::size::SMALL).color(colors.muted));
                         if ui.button(tr("Открыть папку истории")).clicked(){let _=std::process::Command::new("explorer.exe").arg(self.root.join("runtime/native-gui")).spawn();}
                         if ui.add_enabled(!self.busy&&!self.connecting,egui::Button::new(tr("Переподключиться"))).clicked(){self.connect(ctx);}
 
-                        ui.label(RichText::new(if self.store.settings.unload_on_exit {tr("При закрытии модель будет выгружена.")} else {tr("Закрытие окна оставляет модель в памяти.")}).size(13.0).color(colors.muted));
+                        ui.label(RichText::new(if self.store.settings.unload_on_exit {tr("При закрытии модель будет выгружена.")} else {tr("Закрытие окна оставляет модель в памяти.")}).size(theme::size::SMALL).color(colors.muted));
                         });
                     }
                 if changed {
@@ -1527,14 +1527,14 @@ impl App {
             ui.horizontal(|ui| {
                 let selector_width = (ui.available_width() - 42.0).max(64.0);
                 egui::ComboBox::from_id_salt("model-choice")
-                    .selected_text(RichText::new(label).size(14.0))
+                    .selected_text(RichText::new(label).size(theme::size::UI))
                     .truncate()
                     .width(selector_width)
                     .show_ui(ui, |ui| {
                         ui.set_max_width(360.0);
                         for engine in ["Strata", "LM Studio"] {
                             ui.add_space(4.0);
-                            ui.label(RichText::new(engine).size(13.0).color(colors.muted));
+                            ui.label(RichText::new(engine).size(theme::size::SMALL).color(colors.muted));
                             if engine == "LM Studio"
                                 && !self
                                     .models
@@ -1543,7 +1543,7 @@ impl App {
                             {
                                 ui.label(
                                     RichText::new(tr("Список LM Studio загружается вручную"))
-                                        .size(13.0)
+                                        .size(theme::size::SMALL)
                                         .color(colors.muted),
                                 );
                             }
@@ -1560,7 +1560,7 @@ impl App {
                                                     ""
                                                 }
                                             ))
-                                            .size(14.0),
+                                            .size(theme::size::UI),
                                         )
                                         .selected(key == m.key)
                                         .frame(false)
@@ -1586,7 +1586,7 @@ impl App {
                             !self.busy && !self.connecting,
                             egui::Button::new(
                                 RichText::new(tr("Обновить модели LM Studio"))
-                                    .size(13.0)
+                                    .size(theme::size::SMALL)
                                     .color(colors.muted),
                             )
                             .frame(false),
@@ -1618,7 +1618,7 @@ impl App {
                         "Currently loaded: {}",
                         active.label
                     ))
-                    .size(13.0)
+                    .size(theme::size::SMALL)
                     .color(colors.muted),
                 );
             }
@@ -1649,7 +1649,7 @@ impl App {
         if ui
             .add_enabled(
                 !self.busy && !self.connecting,
-                egui::Button::new(RichText::new(label).size(13.0)).min_size(if full_width {
+                egui::Button::new(RichText::new(label).size(theme::size::SMALL)).min_size(if full_width {
                     egui::vec2(ui.available_width(), 34.0)
                 } else {
                     egui::vec2(136.0, 27.0)
@@ -1691,7 +1691,7 @@ impl App {
             .collect();
         let mut chosen = configured;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("Размер окна")).size(13.0).color(colors.muted));
+            ui.label(RichText::new(tr("Размер окна")).size(theme::size::SMALL).color(colors.muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_enabled_ui(!self.busy && !self.connecting, |ui| {
                     egui::ComboBox::from_id_salt("context-size")
@@ -1735,13 +1735,13 @@ impl App {
                 "Модель работает с окном {}K. Новый размер применится после перезапуска модели.",
                 "The model runs with a {}K window. The new size applies after the model restarts.",
                 current / 1024
-            )).size(13.0).color(colors.accent)).wrap());
+            )).size(theme::size::SMALL).color(colors.accent)).wrap());
             if ui.add_enabled(!self.busy && !self.connecting, egui::Button::new(tr("Перезапустить модель"))).clicked() {
                 self.connect(ctx);
             }
         }
         if wanted > 32768 {
-            ui.add(egui::Label::new(RichText::new(tr("Большое окно занимает больше видеопамяти: генерация может замедлиться, а длинный запрос дольше обрабатывается.")).size(13.0).color(colors.muted)).wrap());
+            ui.add(egui::Label::new(RichText::new(tr("Большое окно занимает больше видеопамяти: генерация может замедлиться, а длинный запрос дольше обрабатывается.")).size(theme::size::SMALL).color(colors.muted)).wrap());
         }
     }
     /// Small context usage bar in the header; colour warns before the window fills up.
@@ -1758,7 +1758,7 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 ui.label(
                     RichText::new(format!("{} / {}", compact_tokens(tokens), compact_tokens(self.context)))
-                        .size(13.0)
+                        .font(theme::figures(theme::size::SMALL))
                         .color(if fraction >= 0.7 { color } else { colors.muted }),
                 );
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(58.0, 5.0), egui::Sense::hover());
@@ -1788,7 +1788,7 @@ impl App {
                     ui.label(RichText::new("/").size(19.0).color(colors.muted));
                     ui.label(
                         RichText::new(tr("Разговоры"))
-                            .size(15.0)
+                            .size(theme::size::EMPHASIS)
                             .color(colors.muted),
                     );
                     ui.label(RichText::new("›").color(colors.muted));
@@ -1797,7 +1797,7 @@ impl App {
                         .chars()
                         .take(34)
                         .collect();
-                    ui.label(RichText::new(title).size(15.0).color(colors.text));
+                    ui.label(RichText::new(title).size(theme::size::EMPHASIS).color(colors.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         if header_icon(ui, HeaderIcon::Search, tr("Поиск в открытом чате · Ctrl+F")).clicked() {
@@ -1871,7 +1871,7 @@ impl App {
                         egui::TextEdit::singleline(&mut self.find.query)
                             .id(id)
                             .hint_text(tr("Найти в этом чате…"))
-                            .font(egui::FontId::proportional(15.0))
+                            .font(egui::FontId::proportional(theme::size::EMPHASIS))
                             .desired_width(width),
                     );
                     if self.find.focus {
@@ -1888,7 +1888,7 @@ impl App {
                     };
                     ui.add_sized(
                         [58.0, 30.0],
-                        egui::Label::new(RichText::new(count).size(13.0).color(colors.muted))
+                        egui::Label::new(RichText::new(count).size(theme::size::SMALL).color(colors.muted))
                             .truncate(),
                     );
                     if ui
@@ -1972,11 +1972,11 @@ impl App {
                             });
                             if let Some(index)=remove {self.store.chats[i].draft_attachments.remove(index);self.persist();}
                             if self.store.chats[i].draft_attachments.iter().any(|a|a.image_data.is_some()) && !self.models.iter().find(|m|m.key==self.store.settings.selected_model).is_some_and(|m|m.vision) {
-                                ui.label(RichText::new(tr("Для отправки изображений выберите модель с поддержкой зрения.")).size(12.0).color(colors.accent));
+                                ui.label(RichText::new(tr("Для отправки изображений выберите модель с поддержкой зрения.")).size(theme::size::CAPTION).color(colors.accent));
                             }
                             ui.add_space(8.0);
                         }
-                        if self.attachments_loading>0 {ui.horizontal(|ui|{ui.spinner();ui.label(RichText::new(tr("Читаю файлы…")).size(13.0).color(colors.muted));});}
+                        if self.attachments_loading>0 {ui.horizontal(|ui|{ui.spinner();ui.label(RichText::new(tr("Читаю файлы…")).size(theme::size::SMALL).color(colors.muted));});}
                         ui.horizontal_top(|ui| {
                             ui.label(
                                 RichText::new(">")
@@ -2042,14 +2042,14 @@ impl App {
                                     let need=crate::context::scaled(crate::context::draft_tokens(&chat.draft,&chat.draft_attachments)+system,chat.token_scale);
                                     let danger=ui.visuals().error_fg_color;
                                     let color=if need>budget {danger} else if need*10>budget*7 {colors.accent} else {colors.muted};
-                                    ui.label(RichText::new(lformat!("~{} ток.","~{} tokens",compact_tokens(need))).size(12.0).color(color))
+                                    ui.label(RichText::new(lformat!("~{} ток.","~{} tokens",compact_tokens(need))).font(theme::figures(theme::size::SMALL)).color(color))
                                         .on_hover_text(if need>budget {
                                             lformat!("Сообщение не поместится в контекст модели: примерно {} из {} токенов. Сократите текст или вложения.","The message will not fit into the model context: about {} of {} tokens. Shorten the text or attachments.",need,budget)
                                         } else {
                                             lformat!("Примерная длина сообщения: {} из {} токенов, доступных для запроса.","Approximate message length: {} of {} tokens available for the request.",need,budget)
                                         });
                                 }
-                                if wide && ui.available_width()>155.0 {ui.label(RichText::new(tr("Shift+Enter — перенос")).size(12.0).color(colors.muted));}
+                                if wide && ui.available_width()>155.0 {ui.label(RichText::new(tr("Shift+Enter — перенос")).size(theme::size::CAPTION).color(colors.muted));}
                             });
                         });
                     });
@@ -2072,7 +2072,7 @@ impl App {
             if self.busy {
                 crate::motion::dots(ui, colors.accent, 14.0);
             }
-            ui.label(RichText::new(status).size(14.0).color(if active {
+            ui.label(RichText::new(status).size(theme::size::UI).color(if active {
                 colors.text
             } else {
                 colors.muted
@@ -2103,7 +2103,7 @@ impl App {
                             .unwrap_or_else(|| "— t/s".into()),
                     )
                     .monospace()
-                    .size(14.0)
+                    .size(theme::size::UI)
                     .color(colors.accent),
                 )
                 .on_hover_text(if self.busy {
@@ -2121,7 +2121,7 @@ impl App {
                 ui.label(RichText::new("·").color(colors.muted));
                 ui.label(
                     RichText::new(lformat!("{elapsed:.1} с", "{elapsed:.1} s"))
-                        .size(14.0)
+                        .size(theme::size::UI)
                         .color(colors.muted),
                 );
             }
@@ -2146,7 +2146,7 @@ impl App {
             tr("Последний ответ")
         };
         ui.add(
-            egui::Label::new(RichText::new(state).size(13.0).color(if self.busy {
+            egui::Label::new(RichText::new(state).size(theme::size::SMALL).color(if self.busy {
                 colors.accent
             } else {
                 colors.muted
@@ -2268,7 +2268,7 @@ impl App {
                     RichText::new(tr(
                         "Частичный кеш экспертов: возможны чтения с диска и снижение скорости.",
                     ))
-                    .size(13.0)
+                    .size(theme::size::SMALL)
                     .color(colors.accent),
                 );
             }
@@ -2291,7 +2291,7 @@ impl App {
             RichText::new(tr(
                 "ОЗУ и VRAM — общая загрузка системы. Обновление раз в 3 с.",
             ))
-            .size(13.0)
+            .size(theme::size::SMALL)
             .color(colors.muted),
         );
     }
@@ -2349,7 +2349,7 @@ impl App {
                         RichText::new(tr(
                             "Чат можно будет восстановить кнопкой под списком разговоров.",
                         ))
-                        .size(13.0)
+                        .size(theme::size::SMALL)
                         .color(colors.muted),
                     );
                     ui.horizontal(|ui| {
@@ -2418,11 +2418,11 @@ impl App {
                     ui.vertical_centered(|ui| {
                         ui.horizontal(|ui| { ui.add_space((ui.available_width() / 2.0 - 22.0).max(0.0)); star(ui,44.0); });
                         ui.add_space(20.0);
-                        ui.label(RichText::new(tr("Начнём разговор?")).size(30.0).color(colors.text));
+                        ui.label(RichText::new(tr("Начнём разговор?")).size(theme::size::DISPLAY).color(colors.text));
                         ui.add_space(10.0);
-                        ui.label(RichText::new(tr("Локальная модель. Ваше пространство.")).size(17.0).color(colors.muted));
+                        ui.label(RichText::new(tr("Локальная модель. Ваше пространство.")).size(theme::size::EMPHASIS).color(colors.muted));
                         ui.add_space(20.0);
-                        ui.label(RichText::new(tr("История сохраняется автоматически на этом компьютере.")).size(13.0).color(colors.muted));
+                        ui.label(RichText::new(tr("История сохраняется автоматически на этом компьютере.")).size(theme::size::SMALL).color(colors.muted));
                     });
                     return;
                 }
@@ -2503,7 +2503,7 @@ impl App {
                                         if let Some(stats)=&m.stats {
                                             if !self.busy || n+1<self.store.chats[i].messages.len() {
                                                 ui.add_space(5.0);
-                                                ui.label(RichText::new(stats_line(stats,stats.elapsed_s)).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted));
+                                                ui.label(RichText::new(stats_line(stats,stats.elapsed_s)).font(theme::figures((self.store.settings.font_size-3.0).clamp(theme::size::UI,theme::size::TITLE))).color(colors.muted));
                                             }
                                         }
                                         if m.interrupted && !m.content.is_empty() {ui.label(RichText::new(tr("Ответ прерван; текст сохранён")).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted));}
@@ -2563,7 +2563,7 @@ impl App {
                     let rect=egui::Rect::from_center_size(
                         egui::pos2(scroll.inner_rect.center().x,scroll.inner_rect.bottom()-25.0),
                         egui::vec2((scroll.inner_rect.width()-16.0).clamp(120.0,250.0),38.0));
-                    if ui.put(rect,egui::Button::new(RichText::new(tr("↓ К последнему сообщению")).size(15.0).color(colors.text))
+                    if ui.put(rect,egui::Button::new(RichText::new(tr("↓ К последнему сообщению")).size(theme::size::EMPHASIS).color(colors.text))
                         .fill(colors.surface).stroke(egui::Stroke::new(1.0,colors.line)).corner_radius(19))
                         .on_hover_text(tr("Вернуться вниз и следить за новыми сообщениями")).clicked() {
                         let mut state=egui::scroll_area::State::default();
@@ -2732,7 +2732,7 @@ mod panel_tests {
                 format!("Message {n}\n\n{}", "A paragraph for wrapping. ".repeat(25)),
             ));
         }
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         let mut time = 0.0;
         let mut frame = |app: &mut App| {
             time += 0.1;
@@ -2822,7 +2822,7 @@ mod panel_tests {
         message.attachments.push(file);
         app.store.chats[0].messages.push(message);
         let before = serde_json::to_value(&app.store.chats[0]).unwrap();
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         let mut time = 0.0;
         let mut frame = |app: &mut App, events: Vec<egui::Event>| {
             time += 0.1;
@@ -2911,7 +2911,7 @@ mod panel_tests {
                 ),
             ));
         }
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         let mut time = 0.0;
         let mut frame = |app: &mut App, width: f32| {
             time += 0.1;
@@ -2976,7 +2976,7 @@ mod panel_tests {
     #[test]
     fn autosave_waits_for_pointer_release_and_then_saves_settings() {
         let mut app = crate::app_tests::app();
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         app.store.settings.top_p = 0.77;
         app.dirty = true;
         app.last_save = Instant::now() - Duration::from_secs(2);
@@ -3006,7 +3006,7 @@ mod panel_tests {
         for language in [i18n::Language::Russian, i18n::Language::English] {
             language.activate();
             for width in [186.0, 240.0, 360.0] {
-                let ctx = egui::Context::default();
+                let ctx = crate::theme::test_context();
                 let mut app = crate::app_tests::app();
                 language.activate();
                 app.resources.ram_used = Some(13.0);
@@ -3069,7 +3069,7 @@ mod panel_tests {
     #[test]
     fn emoji_category_keeps_popup_open_and_selection_inserts_into_composer() {
         let mut app = crate::app_tests::app();
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         let mut time = 0.0;
         let mut frame = |app: &mut App, click: Option<egui::Pos2>| {
             time += 0.1;
@@ -3147,7 +3147,7 @@ mod panel_tests {
         other.label = "Pending model".into();
         app.models.push(other.clone());
         app.select_model(other.key.clone());
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         let output = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| app.model_power(ui, ctx));
         });
@@ -3160,7 +3160,7 @@ mod panel_tests {
     #[test]
     fn reply_footer_shows_real_phase_and_rate_without_fake_processing_speed() {
         let mut app = crate::app_tests::app();
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         app.store.chats[0]
             .messages
             .push(Message::new("assistant", String::new()));
@@ -3202,7 +3202,7 @@ mod panel_tests {
     #[test]
     fn english_interface_preserves_chat_data_and_language_survives_reload() {
         let mut app = crate::app_tests::app();
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         app.store.chats[0].draft = "Русский вопрос 😊".into();
         app.store.chats[0]
             .messages
@@ -3243,7 +3243,7 @@ mod panel_tests {
     }
     #[test]
     fn composer_actions_have_matching_sizes_and_text_paste_still_works() {
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         let _ = ctx.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -3309,7 +3309,7 @@ mod panel_tests {
         let file = attachments::load(&app.root, &path).unwrap();
         app.store.chats[0].draft = "Вопрос к картинке".into();
         app.store.chats[0].draft_attachments.push(file);
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         let mut time = 0.0;
         let mut frame = |app: &mut App, events: Vec<egui::Event>| {
             time += 0.1;
@@ -3381,7 +3381,7 @@ mod panel_tests {
             .push(Message::new("assistant", content));
         app.find.open = true;
         app.find.query = "привет".into();
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         let mut time = 0.0;
         let mut frame = |app: &mut App| {
             time += 0.1;
@@ -3447,7 +3447,7 @@ mod panel_tests {
                 format!("Сообщение {n}\n{}", "Строка ответа.\n".repeat(4)),
             ));
         }
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         let mut tick = 0.0;
         let mut frame = |app: &mut App, events: Vec<egui::Event>| {
             tick += 0.1;
@@ -3520,7 +3520,7 @@ mod panel_tests {
     #[test]
     fn docked_panels_do_not_expand_without_a_resize_gesture() {
         let mut app = crate::app_tests::app();
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         let mut widths = vec![];
         for frame in 0..10 {
             let _ = ctx.run(
@@ -3555,7 +3555,7 @@ mod panel_tests {
         let mut app = crate::app_tests::app();
         app.store.layout.inspector.dock = layout::Dock::Floating;
         app.store.layout.chats.visible = false;
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         let mut sizes = vec![];
         for frame in 0..8 {
             let _ = ctx.run(

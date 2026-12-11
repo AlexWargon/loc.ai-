@@ -8,6 +8,8 @@ pub enum Theme {
     Gruber,
     Graphite,
     Midnight,
+    /// Instrument-panel theme: cool graphite, colour means state.
+    Bench,
 }
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -24,22 +26,41 @@ pub struct Palette {
     pub assistant: Color32,
     pub error: Color32,
     pub link: Color32,
+    /// Foreground for errors and gauges at their limit.
+    pub danger: Color32,
 }
 const fn rgb(n: u32) -> Color32 {
     Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
 }
 impl Theme {
-    pub const ALL: [Self; 4] = [Self::Strata, Self::Gruber, Self::Graphite, Self::Midnight];
+    pub const ALL: [Self; 5] = [Self::Bench, Self::Strata, Self::Gruber, Self::Graphite, Self::Midnight];
     pub fn label(self) -> &'static str {
         match self {
             Self::Strata => "Strata",
             Self::Gruber => "Gruber",
             Self::Graphite => "Graphite",
             Self::Midnight => "Midnight",
+            Self::Bench => crate::i18n::tr("Стенд"),
         }
     }
     pub fn palette(self) -> Palette {
         match self {
+            Self::Bench => Palette {
+                bg: rgb(0x16181b),
+                panel: rgb(0x1d2024),
+                surface: rgb(0x23272c),
+                line: rgb(0x2e3238),
+                text: rgb(0xe4e7eb),
+                muted: rgb(0x8f97a1),
+                accent: rgb(0xe8b04a),
+                green: rgb(0x6fb38a),
+                selection: rgb(0x2a2f36),
+                user: rgb(0x262b31),
+                assistant: rgb(0x1a1d20),
+                error: rgb(0x3a2426),
+                link: rgb(0x8fb4d8),
+                danger: rgb(0xe06a4e),
+            },
             Self::Strata => Palette {
                 bg: rgb(0x111115),
                 panel: rgb(0x15151a),
@@ -54,6 +75,7 @@ impl Theme {
                 assistant: rgb(0x17171c),
                 error: rgb(0x352022),
                 link: rgb(0xe59978),
+                danger: rgb(0xff7079),
             },
             // Original Gruber Darker palette: github.com/rexim/gruber-darker-theme.
             Self::Gruber => Palette {
@@ -70,6 +92,7 @@ impl Theme {
                 assistant: rgb(0x202020),
                 error: rgb(0x411d22),
                 link: rgb(0x96a6c8),
+                danger: rgb(0xff7079),
             },
             Self::Graphite => Palette {
                 bg: rgb(0x141414),
@@ -85,6 +108,7 @@ impl Theme {
                 assistant: rgb(0x1c1c1c),
                 error: rgb(0x3b2527),
                 link: rgb(0xc2ccda),
+                danger: rgb(0xff7079),
             },
             Self::Midnight => Palette {
                 bg: rgb(0x101520),
@@ -100,6 +124,7 @@ impl Theme {
                 assistant: rgb(0x182131),
                 error: rgb(0x3d2636),
                 link: rgb(0x99c4ff),
+                danger: rgb(0xff7079),
             },
         }
     }
@@ -120,7 +145,7 @@ impl Theme {
         v.code_bg_color = p.surface;
         v.faint_bg_color = p.assistant;
         v.warn_fg_color = p.accent;
-        v.error_fg_color = rgb(0xff7079);
+        v.error_fg_color = p.danger;
         v.slider_trailing_fill = true;
         v.window_corner_radius = egui::CornerRadius::same(10);
         v.window_stroke = egui::Stroke::new(1.0, p.line);
@@ -152,6 +177,37 @@ impl Theme {
         ctx.request_repaint();
     }
 }
+/// Text size scale. Message body uses the user's font size setting.
+pub mod size {
+    /// Gauge labels, stats, hints under controls.
+    pub const CAPTION: f32 = 12.0;
+    /// Secondary text and descriptions.
+    pub const SMALL: f32 = 13.0;
+    /// Regular interface text.
+    pub const UI: f32 = 14.0;
+    /// Navigation, panel titles, buttons.
+    pub const EMPHASIS: f32 = 15.0;
+    /// Section headings and large readouts.
+    pub const TITLE: f32 = 20.0;
+    /// Empty-state headline.
+    pub const DISPLAY: f32 = 28.0;
+}
+/// Font family for numbers and instrument labels (Bahnschrift, DIN-like).
+pub const FIGURES: &str = "figures";
+pub fn figures(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(FIGURES.into()))
+}
+/// Test context with the figures family registered (backed by egui's
+/// built-in fonts, so tests read no system font files).
+#[cfg(test)]
+pub fn test_context() -> egui::Context {
+    let ctx = egui::Context::default();
+    let mut fonts = egui::FontDefinitions::default();
+    let fallback = fonts.families[&egui::FontFamily::Proportional].clone();
+    fonts.families.insert(egui::FontFamily::Name(FIGURES.into()), fallback);
+    ctx.set_fonts(fonts);
+    ctx
+}
 pub fn current(ctx: &egui::Context) -> Palette {
     ctx.data(|d| d.get_temp::<Theme>(egui::Id::new("chat-theme")))
         .unwrap_or_default()
@@ -168,6 +224,8 @@ mod tests {
         }
         let p = Theme::Gruber.palette();
         assert_eq!(p.bg, rgb(0x181818));
+        let bench = Theme::Bench.palette();
+        assert_eq!((bench.accent, bench.green, bench.danger), (rgb(0xe8b04a), rgb(0x6fb38a), rgb(0xe06a4e)));
         assert_eq!(p.accent, rgb(0xffdd33));
         assert_eq!(p.text, rgb(0xe4e4ef));
     }

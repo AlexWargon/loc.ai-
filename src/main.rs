@@ -128,6 +128,19 @@ fn font_definitions() -> egui::FontDefinitions {
             }
         }
     }
+    // Bahnschrift (DIN-like, ships with Windows) for numbers and gauge labels;
+    // the proportional chain is the fallback for glyphs it lacks.
+    let mut figures = Vec::new();
+    if let Ok(bytes) = fs::read("C:/Windows/Fonts/bahnschrift.ttf") {
+        fonts
+            .font_data
+            .insert("bahnschrift".into(), egui::FontData::from_owned(bytes).into());
+        figures.push("bahnschrift".to_string());
+    }
+    figures.extend(fonts.families[&egui::FontFamily::Proportional].iter().cloned());
+    fonts
+        .families
+        .insert(egui::FontFamily::Name(theme::FIGURES.into()), figures);
     fonts
 }
 
@@ -214,9 +227,9 @@ impl App {
                 egui::FontId::proportional(store.settings.font_size),
             );
             s.text_styles
-                .insert(egui::TextStyle::Button, egui::FontId::proportional(16.0));
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(theme::size::EMPHASIS));
             s.text_styles
-                .insert(egui::TextStyle::Small, egui::FontId::proportional(13.0));
+                .insert(egui::TextStyle::Small, egui::FontId::proportional(theme::size::SMALL));
         });
         if store.chats.is_empty() {
             let c = Chat::new();
@@ -1023,7 +1036,7 @@ mod app_tests {
     fn clipboard_image_keeps_question_and_suppresses_alternate_text_format() {
         let mut a = app();
         a.store.chats[0].draft = "Вопрос к снимку".into();
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         let _ = ctx.run(
             egui::RawInput {
                 events: vec![egui::Event::Paste("https://image.example/test.png".into())],
@@ -1060,8 +1073,25 @@ mod app_tests {
         );
     }
     #[test]
+    fn figures_family_uses_bahnschrift_with_text_fallback() {
+        let fonts = font_definitions();
+        let family = &fonts.families[&egui::FontFamily::Name(theme::FIGURES.into())];
+        if std::path::Path::new("C:/Windows/Fonts/bahnschrift.ttf").is_file() {
+            assert_eq!(family[0], "bahnschrift");
+        }
+        assert!(family.iter().any(|f| f == "segoe" || f == "Ubuntu-Light"));
+        let ctx = crate::theme::test_context();
+        ctx.set_fonts(fonts);
+        let _ = ctx.run(Default::default(), |_| {});
+        ctx.fonts_mut(|f| {
+            for c in "0123456789 / K ток. т/с".chars() {
+                assert!(f.has_glyph(&theme::figures(14.0), c), "{c}");
+            }
+        });
+    }
+    #[test]
     fn chinese_korean_and_japanese_text_has_glyphs_instead_of_boxes() {
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         ctx.set_fonts(font_definitions());
         let _ = ctx.run(Default::default(), |_| {});
         ctx.fonts_mut(|f| {
@@ -1086,7 +1116,7 @@ mod app_tests {
                 truncated: false,
                 preview_png: None,
             });
-        a.send(&egui::Context::default());
+        a.send(&crate::theme::test_context());
         assert!(!a.busy);
         assert_eq!(a.store.chats[0].draft, "Что на картинке?");
         assert_eq!(a.store.chats[0].draft_attachments.len(), 1);
@@ -1110,7 +1140,7 @@ mod app_tests {
         };
         a.tx.send(Event::Attachments(original, vec![file], vec![]))
             .unwrap();
-        a.poll(&egui::Context::default());
+        a.poll(&crate::theme::test_context());
         assert_eq!(a.store.active, current);
         assert!(a.store.chats[a.index()].draft_attachments.is_empty());
         assert_eq!(
@@ -1143,7 +1173,7 @@ mod app_tests {
         a.active_model = None;
         a.tx.send(Event::Catalog(vec![ModelChoice::strata()]))
             .unwrap();
-        a.poll(&egui::Context::default());
+        a.poll(&crate::theme::test_context());
         assert!(!a.connecting);
         assert!(!a.ready);
         assert!(a.active_model.is_none());
@@ -1156,7 +1186,7 @@ mod app_tests {
         a.error = Some("keep current state".into());
         a.tx.send(Event::Catalog(vec![ModelChoice::strata()]))
             .unwrap();
-        a.poll(&egui::Context::default());
+        a.poll(&crate::theme::test_context());
         assert_eq!(a.error.as_deref(), Some("keep current state"));
         assert!(a.connecting);
         assert!(a.active_model.is_none());
@@ -1167,7 +1197,7 @@ mod app_tests {
         a.ready = false;
         a.active_model = None;
         a.store.settings.selected_model = "lms:not-cached".into();
-        a.connect(&egui::Context::default());
+        a.connect(&crate::theme::test_context());
         assert!(!a.connecting);
         assert!(!a.ready);
         assert!(a.active_model.is_none());
@@ -1197,7 +1227,7 @@ mod app_tests {
         assert!(!a.busy);
         assert_eq!(a.active_model.as_ref().unwrap().key, old);
         assert!(!a.selected_model_ready());
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         a.send(&ctx);
         a.regenerate(1, &ctx);
         a.edit_and_send(0, "Edited".into(), &ctx);
@@ -1224,7 +1254,7 @@ mod app_tests {
     fn reply_states_follow_text_stop_completion_and_failure() {
         use reply_state::ReplyState::*;
         let mut a = app();
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         a.store.chats[0]
             .messages
             .push(Message::new("assistant", String::new()));
@@ -1312,7 +1342,7 @@ mod app_tests {
     #[ignore = "uses the currently loaded Strata model, isolated history"]
     fn real_edit_regenerate_and_persist() {
         let mut a = app();
-        let ctx = egui::Context::default();
+        let ctx = crate::theme::test_context();
         fn complete(a: &mut App, ctx: &egui::Context) {
             let until = Instant::now() + Duration::from_secs(90);
             while a.busy && Instant::now() < until {

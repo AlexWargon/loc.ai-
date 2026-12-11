@@ -73,7 +73,7 @@ pub fn cards(ui: &mut egui::Ui, actions: &[Action], busy: bool) -> Option<usize>
                     path,
                     tr(action.state.label())
                 );
-                egui::CollapsingHeader::new(RichText::new(title).size(14.0))
+                egui::CollapsingHeader::new(RichText::new(title).size(theme::size::UI))
                     .id_salt(("agent-action", action.id))
                     .default_open(action.state == State::Waiting || action.state == State::Failed)
                     .show(ui, |ui| {
@@ -88,7 +88,7 @@ pub fn cards(ui: &mut egui::Ui, actions: &[Action], busy: bool) -> Option<usize>
                         } else {
                             ui.label(
                                 RichText::new(action.arguments.to_string())
-                                    .size(12.0)
+                                    .size(theme::size::CAPTION)
                                     .color(colors.muted),
                             );
                         }
@@ -152,7 +152,7 @@ impl App {
                 project.as_str()
             };
             ui.add(
-                egui::Label::new(RichText::new(label).size(12.0).color(colors.muted)).truncate(),
+                egui::Label::new(RichText::new(label).size(theme::size::CAPTION).color(colors.muted)).truncate(),
             )
             .on_hover_text(label);
         }
@@ -172,7 +172,7 @@ impl App {
         let mut open = true;
         egui::Window::new(tr("Подтвердить действие")).id(egui::Id::new("agent-confirmation")).open(&mut open).collapsible(false).default_width(700.0).resizable(true).show(ctx,|ui|{
             ui.label(RichText::new(tr(action.label())).strong());
-            ui.label(RichText::new(&action.project).size(12.0));
+            ui.label(RichText::new(&action.project).size(theme::size::CAPTION));
             if action.tool=="edit_file" {
                 ui.label(tr("Изменения будут записаны только после подтверждения."));
                 code(ui,&diff(&action),("approval-diff",request,action.id));
