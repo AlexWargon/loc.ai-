@@ -73,6 +73,7 @@ pub fn subject(action: &Action) -> (String, String) {
             let short = if short.len() < command.len() { format!("{short}…") } else { short };
             (short, command)
         }
+        "check" => ("cargo check".into(), "cargo check --all-targets".into()),
         "search_files" => {
             let query = args["query"].as_str().unwrap_or("");
             (format!("«{query}»"), format!("«{query}» in {}", args["path"].as_str().unwrap_or(".")))

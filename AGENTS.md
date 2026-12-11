@@ -3,6 +3,13 @@
 Rust 2024 + eframe/egui desktop chat client. Sources in `src/`, UI strings
 in Russian with English translations in `src/en.json`.
 
+## Checking your edits
+
+Use the `check` tool, not `run_command`, to see whether the code compiles: it
+returns only the errors as `file:line:column: message`. It runs by itself
+after every edit of a `.rs` file. Fix the first error before anything else,
+and read the lines around it first. Run the full tests once at the end.
+
 ## Build and test (Windows PowerShell 5.1)
 
 Chain commands with `;`, never `&&`. Use the shared build cache, so no second

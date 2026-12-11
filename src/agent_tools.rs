@@ -81,6 +81,7 @@ impl Action {
             "list_files" => "Смотрит структуру",
             "read_file" => "Читает файл",
             "file_outline" => "Смотрит оглавление файла",
+            "check" => "Проверяет сборку",
             "search_files" => "Ищет в проекте",
             "edit_file" => "Редактирует файл",
             "run_command" => "Запускает команду",
@@ -151,6 +152,7 @@ pub fn definitions(read_only: bool) -> Value {
     if !read_only {
         tools.extend([
         function("edit_file","Propose a precise edit, shown to the user before applying. old_text must occur exactly once. To create a NEW file, use empty old_text and the full content in new_text. Never use empty old_text to overwrite an existing file.",json!({"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}}),json!(["path","old_text","new_text"])),
+        function("check","Compile-check the Rust project (cargo check, all targets) and get only the errors as file:line:column: message, plus a warning count. Runs automatically after every edit of a .rs file; call it yourself before finishing or when unsure the code compiles. Fix the first error first.",json!({}),json!([])),
         function("run_command","Request a Windows PowerShell 5.1 command in the selected project. The user reviews the exact command before execution. Use for tests, builds or directory creation. Chain commands with ';' (not '&&'). The exit code is the last program's exit code; warnings a program writes to stderr do not count as failure. Commands have a timeout (up to 600 s) and an output limit.",json!({"command":{"type":"string"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":600}}),json!(["command"])),
     ]);
     }
@@ -309,6 +311,11 @@ pub fn prepare(config: &Config, call: &Call, id: u64) -> Result<Action, String> 
         "file_outline" => {
             let a: List = serde_json::from_value(args).map_err(|e| e.to_string())?;
             scoped(&root, &a.path)?;
+        }
+        "check" => {
+            if !is_cargo_project(&root) {
+                return Err("check works only in a Rust project (Cargo.toml in the project root). Use run_command for other builds.".into());
+            }
         }
         "list_files" => {
             let a: List = serde_json::from_value(args).map_err(|e| e.to_string())?;
@@ -641,6 +648,55 @@ pub fn risky_command(command: &str) -> bool {
         || c.contains("pip install") || c.contains("winget") || c.contains("choco ")
         || c.contains("system32") || c.contains("hklm:") || c.contains("hkcu:")
 }
+pub fn is_cargo_project(root: &Path) -> bool {
+    root.join("Cargo.toml").is_file()
+}
+/// `cargo check` with short messages. A shared build cache next to the
+/// project (as Strata2 keeps it) is used, so checks reuse compiled crates.
+fn check_command(root: &Path) -> String {
+    let quote = |p: &Path| format!("'{}'", p.to_string_lossy().replace('\'', "''"));
+    let mut script = String::new();
+    let mut offline = "";
+    if let Some(cache) = root.parent().map(|p| p.join("build-cache")) {
+        if cache.join("target").is_dir() {
+            script.push_str(&format!("$env:CARGO_TARGET_DIR={}; ", quote(&cache.join("target"))));
+            if cache.join("cargo").is_dir() {
+                script.push_str(&format!("$env:CARGO_HOME={}; ", quote(&cache.join("cargo"))));
+                offline = " --offline";
+            }
+        }
+    }
+    script.push_str(&format!("cargo check --all-targets --message-format=short --color never{offline}"));
+    script
+}
+/// Errors as `file:line:col: error…` lines (at most 15), plus counts.
+pub fn summarize_check(output: &str, success: bool) -> String {
+    let mut errors = Vec::new();
+    let mut warnings = 0;
+    for line in output.lines().map(str::trim) {
+        let is_error = line.contains(": error") || (line.starts_with("error") && !line.starts_with("error: could not compile") && !line.starts_with("error: aborting"));
+        if is_error {
+            errors.push(line);
+        } else if line.contains(": warning:") {
+            warnings += 1;
+        }
+    }
+    if success && errors.is_empty() {
+        return format!("OK: compiles, {warnings} warnings.");
+    }
+    if errors.is_empty() {
+        // Not a compiler error (missing cargo, network, lock): show the tail.
+        let tail: Vec<&str> = output.lines().rev().take(15).collect();
+        return format!("cargo check failed:\n{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
+    }
+    let shown: Vec<&str> = errors.iter().take(15).copied().collect();
+    format!(
+        "{} errors, {warnings} warnings. Fix the first one first; read the lines around it before editing.\n{}{}",
+        errors.len(),
+        shown.join("\n"),
+        if errors.len() > shown.len() { format!("\n… and {} more", errors.len() - shown.len()) } else { String::new() }
+    )
+}
 fn command_script(command: &str) -> String {
     format!(
         "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8\n\
@@ -677,6 +733,15 @@ pub fn execute(action: &Action, cancel: &Arc<AtomicBool>) -> Result<String, Stri
             serde_json::from_value(value).map_err(|e| e.to_string())?,
             cancel,
         ),
+        "check" => {
+            let run = Run { command: check_command(&root), timeout_seconds: Some(600) };
+            let (output, success) = match command(&root, run, cancel) {
+                Ok(output) => (output, true),
+                Err(output) => (output, false),
+            };
+            let summary = summarize_check(&output, success);
+            if summary.starts_with("OK") { Ok(summary) } else { Err(summary) }
+        }
         "read_file" => {
             let a: ReadFile = serde_json::from_value(value).map_err(|e| e.to_string())?;
             let text = text_file_up_to(&scoped(&root, &a.path)?, MAX_READ)?;
@@ -1005,6 +1070,24 @@ pub mod tests {
         // '&&' fails in Windows PowerShell 5.1 and the result says what to do.
         let chained = run("Write-Output a && Write-Output b", 4).unwrap_err();
         assert!(chained.contains("Chain commands with ';'"), "{chained}");
+    }
+    #[test]
+    fn check_reports_only_compiler_errors_with_locations() {
+        let failed = "    Checking loc-ai v0.1.0\nsrc\\ui.rs:2989:41: error[E0425]: cannot find value `scroll_response` in this scope\nsrc\\ui.rs:3001:36: error[E0425]: cannot find value `scroll_response` in this scope\nsrc\\code.rs:5:1: warning: unused import\nerror: could not compile `loc-ai` (bin \"loc-ai\") due to 2 previous errors";
+        let s = summarize_check(failed, false);
+        assert!(s.starts_with("2 errors, 1 warnings"), "{s}");
+        assert!(s.contains("src\\ui.rs:2989:41: error[E0425]"));
+        assert!(!s.contains("could not compile"));
+        assert_eq!(summarize_check("    Finished `dev` profile\nsrc\\a.rs:1:1: warning: x", true), "OK: compiles, 1 warnings.");
+        assert!(summarize_check("cargo : The term 'cargo' is not recognized", false).starts_with("cargo check failed"));
+        let many: String = (0..20).map(|n| format!("src\\a.rs:{n}:1: error: bad\n")).collect();
+        assert!(summarize_check(&many, false).contains("… and 5 more"));
+        // The check is offered only for Rust projects.
+        let f = Fixture::new();
+        assert!(prepare(&f.config, &call("check", json!({})), 1).err().unwrap().contains("Rust project"));
+        fs::write(f.file("Cargo.toml"), "[package]").unwrap();
+        assert!(prepare(&f.config, &call("check", json!({})), 2).is_ok());
+        assert!(check_command(std::path::Path::new("C:/x/desktop-src")).starts_with("cargo check --all-targets"));
     }
     #[test]
     fn auto_approve_skips_questions_except_for_risky_commands() {

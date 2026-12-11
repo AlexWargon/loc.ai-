@@ -169,6 +169,13 @@ const WRAP_UP: &str = "Stop using tools now. Using only what you have already ga
 fn wrap_up_due(round: usize, calls: usize, size: usize, budget: usize) -> bool {
     round + 1 >= MAX_ROUNDS || calls >= MAX_CALLS || size > budget * 9 / 10
 }
+/// A successful edit of a Rust file in a Cargo project is checked at once.
+fn auto_check_due(action: &Action, project: &str) -> bool {
+    action.tool == "edit_file"
+        && action.state == State::Done
+        && action.arguments["path"].as_str().is_some_and(|p| p.ends_with(".rs"))
+        && agent_tools::is_cargo_project(std::path::Path::new(project))
+}
 /// Long-run mode: how far one reply may go before it must answer.
 const LONG_ROUNDS: usize = 150;
 const LONG_CALLS: usize = 300;
@@ -577,7 +584,16 @@ impl Session {
             }
         }
         self.emit(Event::AgentAction(self.id, action.clone()));
-        action.result
+        let check_due = auto_check_due(&action, &self.config.project);
+        let mut result = action.result;
+        if check_due && !self.stopped() {
+            // Compile right after a Rust edit, so a broken brace or name is
+            // seen on the next step instead of many steps later.
+            let check = self.tool(&Call { id: String::new(), name: "check".into(), arguments: "{}".into() });
+            result.push_str("\n\nAutomatic cargo check after this edit:\n");
+            result.push_str(&check);
+        }
+        result
     }
     fn run(&mut self, messages: Vec<Message>) -> Result<bool, String> {
         let root = agent_tools::project(&self.config.project)?;

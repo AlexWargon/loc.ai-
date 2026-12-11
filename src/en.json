@@ -667,5 +667,6 @@
   "Размышляет…": "Thinking…",
   "Размышления: модель сначала думает, потом отвечает. Медленнее, но лучше на сложных задачах. Размышления тратят токены из «Макс. токенов» ответа.": "Thinking: the model thinks first, then answers. Slower, but better on hard tasks. Thinking uses tokens from the reply's max tokens.",
   "код": "code",
-  "Скопировано": "Copied"
+  "Скопировано": "Copied",
+  "Проверяет сборку": "Checking the build"
 }
