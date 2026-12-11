@@ -269,9 +269,30 @@ fn vram_color(used: f64, total: f64, colors: &theme::Palette, danger: Color32) -
     }
 }
 const GAUGE_WIDTH: f32 = 92.0;
+/// Narrowest a gauge gets before one is dropped: "11.6 / 32 ГиБ" still fits.
+const GAUGE_MIN: f32 = 74.0;
+const SPEED_WIDTH: f32 = 70.0;
+const GAUGE_GAP: f32 = 16.0;
+/// How many gauges (after speed) fit in `room`, and how wide each is:
+/// they narrow first, and only then the leftmost is dropped.
+fn gauge_fit(room: f32) -> Option<(usize, f32)> {
+    if room < SPEED_WIDTH {
+        return None;
+    }
+    (1..=3usize)
+        .rev()
+        .find_map(|n| {
+            let width = ((room - SPEED_WIDTH) / n as f32 - GAUGE_GAP).min(GAUGE_WIDTH);
+            (width >= GAUGE_MIN).then_some((n, width))
+        })
+        .or(Some((0, GAUGE_WIDTH)))
+}
+/// Width the header keeps for the instruments before the chat title.
+const INSTRUMENTS_FULL: f32 = SPEED_WIDTH + 3.0 * (GAUGE_MIN + GAUGE_GAP);
 /// Instrument: caption, thin rail, value. Static; repaints come from data updates.
 fn gauge(
     ui: &mut egui::Ui,
+    gauge_width: f32,
     label: &str,
     fraction: Option<f32>,
     color: Color32,
@@ -280,13 +301,14 @@ fn gauge(
 ) {
     let colors = theme::current(ui.ctx());
     let inner = ui.allocate_ui_with_layout(
-        egui::vec2(GAUGE_WIDTH, 42.0),
+        egui::vec2(gauge_width, 42.0),
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
             ui.set_min_height(42.0);
+            ui.set_width(gauge_width);
             ui.spacing_mut().item_spacing.y = 3.0;
             ui.label(RichText::new(label).font(theme::figures(theme::size::CAPTION)).color(colors.muted));
-            let (rail, _) = ui.allocate_exact_size(egui::vec2(GAUGE_WIDTH, 4.0), egui::Sense::hover());
+            let (rail, _) = ui.allocate_exact_size(egui::vec2(gauge_width, 4.0), egui::Sense::hover());
             ui.painter().rect_filled(rail, 2, colors.line);
             if let Some(f) = fraction {
                 let width = (rail.width() * f.clamp(0.0, 1.0)).max(3.0);
@@ -1998,16 +2020,14 @@ impl App {
     fn instruments(&self, ui: &mut egui::Ui) {
         let colors = self.store.settings.theme.palette();
         let danger = ui.visuals().error_fg_color;
-        let room = ui.available_width() - 300.0;
-        let step = GAUGE_WIDTH + 16.0;
-        if room < 70.0 {
+        let Some((count, width)) = gauge_fit(ui.available_width() - 12.0) else {
             return;
-        }
-        ui.spacing_mut().item_spacing.x = 16.0;
+        };
+        ui.spacing_mut().item_spacing.x = GAUGE_GAP;
         // Speed: live while generating, otherwise the last reply's.
         let speed = self.stats.tokens_per_s.filter(|v| v.is_finite() && *v > 0.0);
         let inner = ui.allocate_ui_with_layout(
-            egui::vec2(70.0, 42.0),
+            egui::vec2(SPEED_WIDTH, 42.0),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
                 ui.set_min_height(42.0);
@@ -2030,13 +2050,14 @@ impl App {
             } else {
                 tr("Скорость генерации последнего ответа, токенов в секунду")
             });
-        if room < 70.0 + step {
+        if count < 1 {
             return;
         }
         let tokens = self.store.chats[self.index()].last_tokens.max(self.used);
         let fraction = (self.context > 0).then(|| (tokens as f32 / self.context as f32).clamp(0.0, 1.0));
         gauge(
             ui,
+            width,
             tr("Контекст"),
             fraction.filter(|_| tokens > 0),
             usage_color(fraction.unwrap_or(0.0), &colors, danger),
@@ -2053,24 +2074,26 @@ impl App {
             (Some(u), Some(t)) if t > 0.0 && u.is_finite() => Some((u, t)),
             _ => None,
         };
-        if room < 70.0 + step * 2.0 {
+        if count < 2 {
             return;
         }
         let ram = memory(self.resources.ram_used, self.resources.ram_total);
         gauge(
             ui,
+            width,
             tr("ОЗУ"),
             ram.map(|(u, t)| (u / t) as f32),
             usage_color(ram.map_or(0.0, |(u, t)| (u / t) as f32), &colors, danger),
             &ram.map_or("—".into(), |(u, t)| lformat!("{u:.1} / {t:.0} ГиБ", "{u:.1} / {t:.0} GiB")),
             tr("Общая загрузка оперативной памяти компьютера. Обновление раз в 3 с."),
         );
-        if room < 70.0 + step * 3.0 {
+        if count < 3 {
             return;
         }
         let vram = memory(self.resources.vram_used, self.resources.vram_total);
         gauge(
             ui,
+            width,
             "VRAM",
             vram.map(|(u, t)| (u / t) as f32),
             vram.map_or(colors.green, |(u, t)| vram_color(u, t, &colors, danger)),
@@ -2101,7 +2124,15 @@ impl App {
                         .chars()
                         .take(34)
                         .collect();
-                    ui.label(RichText::new(title).size(theme::size::EMPHASIS).color(colors.text));
+                    // The title gives way to the instruments: it is cut with
+                    // "…" (full on hover) before any gauge is dropped.
+                    let icons = 4.0 * 25.0 + 18.0;
+                    let title_room = (ui.available_width() - icons - INSTRUMENTS_FULL - 24.0).max(90.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(title_room);
+                        ui.add(egui::Label::new(RichText::new(&title).size(theme::size::EMPHASIS).color(colors.text)).truncate())
+                            .on_hover_text(&title);
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         if header_icon(ui, HeaderIcon::Search, tr("Поиск в открытом чате · Ctrl+F")).clicked() {
@@ -4138,6 +4169,24 @@ mod header_tests {
         assert_eq!(vram_color(7.3, 8.0, &colors, danger), colors.accent);
         assert_eq!(vram_color(7.7, 8.0, &colors, danger), danger);
         assert_eq!(vram_color(20.0, 24.0, &colors, danger), colors.green);
+    }
+}
+#[cfg(test)]
+mod gauge_fit_tests {
+    use super::*;
+    #[test]
+    fn gauges_narrow_before_any_is_dropped() {
+        assert_eq!(gauge_fit(500.0), Some((3, GAUGE_WIDTH)));
+        // A little short: all three stay, narrower.
+        let (n, w) = gauge_fit(SPEED_WIDTH + 3.0 * (80.0 + GAUGE_GAP)).unwrap();
+        assert_eq!(n, 3);
+        assert!((w - 80.0).abs() < 0.01);
+        // Less room: one goes, the rest widen back.
+        let (n, w) = gauge_fit(SPEED_WIDTH + 3.0 * (GAUGE_MIN + GAUGE_GAP) - 1.0).unwrap();
+        assert_eq!(n, 2);
+        assert!(w > GAUGE_MIN);
+        assert_eq!(gauge_fit(SPEED_WIDTH + 10.0), Some((0, GAUGE_WIDTH)));
+        assert_eq!(gauge_fit(40.0), None);
     }
 }
 #[cfg(test)]
