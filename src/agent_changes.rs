@@ -102,7 +102,20 @@ pub fn undo_order(actions: &[Action]) -> Vec<usize> {
         .collect()
 }
 /// Changed lines with two lines of context around each hunk.
-fn diff_job(change: &FileChange, p: &theme::Palette, size: f32) -> LayoutJob {
+/// The net change of one edit action.
+pub fn of_action(action: &Action) -> FileChange {
+    let before = action.before.clone();
+    let after = action.after.clone().unwrap_or_default();
+    let lines = diff(before.as_deref().unwrap_or(""), &after);
+    FileChange {
+        path: action.arguments["path"].as_str().unwrap_or("").to_string(),
+        added: lines.iter().filter(|(k, _)| *k == Line::Added).count(),
+        removed: lines.iter().filter(|(k, _)| *k == Line::Removed).count(),
+        before,
+        after,
+    }
+}
+pub fn diff_job(change: &FileChange, p: &theme::Palette, size: f32) -> LayoutJob {
     let lines = diff(change.before.as_deref().unwrap_or(""), &change.after);
     let near: Vec<bool> = (0..lines.len())
         .map(|i| {
@@ -133,9 +146,16 @@ fn diff_job(change: &FileChange, p: &theme::Palette, size: f32) -> LayoutJob {
             Line::Added => ("+", p.text, p.green.gamma_multiply(0.16)),
             Line::Removed => ("−", p.text, p.danger.gamma_multiply(0.16)),
         };
-        let mut format = TextFormat::simple(font.clone(), color);
+        let mut format = TextFormat::simple(font.clone(), if *kind == Line::Same { p.muted } else { color });
         format.background = bg;
-        job.append(&format!("{mark} {text}\n"), 0.0, format);
+        job.append(&format!("{mark} "), 0.0, format.clone());
+        let lang = crate::code::lang_of(&change.path);
+        if *kind == Line::Same {
+            job.append(text, 0.0, format.clone());
+        } else {
+            crate::code::append_highlighted(&mut job, text, lang, &font, p, bg);
+        }
+        job.append("\n", 0.0, format);
         shown += 1;
     }
     job.wrap.max_width = f32::INFINITY;
@@ -232,12 +252,12 @@ pub fn panel(ui: &mut egui::Ui, id: egui::Id, actions: &[Action], busy: bool) ->
         });
     revert
 }
-fn counts(ui: &mut egui::Ui, added: usize, removed: usize, p: &theme::Palette) {
+pub fn counts(ui: &mut egui::Ui, added: usize, removed: usize, p: &theme::Palette) {
     if added > 0 || removed == 0 {
-        ui.label(RichText::new(format!("+{added}")).font(theme::figures(theme::size::SMALL)).color(p.green));
+        ui.label(RichText::new(format!("+{added}")).font(FontId::monospace(theme::size::SMALL)).color(p.green));
     }
     if removed > 0 {
-        ui.label(RichText::new(format!("−{removed}")).font(theme::figures(theme::size::SMALL)).color(p.danger));
+        ui.label(RichText::new(format!("−{removed}")).font(FontId::monospace(theme::size::SMALL)).color(p.danger));
     }
 }
 

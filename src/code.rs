@@ -267,11 +267,74 @@ pub fn highlight(code: &str, lang: &str, font: FontId, p: &Palette) -> LayoutJob
 pub fn background(p: &Palette) -> Color32 {
     p.bg.lerp_to_gamma(Color32::BLACK, 0.28)
 }
-/// One fenced block: header with the language and a copy button, then the
-/// code, scrolled sideways instead of wrapped.
-pub fn block(ui: &mut egui::Ui, id: egui::Id, lang: &str, code: &str, font_size: f32) {
+/// Highlighting language for a file name, by extension.
+pub fn lang_of(path: &str) -> &'static str {
+    let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    match ext.as_str() {
+        "rs" => "rust",
+        "py" => "python",
+        "js" | "mjs" | "cjs" | "jsx" => "js",
+        "ts" | "tsx" => "ts",
+        "c" | "h" => "c",
+        "cpp" | "hpp" | "cc" | "cxx" => "cpp",
+        "cs" => "cs",
+        "java" => "java",
+        "kt" => "kotlin",
+        "go" => "go",
+        "lua" => "lua",
+        "sql" => "sql",
+        "ps1" | "psm1" => "powershell",
+        "sh" | "bash" => "sh",
+        "bat" | "cmd" => "bat",
+        "toml" => "toml",
+        "json" => "json",
+        "yaml" | "yml" => "yaml",
+        "ini" | "cfg" => "ini",
+        _ => "",
+    }
+}
+/// Appends highlighted `text` to `job`, every piece on `background`.
+pub fn append_highlighted(job: &mut LayoutJob, text: &str, lang: &str, font: &FontId, p: &Palette, background: Color32) {
+    for (kind, piece) in tokens(text, lang) {
+        let color = match kind {
+            Token::Plain => p.text,
+            Token::Keyword => p.accent,
+            Token::Str => p.green,
+            Token::Number => p.link,
+            Token::Comment => p.muted,
+        };
+        let mut format = TextFormat::simple(font.clone(), color);
+        format.italics = kind == Token::Comment;
+        format.background = background;
+        job.append(piece, 0.0, format);
+    }
+}
+/// Code lines with a muted line-number gutter.
+pub fn numbered(lines: &[(usize, &str)], lang: &str, size: f32, p: &Palette) -> LayoutJob {
+    let font = FontId::monospace(size);
+    let width = lines.iter().map(|(n, _)| n.to_string().len()).max().unwrap_or(1);
+    let mut job = LayoutJob::default();
+    for (k, (n, text)) in lines.iter().enumerate() {
+        job.append(&format!("{n:>width$}  "), 0.0, TextFormat::simple(font.clone(), p.muted.gamma_multiply(0.6)));
+        append_highlighted(&mut job, text, lang, &font, p, Color32::TRANSPARENT);
+        if k + 1 < lines.len() {
+            job.append("\n", 0.0, TextFormat::simple(font.clone(), p.text));
+        }
+    }
+    job.wrap.max_width = f32::INFINITY;
+    job
+}
+/// A code panel: header (title, extra labels, copy) over a scrolled body.
+pub fn panel(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    title: &str,
+    extra: impl FnOnce(&mut egui::Ui),
+    copy: Option<&str>,
+    max_height: Option<f32>,
+    body: LayoutJob,
+) {
     let p = theme::current(ui.ctx());
-    let size = (font_size * 0.8).clamp(12.0, 20.0);
     egui::Frame::new()
         .fill(background(&p))
         .stroke(egui::Stroke::new(1.0, p.line))
@@ -285,35 +348,50 @@ pub fn block(ui: &mut egui::Ui, id: egui::Id, lang: &str, code: &str, font_size:
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        let name = if lang.is_empty() { crate::i18n::tr("код").to_string() } else { lang.to_string() };
-                        ui.label(RichText::new(name).font(FontId::monospace(theme::size::CAPTION)).color(p.muted));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let copied_id = id.with("copied");
-                            let copied = ui.ctx().data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|t| ui.ctx().input(|i| i.time) - t < 1.5);
-                            let label = if copied { crate::i18n::tr("Скопировано") } else { crate::i18n::tr("Копировать") };
-                            let button = egui::Button::new(RichText::new(label).size(theme::size::CAPTION).color(if copied { p.green } else { p.muted })).frame(false);
-                            if ui.add(button).clicked() {
-                                ui.ctx().copy_text(code.to_string());
-                                let now = ui.ctx().input(|i| i.time);
-                                ui.ctx().data_mut(|d| d.insert_temp(copied_id, now));
-                                ui.ctx().request_repaint_after(std::time::Duration::from_millis(1600));
-                            }
-                        });
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.label(RichText::new(title).font(FontId::monospace(theme::size::CAPTION)).color(p.muted));
+                        extra(ui);
+                        if let Some(code) = copy {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let copied_id = id.with("copied");
+                                let copied = ui.ctx().data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|t| ui.ctx().input(|i| i.time) - t < 1.5);
+                                let label = if copied { crate::i18n::tr("Скопировано") } else { crate::i18n::tr("Копировать") };
+                                let button = egui::Button::new(RichText::new(label).size(theme::size::CAPTION).color(if copied { p.green } else { p.muted })).frame(false);
+                                if ui.add(button).clicked() {
+                                    ui.ctx().copy_text(code.to_string());
+                                    let now = ui.ctx().input(|i| i.time);
+                                    ui.ctx().data_mut(|d| d.insert_temp(copied_id, now));
+                                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(1600));
+                                }
+                            });
+                        }
                     });
                 });
             ui.painter().hline(ui.min_rect().x_range(), ui.min_rect().bottom(), egui::Stroke::new(1.0, p.line));
-            egui::ScrollArea::horizontal()
-                .id_salt(id.with("scroll"))
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin { left: 14, right: 14, top: 10, bottom: 12 })
-                        .show(ui, |ui| {
-                            let job = highlight(code, lang, FontId::monospace(size), &p);
-                            ui.add(egui::Label::new(job).selectable(true).extend());
-                        });
-                });
+            // Laid out up front: the scroll area gets its real height on the
+            // first frame, so an idle window never shows a clipped block.
+            let galley = ui.painter().layout_job(body);
+            let height = galley.size().y + 18.0;
+            let scroll = match max_height {
+                Some(h) => egui::ScrollArea::both().max_height(h).min_scrolled_height(height.min(h)),
+                None => egui::ScrollArea::horizontal(),
+            };
+            scroll.id_salt(id.with("scroll")).auto_shrink([false, true]).show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin { left: 14, right: 14, top: 8, bottom: 10 })
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(galley).selectable(true));
+                    });
+            });
         });
+}
+/// One fenced block: header with the language and a copy button, then the
+/// code, scrolled sideways instead of wrapped.
+pub fn block(ui: &mut egui::Ui, id: egui::Id, lang: &str, code: &str, font_size: f32) {
+    let p = theme::current(ui.ctx());
+    let size = (font_size * 0.8).clamp(12.0, 20.0);
+    let name = if lang.is_empty() { crate::i18n::tr("код").to_string() } else { lang.to_string() };
+    panel(ui, id, &name, |_| {}, Some(code), None, highlight(code, lang, FontId::monospace(size), &p));
     ui.add_space(6.0);
 }
 

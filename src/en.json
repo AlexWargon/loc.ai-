@@ -680,5 +680,11 @@
   "Откатить всё": "Revert all",
   "Вернуть все файлы к виду до этого ответа. Нажмите ещё раз для подтверждения.": "Return all files to how they were before this answer. Click again to confirm.",
   "новый": "new",
-  "ещё строки скрыты": "more lines hidden"
+  "ещё строки скрыты": "more lines hidden",
+  "строки {}–{} из {}": "lines {}–{} of {}",
+  "пусто": "empty",
+  "результаты поиска": "search results",
+  "файлы": "files",
+  "структура": "outline",
+  "результат": "result"
 }

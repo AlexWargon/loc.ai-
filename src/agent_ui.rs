@@ -6,6 +6,7 @@ use crate::{
 };
 use eframe::egui::{self, RichText};
 
+#[cfg(test)]
 pub fn diff(action: &Action) -> String {
     let old: Vec<_> = action.before.as_deref().unwrap_or("").lines().collect();
     let new: Vec<_> = action.after.as_deref().unwrap_or("").lines().collect();
@@ -114,21 +115,115 @@ fn status_icon(ui: &mut egui::Ui, state: State) {
         }
     }
 }
+/// Lines of a read_file result: header "path (N lines total)", then
+/// "number: text". Returns (total, numbered lines).
+pub fn read_lines(result: &str) -> Option<(usize, Vec<(usize, &str)>)> {
+    let mut lines = result.lines();
+    let header = lines.next()?;
+    let total = header.rsplit_once(" (")?.1.strip_suffix(" lines total)")?.parse().ok()?;
+    let body = lines
+        .map_while(|l| {
+            let (n, text) = l.split_once(": ").or_else(|| l.strip_suffix(':').map(|n| (n, "")))?;
+            Some((n.parse().ok()?, text))
+        })
+        .collect::<Vec<_>>();
+    Some((total, body))
+}
+fn plain(text: &str, color: egui::Color32, size: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple(text.trim_end().to_string(), egui::FontId::monospace(size), color, f32::INFINITY);
+    job.wrap.max_width = f32::INFINITY;
+    job
+}
+fn caption(ui: &mut egui::Ui, text: String, color: egui::Color32) {
+    ui.label(RichText::new(text).size(theme::size::CAPTION).color(color));
+}
+/// The body of an opened step: what the agent looked at or changed,
+/// formatted like code in the answer (highlighting, line numbers, diff).
 fn details(ui: &mut egui::Ui, action: &Action, n: usize, busy: bool, undo: &mut Option<usize>) {
     let colors = theme::current(ui.ctx());
-    if action.tool == "edit_file" && action.after.is_some() {
-        code(ui, &diff(action), ("diff", action.id));
-    } else if action.tool == "run_command" {
-        code(ui, action.arguments["command"].as_str().unwrap_or(""), ("command", action.id));
-    } else {
-        ui.label(
-            RichText::new(action.arguments.to_string())
-                .size(theme::size::CAPTION)
-                .color(colors.muted),
-        );
+    let size = theme::size::SMALL;
+    let id = ui.make_persistent_id(("agent-detail", action.id));
+    ui.set_max_width(ui.available_width().min(780.0));
+    let path = action.arguments["path"].as_str().unwrap_or("");
+    let mut result_shown = false;
+    match action.tool.as_str() {
+        "edit_file" if action.after.is_some() => {
+            let change = crate::agent_changes::of_action(action);
+            let (added, removed) = (change.added, change.removed);
+            crate::code::panel(
+                ui,
+                id,
+                path,
+                |ui| crate::agent_changes::counts(ui, added, removed, &colors),
+                Some(&change.after),
+                Some(360.0),
+                crate::agent_changes::diff_job(&change, &colors, size),
+            );
+        }
+        "read_file" if action.state == State::Done => {
+            if let Some((total, lines)) = read_lines(&action.result) {
+                let range = match (lines.first(), lines.last()) {
+                    (Some(a), Some(b)) => crate::lformat!("строки {}–{} из {}", "lines {}–{} of {}", a.0, b.0, total),
+                    _ => crate::lformat!("пусто", "empty"),
+                };
+                let text = lines.iter().map(|(_, l)| *l).collect::<Vec<_>>().join("\n");
+                crate::code::panel(
+                    ui,
+                    id,
+                    path,
+                    |ui| caption(ui, range, colors.muted),
+                    Some(&text),
+                    Some(320.0),
+                    crate::code::numbered(&lines, crate::code::lang_of(path), size, &colors),
+                );
+                result_shown = true;
+            }
+        }
+        "run_command" => {
+            let command = action.arguments["command"].as_str().unwrap_or("");
+            let font = egui::FontId::monospace(size);
+            let mut job = egui::text::LayoutJob::default();
+            job.append("> ", 0.0, egui::TextFormat::simple(font.clone(), colors.accent));
+            crate::code::append_highlighted(&mut job, command, "powershell", &font, &colors, egui::Color32::TRANSPARENT);
+            if !action.result.trim().is_empty() {
+                job.append("\n\n", 0.0, egui::TextFormat::simple(font.clone(), colors.muted));
+                let color = if action.state == State::Failed { colors.danger } else { colors.muted };
+                job.append(action.result.trim_end(), 0.0, egui::TextFormat::simple(font.clone(), color));
+            }
+            job.wrap.max_width = f32::INFINITY;
+            crate::code::panel(ui, id, "powershell", |_| {}, Some(command), Some(320.0), job);
+            result_shown = true;
+        }
+        "check" => {
+            let color = if action.state == State::Failed { colors.danger } else { colors.green };
+            crate::code::panel(ui, id, "cargo check", |_| {}, Some(&action.result), Some(320.0), plain(&action.result, color, size));
+            result_shown = true;
+        }
+        _ => {
+            let args: Vec<String> = action
+                .arguments
+                .as_object()
+                .map(|o| o.iter().map(|(k, v)| format!("{k}: {}", v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect())
+                .unwrap_or_default();
+            if !args.is_empty() {
+                caption(ui, args.join("  ·  "), colors.muted);
+            }
+        }
     }
-    if !action.result.is_empty() {
-        code(ui, &action.result, ("result", action.id));
+    if !result_shown && !action.result.trim().is_empty() {
+        let short = action.result.trim();
+        if short.lines().count() == 1 && short.chars().count() < 160 {
+            caption(ui, short.to_string(), if action.state == State::Failed { colors.danger } else { colors.muted });
+        } else {
+            let title = match action.tool.as_str() {
+                "search_files" => tr("результаты поиска"),
+                "list_files" => tr("файлы"),
+                "file_outline" => tr("структура"),
+                _ => tr("результат"),
+            };
+            let color = if action.state == State::Failed { colors.danger } else { colors.text };
+            crate::code::panel(ui, id.with("result"), title, |_| {}, Some(&action.result), Some(280.0), plain(&action.result, color, size));
+        }
     }
     if !busy
         && action.tool == "edit_file"
@@ -232,6 +327,13 @@ pub fn cards(ui: &mut egui::Ui, actions: &[Action], busy: bool) -> Option<usize>
 mod step_tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn read_results_become_numbered_lines() {
+        let (total, lines) = read_lines("src/a.rs (120 lines total)\n10: fn a() {\n11:\n12: }").unwrap();
+        assert_eq!(total, 120);
+        assert_eq!(lines, vec![(10, "fn a() {"), (11, ""), (12, "}")]);
+        assert!(read_lines("Tool error: no such file").is_none());
+    }
     fn action(tool: &str, arguments: serde_json::Value, state: State) -> Action {
         Action {
             id: 1,
@@ -354,7 +456,10 @@ impl App {
             ui.label(RichText::new(&action.project).size(theme::size::CAPTION));
             if action.tool=="edit_file" {
                 ui.label(tr("Изменения будут записаны только после подтверждения."));
-                code(ui,&diff(&action),("approval-diff",request,action.id));
+                let p=theme::current(ui.ctx());
+                let change=crate::agent_changes::of_action(&action);
+                let (added,removed)=(change.added,change.removed);
+                crate::code::panel(ui,egui::Id::new(("approval-diff",request,action.id)),action.arguments["path"].as_str().unwrap_or(""),|ui|crate::agent_changes::counts(ui,added,removed,&p),None,Some(420.0),crate::agent_changes::diff_job(&change,&p,theme::size::SMALL));
             }else{
                 ui.label(tr("Команда выполняется с правами пользователя; папка проекта — рабочая директория."));
                 code(ui,action.arguments["command"].as_str().unwrap_or(""),("approval-command",request,action.id));
