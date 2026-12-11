@@ -66,9 +66,19 @@ fn stats_line(s: &GenerationStats, elapsed: f64) -> String {
         .ttft_s
         .map(|v| lformat!(" · первый {v:.2} с", " · first token {v:.2} s"))
         .unwrap_or_default();
+    let omitted = s
+        .omitted_messages
+        .filter(|n| *n > 0)
+        .map(|n| {
+            lformat!(
+                " · ранних сообщений вне контекста: {n}",
+                " · earlier messages left out of context: {n}"
+            )
+        })
+        .unwrap_or_default();
     lformat!(
-        "{speed} · {elapsed:.1} с · {output}{ttft}",
-        "{speed} · {elapsed:.1} s · {output}{ttft}"
+        "{speed} · {elapsed:.1} с · {output}{ttft}{omitted}",
+        "{speed} · {elapsed:.1} s · {output}{ttft}{omitted}"
     )
 }
 fn section(ui: &mut egui::Ui, title: &str) {
@@ -587,7 +597,7 @@ impl App {
                             let title = ui.add_sized(
                                 [85.0, 27.0],
                                 egui::Label::new(
-                                    RichText::new("lcl.chat").size(13.0).color(colors.muted),
+                                    RichText::new("loc.ai").size(13.0).color(colors.muted),
                                 )
                                 .sense(egui::Sense::click_and_drag()),
                             );
@@ -1011,7 +1021,7 @@ impl App {
             logo(ui);
             ui.vertical(|ui| {
                 ui.label(
-                    RichText::new("lcl.chat")
+                    RichText::new("loc.ai")
                         .size(20.0)
                         .strong()
                         .color(colors.text),

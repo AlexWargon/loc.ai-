@@ -6,6 +6,7 @@ mod attachments;
 mod backends;
 mod clipboard;
 mod color_emoji;
+mod context;
 mod emoji;
 mod find;
 mod history_layout;
@@ -40,7 +41,7 @@ use std::{
 
 fn message_box(text: &str) {
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    let title: Vec<u16> = "lcl.chat".encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = "loc.ai".encode_utf16().chain([0]).collect();
     unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
             std::ptr::null_mut(),
@@ -63,7 +64,7 @@ fn run() -> Result<(), String> {
         .ok_or("Не найдена папка Strata2")?
         .to_path_buf();
     if !root.join("strata-local.cmd").exists() {
-        return Err("Запустите установленный desktop\\lcl.chat.exe из папки Strata2.".into());
+        return Err("Запустите установленный desktop\\loc.ai.exe из папки Strata2.".into());
     }
     let data = root.join("runtime/native-gui");
     fs::create_dir_all(&data).map_err(|e| e.to_string())?;
@@ -74,11 +75,11 @@ fn run() -> Result<(), String> {
         .truncate(false)
         .share_mode(0)
         .open(data.join("app.lock"))
-        .map_err(|_| "lcl.chat уже открыт. Переключитесь на существующее окно.".to_string())?;
+        .map_err(|_| "loc.ai уже открыт. Переключитесь на существующее окно.".to_string())?;
     let store = Store::load(&data.join("chats.json"))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("lcl.chat")
+            .with_title("loc.ai")
             .with_decorations(false)
             .with_inner_size([1180.0, 820.0])
             .with_min_inner_size([800.0, 560.0]),
@@ -86,7 +87,7 @@ fn run() -> Result<(), String> {
         ..Default::default()
     };
     eframe::run_native(
-        "lcl.chat",
+        "loc.ai",
         options,
         Box::new(move |cc| Ok(Box::new(App::new(cc, root, store, lock)))),
     )
@@ -714,7 +715,7 @@ impl App {
                     }
                     self.reply_state = reply_state::ReplyState::Idle;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-                        "lcl.chat — {}",
+                        "loc.ai — {}",
                         choice.label
                     )));
                     self.active_model = Some(choice);
@@ -878,7 +879,7 @@ impl App {
                     self.connecting = false;
                     self.unloading = false;
                     self.active_model = None;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Title("lcl.chat".into()));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title("loc.ai".into()));
                     self.status = "Модель выгружена из памяти".into();
                 }
             }
@@ -912,7 +913,7 @@ impl App {
         let chat = &self.store.chats[self.index()];
         if let Some(p) = rfd::FileDialog::new()
             .set_title(crate::i18n::tr("Сохранить разговор"))
-            .set_file_name(format!("lcl.chat-{}.md", chat.id))
+            .set_file_name(format!("loc.ai-{}.md", chat.id))
             .add_filter("Markdown", &["md"])
             .save_file()
         {

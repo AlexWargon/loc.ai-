@@ -1625,6 +1625,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
+name = "loc-ai"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "base64 0.22.1",
+ "eframe",
+ "egui_commonmark",
+ "image",
+ "raw-window-handle",
+ "reqwest",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2648,24 +2666,6 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
-
-[[package]]
-name = "strata-chat"
-version = "0.1.0"
-dependencies = [
- "arboard",
- "base64 0.22.1",
- "eframe",
- "egui_commonmark",
- "image",
- "raw-window-handle",
- "reqwest",
- "rfd",
- "serde",
- "serde_json",
- "tokio",
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "syn"

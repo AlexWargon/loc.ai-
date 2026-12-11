@@ -221,9 +221,14 @@ pub struct GenerationStats {
     pub mean_tokens_per_s: Option<f64>,
     pub speed_source: String,
     pub prompt_per_s: Option<f64>,
+    /// Earliest history turns left out to fit the context window.
+    pub omitted_messages: Option<u64>,
 }
 impl GenerationStats {
     pub fn merge(&mut self, other: &Self) {
+        if other.omitted_messages.is_some() {
+            self.omitted_messages = other.omitted_messages;
+        }
         if other.elapsed_s > 0.0 {
             self.elapsed_s = other.elapsed_s;
         }

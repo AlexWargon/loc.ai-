@@ -319,12 +319,24 @@ pub fn generate(
         let mut first_text: Option<f64> = None;
         let mut last_text: Option<f64> = None;
         let run = (|| -> Result<bool, String> {
-            let mut turns = Vec::new();
+            let mut system = Vec::new();
             if !settings.system_prompt.trim().is_empty() {
-                turns.push(json!({"role":"system","content":settings.system_prompt}));
+                system.push(json!({"role":"system","content":settings.system_prompt}));
             }
-            turns.extend(crate::attachments::turns(&messages, &choice)?);
-            let payload = json!({"model":choice.model_id,"messages":turns,"stream":true,"stream_options":{"include_usage":true},"reasoning_effort":if choice.backend==crate::backends::Backend::Strata{"off"}else{"none"},"max_tokens":(settings.max_tokens as u64).min(choice.context.saturating_sub(128).max(64)),"temperature":settings.temperature,"top_p":settings.top_p,"top_k":20,"presence_penalty":1.5});
+            let max_tokens = (settings.max_tokens as u64).min(choice.context.saturating_sub(128).max(64));
+            let fitted = crate::context::fit(
+                system,
+                crate::attachments::turns(&messages, &choice)?,
+                choice
+                    .context
+                    .saturating_sub(max_tokens + crate::context::RESERVE_TOKENS),
+            )?;
+            if fitted.omitted > 0 {
+                aggregate.omitted_messages = Some(fitted.omitted as u64);
+                notify(&tx, &ctx, Event::Stats(request_id, aggregate.clone(), false));
+            }
+            let turns = fitted.turns;
+            let payload = json!({"model":choice.model_id,"messages":turns,"stream":true,"stream_options":{"include_usage":true},"reasoning_effort":if choice.backend==crate::backends::Backend::Strata{"off"}else{"none"},"max_tokens":max_tokens,"temperature":settings.temperature,"top_p":settings.top_p,"top_k":20,"presence_penalty":1.5});
             let response = client(1800)?
                 .post(format!(
                     "{}{}",
