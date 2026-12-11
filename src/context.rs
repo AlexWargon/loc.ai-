@@ -70,6 +70,74 @@ pub fn draft_tokens(text: &str, files: &[crate::attachments::Attachment]) -> u64
             .sum::<u64>()
 }
 
+/// Fixed agent instructions sent with every agent request (the text in
+/// agent.rs plus the plan/execute notes), measured once, rounded up.
+const AGENT_INSTRUCTIONS: u64 = 600;
+/// What the next request will carry, by part, in calibrated tokens.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Breakdown {
+    pub context: u64,
+    pub instructions: u64,
+    /// Agent instructions and tool definitions (0 in plain chat).
+    pub agent: u64,
+    pub messages: u64,
+    pub sent_messages: usize,
+    pub attachments: u64,
+    pub attachment_count: usize,
+    /// Reply length kept free, plus the template reserve.
+    pub reply: u64,
+    pub free: u64,
+    /// Older messages that no longer fit and are not sent.
+    pub omitted: usize,
+}
+impl Breakdown {
+    pub fn used(&self) -> u64 {
+        self.instructions + self.agent + self.messages + self.attachments
+    }
+}
+pub fn breakdown(
+    system_prompt: &str,
+    agent_tools: Option<&str>,
+    messages: &[crate::model::Message],
+    window_start: usize,
+    context: u64,
+    max_tokens: u32,
+    scale: f32,
+) -> Breakdown {
+    let start = window_start.min(messages.len());
+    let sent = &messages[start..];
+    let mut messages_cost = 0;
+    let mut files = 0;
+    let mut files_cost = 0;
+    for m in sent {
+        messages_cost += TURN_TOKENS + text_tokens(&m.content);
+        messages_cost += m.agent_wire.iter().map(turn_tokens).sum::<u64>();
+        for file in &m.attachments {
+            files += 1;
+            files_cost += 10 + text_tokens(&file.name) + if file.image_data.is_some() { IMAGE_TOKENS } else { text_tokens(&file.text) };
+        }
+    }
+    let instructions = if system_prompt.trim().is_empty() { 0 } else { TURN_TOKENS + text_tokens(system_prompt) };
+    let agent = agent_tools.map_or(0, |tools| AGENT_INSTRUCTIONS + text_tokens(tools));
+    let (reply, _) = reply_budget(context, max_tokens);
+    let mut b = Breakdown {
+        context,
+        instructions: scaled(instructions, scale).min(context),
+        agent: scaled(agent, scale),
+        messages: scaled(messages_cost, scale),
+        sent_messages: sent.len(),
+        attachments: scaled(files_cost, scale),
+        attachment_count: files,
+        reply: reply + RESERVE_TOKENS,
+        free: 0,
+        omitted: start,
+    };
+    if instructions == 0 {
+        b.instructions = 0;
+    }
+    b.free = context.saturating_sub(b.used() + b.reply);
+    b
+}
 pub struct Fitted {
     pub turns: Vec<Value>,
     /// History turns left out of the request.
@@ -173,6 +241,31 @@ pub fn fit(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn breakdown_splits_the_window_and_skips_omitted_messages() {
+        use crate::model::Message;
+        let mut old = Message::new("user", "старое сообщение, уже не влезает".repeat(50));
+        old.time = 1;
+        let ask = Message::new("user", "a".repeat(1000));
+        let mut answer = Message::new("assistant", "b".repeat(1000));
+        answer.agent_wire = vec![json!({"role":"tool","content":"c".repeat(1000)})];
+        let mut with_file = Message::new("user", "see file".into());
+        with_file.attachments = vec![crate::attachments::Attachment { name: "a.txt".into(), size: 1000, text: "d".repeat(1000), image_data: None, truncated: false, preview_png: None }];
+        let messages = vec![old, ask, answer, with_file];
+        let b = breakdown("Отвечай кратко", None, &messages, 1, 32768, 2048, 1.0);
+        assert_eq!((b.omitted, b.sent_messages, b.attachment_count, b.agent), (1, 3, 1, 0));
+        assert!(b.instructions > 0 && b.instructions < 30);
+        // 3 turns of 1000 ASCII chars ≈ 300 tokens each, plus the short one.
+        assert!((900..1100).contains(&b.messages), "{}", b.messages);
+        assert!((300..340).contains(&b.attachments), "{}", b.attachments);
+        assert_eq!(b.reply, 2048 + RESERVE_TOKENS);
+        assert_eq!(b.used() + b.reply + b.free, 32768);
+        let agent = breakdown("", Some(&"x".repeat(3000)), &messages, 1, 32768, 2048, 1.0);
+        assert_eq!(agent.instructions, 0);
+        assert!(agent.agent > AGENT_INSTRUCTIONS);
+        // A full window leaves nothing free rather than underflowing.
+        assert_eq!(breakdown("", None, &messages, 0, 1000, 2048, 1.0).free, 0);
+    }
     fn turn(role: &str, text: &str) -> Value {
         json!({"role":role,"content":text})
     }

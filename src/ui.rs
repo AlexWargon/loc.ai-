@@ -333,6 +333,95 @@ fn usage_color(fraction: f32, colors: &theme::Palette, danger: Color32) -> Color
     }
 }
 /// 697 → "697", 2697 → "2.7K", 32768 → "32.8K".
+/// The parts of the context window, as (label, tokens, colour), in the
+/// order they are drawn; "free" last.
+fn context_parts(b: &crate::context::Breakdown, p: &theme::Palette) -> Vec<(String, u64, Color32)> {
+    let mut parts = vec![];
+    if b.instructions > 0 {
+        parts.push((tr("Системная инструкция").to_string(), b.instructions, p.muted));
+    }
+    if b.agent > 0 {
+        parts.push((tr("Агент и инструменты").to_string(), b.agent, p.link));
+    }
+    parts.push((lformat!("Сообщения ({})", "Messages ({})", b.sent_messages), b.messages, p.accent));
+    if b.attachment_count > 0 {
+        parts.push((lformat!("Вложения ({})", "Attachments ({})", b.attachment_count), b.attachments, p.green));
+    }
+    parts.push((tr("Резерв под ответ").to_string(), b.reply, p.accent.gamma_multiply(0.35)));
+    parts.push((tr("Свободно").to_string(), b.free, p.line));
+    parts
+}
+/// Claude-Code-style view of the context: one segmented bar, then a legend
+/// with tokens and shares.
+fn context_view(ui: &mut egui::Ui, b: &crate::context::Breakdown, server: u64) {
+    let p = theme::current(ui.ctx());
+    let parts = context_parts(b, &p);
+    let total = b.context.max(1) as f32;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 3, p.line);
+    let mut x = rect.left();
+    for (_, tokens, color) in &parts[..parts.len() - 1] {
+        let w = rect.width() * (*tokens as f32 / total);
+        if w > 0.0 {
+            let r = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2((x + w.max(2.0)).min(rect.right()), rect.bottom()));
+            ui.painter().rect_filled(r, 0, *color);
+            x = r.right();
+        }
+    }
+    ui.add_space(8.0);
+    for (label, tokens, color) in &parts {
+        ui.horizontal(|ui| {
+            let (dot, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
+            ui.painter().rect_filled(dot, 2, *color);
+            let room = (ui.available_width() - 84.0).max(40.0);
+            ui.scope(|ui| {
+                ui.set_max_width(room);
+                ui.add(egui::Label::new(RichText::new(label).size(theme::size::SMALL).color(p.text)).truncate());
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(format!("{:>3.0}%", *tokens as f32 / total * 100.0)).font(egui::FontId::monospace(theme::size::CAPTION)).color(p.muted));
+                ui.label(RichText::new(compact_tokens(*tokens)).font(egui::FontId::monospace(theme::size::SMALL)).color(p.text));
+            });
+        });
+    }
+    let note = |ui: &mut egui::Ui, text: String| {
+        ui.add(egui::Label::new(RichText::new(text).size(theme::size::CAPTION).color(p.muted)).wrap());
+    };
+    ui.add_space(4.0);
+    if b.omitted > 0 {
+        note(ui, lformat!(
+            "Не вошли: {} старых сообщений — модель их не видит.",
+            "Left out: {} older messages; the model does not see them.",
+            b.omitted
+        ));
+    }
+    if server > 0 {
+        note(ui, lformat!(
+            "Последний запрос по данным сервера: {} токенов.",
+            "Last request as reported by the server: {} tokens.",
+            server
+        ));
+    }
+    note(ui, tr("Оценка без токенизатора, подстроенная по ответам сервера.").to_string());
+}
+/// Plain-text version of the breakdown for the header gauge's tooltip.
+fn context_summary(b: &crate::context::Breakdown, p: &theme::Palette) -> String {
+    let total = b.context.max(1) as f32;
+    let mut lines = vec![lformat!(
+        "Контекст: ≈{} из {} токенов ({:.0}%)",
+        "Context: ≈{} of {} tokens ({:.0}%)",
+        compact_tokens(b.used()),
+        compact_tokens(b.context),
+        b.used() as f32 / total * 100.0
+    )];
+    for (label, tokens, _) in context_parts(b, p) {
+        lines.push(format!("  {label}: {}", compact_tokens(tokens)));
+    }
+    if b.omitted > 0 {
+        lines.push(lformat!("Не вошли: {} старых сообщений", "Left out: {} older messages", b.omitted));
+    }
+    lines.join("\n")
+}
 fn compact_tokens(n: u64) -> String {
     if n < 1000 {
         n.to_string()
@@ -1648,19 +1737,14 @@ impl App {
                     ui.add_space(8.0);
                     let i = self.index();
                     let tokens = self.store.chats[i].last_tokens.max(self.used);
+                    let b = self.context_breakdown(ui.ctx());
                     section(ui, tr("Окно контекста"));
-                    row(ui, tr("Использовано"), &format!("{} / {}", tokens, self.context));
-                    let fraction=(tokens as f32 / self.context.max(1) as f32).clamp(0.0, 1.0);
-                    ui.add(egui::ProgressBar::new(fraction).fill(usage_color(fraction,&colors,ui.visuals().error_fg_color)).desired_height(6.0));
+                    row(ui, tr("Занято"), &format!("≈{} / {} · {:.0}%", compact_tokens(b.used()), compact_tokens(b.context), b.used() as f32 / b.context.max(1) as f32 * 100.0));
+                    ui.add_space(6.0);
+                    context_view(ui, &b, tokens);
                     ui.add_space(10.0);
                     self.context_size_picker(ui,ctx);
                     ui.add_space(8.0);
-                    disclosure(ui, "context-details", tr("Включено в контекст"), |ui| {
-                        row(ui,tr("История диалога"),&lformat!("{} сообщений","{} messages",self.store.chats[i].messages.len()));
-                        row(ui,tr("Системная инструкция"),if self.store.settings.system_prompt.trim().is_empty(){tr("Не задана")}else{tr("Включена")});
-                        row(ui,tr("Бюджет ответа"),&lformat!("{} токенов","{} tokens",self.store.settings.max_tokens));
-                        row(ui,tr("Размышления"),tr("Выключены"));
-                    });
                     disclosure(ui, "computer-memory", tr("Память компьютера"), |ui| self.memory_panel(ui));
                     disclosure(ui, "generation-statistics", tr("Статистика генерации"), |ui| self.generation_statistics(ui));
                 }
@@ -2017,6 +2101,35 @@ impl App {
     }
     /// Instrument strip in the header: VRAM, RAM, context and speed,
     /// dropped right to left as the window gets narrower.
+    /// The breakdown of the open chat's next request, cached until the chat,
+    /// its window or the settings that shape it change.
+    pub(crate) fn context_breakdown(&self, ctx: &egui::Context) -> crate::context::Breakdown {
+        use std::hash::{Hash, Hasher};
+        let chat = &self.store.chats[self.index()];
+        let agent = chat.agent.enabled;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.store.active, chat.messages.len(), chat.window_start, self.context, self.store.settings.max_tokens).hash(&mut h);
+        (self.store.settings.system_prompt.len(), agent, chat.agent.read_only, chat.token_scale.to_bits()).hash(&mut h);
+        if let Some(m) = chat.messages.last() {
+            (m.content.len(), m.agent_wire.len(), m.attachments.len()).hash(&mut h);
+        }
+        let id = egui::Id::new(("context-breakdown", h.finish()));
+        if let Some(b) = ctx.data(|d| d.get_temp::<std::sync::Arc<crate::context::Breakdown>>(id)) {
+            return (*b).clone();
+        }
+        let tools = agent.then(|| crate::agent_tools::definitions(chat.agent.read_only).to_string());
+        let b = crate::context::breakdown(
+            &self.store.settings.system_prompt,
+            tools.as_deref(),
+            &chat.messages,
+            chat.window_start,
+            self.context,
+            self.store.settings.max_tokens,
+            chat.token_scale,
+        );
+        ctx.data_mut(|d| d.insert_temp(id, std::sync::Arc::new(b.clone())));
+        b
+    }
     fn instruments(&self, ui: &mut egui::Ui) {
         let colors = self.store.settings.theme.palette();
         let danger = ui.visuals().error_fg_color;
@@ -2062,12 +2175,16 @@ impl App {
             fraction.filter(|_| tokens > 0),
             usage_color(fraction.unwrap_or(0.0), &colors, danger),
             &format!("{} / {}", compact_tokens(tokens), compact_tokens(self.context)),
-            &lformat!(
-                "Контекст: {} из {} токенов ({:.0}%)",
-                "Context: {} of {} tokens ({:.0}%)",
-                tokens,
-                self.context,
-                fraction.unwrap_or(0.0) * 100.0
+            &format!(
+                "{}\n\n{}",
+                context_summary(&self.context_breakdown(ui.ctx()), &colors),
+                lformat!(
+                    "Последний запрос по данным сервера: {} из {} токенов ({:.0}%).",
+                    "Last request as reported by the server: {} of {} tokens ({:.0}%).",
+                    tokens,
+                    self.context,
+                    fraction.unwrap_or(0.0) * 100.0
+                )
             ),
         );
         let memory = |used: Option<f64>, total: Option<f64>| match (used, total) {

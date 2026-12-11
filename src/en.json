@@ -689,5 +689,11 @@
   "результат": "result",
   "Создаёт файл": "Creates file",
   "Обновить": "Update",
-  "Дождитесь конца ответа, затем обновите.": "Wait for the reply to finish, then update."
+  "Дождитесь конца ответа, затем обновите.": "Wait for the reply to finish, then update.",
+  "Агент: инструкции и инструменты": "Agent: instructions and tools",
+  "Резерв под ответ": "Reserved for the reply",
+  "Свободно": "Free",
+  "Занято": "In use",
+  "Оценка без токенизатора, подстроенная по ответам сервера.": "Estimated without a tokenizer, calibrated on the server's counts.",
+  "Агент и инструменты": "Agent and tools"
 }
