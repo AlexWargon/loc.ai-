@@ -850,7 +850,7 @@ fn message_text(
                 // Inline `code` a little smaller than the text, on the code background.
                 ui.style_mut().text_styles.insert(
                     egui::TextStyle::Monospace,
-                    egui::FontId::monospace((font_size * 0.86).max(12.0)),
+                    egui::FontId::monospace((font_size * crate::INLINE_CODE).max(12.0)),
                 );
                 ui.visuals_mut().code_bg_color = crate::code::background(&colors);
                 let parts = crate::code::split(&m.content);
@@ -1385,7 +1385,7 @@ impl App {
                     }
                 });
             });
-        ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
             logo(ui);
             ui.vertical(|ui| {
                 ui.label(
@@ -4138,5 +4138,50 @@ mod header_tests {
         assert_eq!(vram_color(7.3, 8.0, &colors, danger), colors.accent);
         assert_eq!(vram_color(7.7, 8.0, &colors, danger), danger);
         assert_eq!(vram_color(20.0, 24.0, &colors, danger), colors.green);
+    }
+}
+#[cfg(test)]
+mod baseline_probe {
+    use super::*;
+    /// The bottom of "x" in inline code and of "х" in the Russian text
+    /// around it land on the same pixel row, at several text sizes.
+    #[test]
+    fn inline_code_sits_on_the_text_baseline() {
+        if !std::path::Path::new("C:/Windows/Fonts/CascadiaMono.ttf").exists() {
+            return;
+        }
+        for size in [14.0f32, 16.0, 20.0, 24.0] {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::font_definitions());
+        let mut cache = CommonMarkCache::default();
+        let mut text = vec![];
+        let mut code = vec![];
+        for _ in 0..2 {
+            text.clear();
+            code.clear();
+            let out = ctx.run(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0))), ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.style_mut().text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(size));
+                    ui.style_mut().text_styles.insert(egui::TextStyle::Monospace, egui::FontId::monospace((size * crate::INLINE_CODE).max(12.0)));
+                    CommonMarkViewer::new().show(ui, &mut cache, "хх `xx` хх");
+                });
+            });
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(t) = &clipped.shape {
+                    for row in &t.galley.rows {
+                        for g in &row.glyphs {
+                            if g.chr == 'x' || g.chr == 'х' {
+                                let bottom = t.pos.y + row.pos.y + g.pos.y + g.uv_rect.offset.y + g.uv_rect.size.y;
+                                if g.chr == 'x' { code.push(bottom) } else { text.push(bottom) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(!text.is_empty() && !code.is_empty());
+        let gap = code[0] - text[0];
+        assert!(gap.abs() <= 1.0, "size {size}: code baseline is {gap} px off the text");
+        }
     }
 }

@@ -10,9 +10,14 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-/// Where `cargo build --release` puts the new build (see AGENTS.md).
+/// Where `cargo build --release` puts the new build: the shared cache
+/// (desktop-src\.cargo\config.toml), or desktop-src\target from an older
+/// setup. The newer of the two wins.
 pub fn build_path(root: &Path) -> PathBuf {
-    root.join("build-cache").join("target").join("release").join("loc-ai.exe")
+    let cache = root.join("build-cache").join("target").join("release").join("loc-ai.exe");
+    let local = root.join("desktop-src").join("target").join("release").join("loc-ai.exe");
+    let time = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    if time(&local) > time(&cache) { local } else { cache }
 }
 /// Time of a build that is newer than the running exe, if there is one.
 pub fn newer_build(build: &Path, exe: &Path) -> Option<SystemTime> {

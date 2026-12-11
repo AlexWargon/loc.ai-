@@ -1,0 +1,4 @@
+# Builds go to the shared cache next to desktop-src, whoever runs cargo
+# (you, the agent, a terminal): the in-app "Update" button looks there.
+[build]
+target-dir = "../build-cache/target"

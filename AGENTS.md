@@ -12,12 +12,14 @@ and read the lines around it first. Run the full tests once at the end.
 
 ## Build and test (Windows PowerShell 5.1)
 
-Chain commands with `;`, never `&&`. Use the shared build cache, so no second
-`target` folder appears inside `desktop-src`:
+Run cargo in `desktop-src` (where `Cargo.toml` is), not in a parent folder.
+`.cargo\config.toml` sends every build to `..\build-cache\target`, so no
+`target` folder appears inside `desktop-src`. Chain commands with `;`,
+never `&&`:
 
 ```powershell
-$env:CARGO_TARGET_DIR="..\build-cache\target"; $env:CARGO_HOME="..\build-cache\cargo"; cargo test --offline
-$env:CARGO_TARGET_DIR="..\build-cache\target"; $env:CARGO_HOME="..\build-cache\cargo"; cargo build --release --offline
+cargo test --offline
+cargo build --release --offline
 ```
 
 Output: `..\build-cache\target\release\loc-ai.exe`. Cargo prints progress to

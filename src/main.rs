@@ -138,6 +138,10 @@ fn run() -> Result<(), String> {
 /// Segoe UI first, then fallbacks tried in order for characters it lacks.
 /// Models (Qwen especially) sometimes mix Chinese into other languages; without
 /// a CJK font those characters render as empty boxes. A missing file is skipped.
+/// Downward shift of code glyphs, as a fraction of their size.
+const MONO_DROP: f32 = 0.134;
+/// Inline code size relative to the text around it.
+pub const INLINE_CODE: f32 = 0.86;
 fn font_definitions() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     if let Ok(bytes) = fs::read("C:/Windows/Fonts/segoeui.ttf") {
@@ -154,7 +158,11 @@ fn font_definitions() -> egui::FontDefinitions {
     // same baseline as Segoe; egui's own Hack looks off next to Russian text.
     for (name, path) in [("cascadia", "C:/Windows/Fonts/CascadiaMono.ttf"), ("consolas", "C:/Windows/Fonts/consola.ttf")] {
         if let Ok(bytes) = fs::read(path) {
-            fonts.font_data.insert(name.into(), egui::FontData::from_owned(bytes).into());
+            // Inline code is smaller than the text and centred on its line,
+            // which leaves it sitting high: shift its glyphs onto the text's
+            // baseline (measured by inline_code_sits_on_the_text_baseline).
+            let tweak = egui::FontTweak { y_offset_factor: MONO_DROP, ..Default::default() };
+            fonts.font_data.insert(name.into(), egui::FontData::from_owned(bytes).tweak(tweak).into());
             fonts.families.entry(egui::FontFamily::Monospace).or_default().insert(0, name.into());
             break;
         }
