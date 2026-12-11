@@ -285,6 +285,17 @@ impl App {
                             tr("Только чтение"),
                         )
                         .changed();
+                    let read_only = self.store.chats[i].agent.read_only;
+                    changed |= ui
+                        .add_enabled(
+                            !read_only,
+                            egui::Checkbox::new(
+                                &mut self.store.chats[i].agent.auto_approve,
+                                tr("Без подтверждений"),
+                            ),
+                        )
+                        .on_hover_text(tr("Агент правит файлы и запускает команды, не спрашивая каждый раз. Удаление файлов, сеть, изменения истории git и системы всё равно требуют подтверждения. Правки можно отменить, результат команд — нет."))
+                        .changed();
                 }
             });
         });

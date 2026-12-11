@@ -34,6 +34,9 @@ pub struct Config {
     pub enabled: bool,
     pub project: String,
     pub read_only: bool,
+    /// Run edits and ordinary commands without asking. Risky commands
+    /// (deleting, network, git history, system changes) still ask.
+    pub auto_approve: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
@@ -79,6 +82,16 @@ impl Action {
             "edit_file" => "Редактирует файл",
             "run_command" => "Запускает команду",
             other => other,
+        }
+    }
+    /// Whether the user is asked before this action runs.
+    pub fn asks_user(&self, auto_approve: bool) -> bool {
+        match self.tool.as_str() {
+            "edit_file" => !auto_approve,
+            "run_command" => {
+                !auto_approve || risky_command(self.arguments["command"].as_str().unwrap_or(""))
+            }
+            _ => false,
         }
     }
     pub fn needs_approval(&self) -> bool {
@@ -135,7 +148,7 @@ pub fn definitions(read_only: bool) -> Value {
     if !read_only {
         tools.extend([
         function("edit_file","Propose a precise edit, shown to the user before applying. old_text must occur exactly once. To create a NEW file, use empty old_text and the full content in new_text. Never use empty old_text to overwrite an existing file.",json!({"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}}),json!(["path","old_text","new_text"])),
-        function("run_command","Request a PowerShell command in the selected project. The user reviews the exact command before execution. Use for tests, builds or directory creation. Commands have a timeout and output limit.",json!({"command":{"type":"string"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":120}}),json!(["command"])),
+        function("run_command","Request a Windows PowerShell 5.1 command in the selected project. The user reviews the exact command before execution. Use for tests, builds or directory creation. Chain commands with ';' (not '&&'). The exit code is the last program's exit code; warnings a program writes to stderr do not count as failure. Commands have a timeout (up to 600 s) and an output limit.",json!({"command":{"type":"string"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":600}}),json!(["command"])),
     ]);
     }
     Value::Array(tools)
@@ -174,6 +187,9 @@ fn text_file(path: &Path) -> Result<String, String> {
     text_file_up_to(path, MAX_EDIT)
 }
 fn text_file_up_to(path: &Path, limit: usize) -> Result<String, String> {
+    if path.is_dir() {
+        return Err("This path is a folder, not a file. Use list_files to see what it contains.".into());
+    }
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("Expected a text file".into());
@@ -525,10 +541,7 @@ fn command(root: &Path, run: Run, cancel: &Arc<AtomicBool>) -> Result<String, St
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            &format!(
-                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; {}",
-                run.command
-            ),
+            &command_script(&run.command),
         ])
         .current_dir(root)
         .creation_flags(0x08000000)
@@ -558,7 +571,7 @@ fn command(root: &Path, run: Run, cancel: &Arc<AtomicBool>) -> Result<String, St
         });
     }
     let started = Instant::now();
-    let timeout = Duration::from_secs(run.timeout_seconds.unwrap_or(60).clamp(1, 120));
+    let timeout = Duration::from_secs(run.timeout_seconds.unwrap_or(60).clamp(1, 600));
     let (status, success) = loop {
         if cancel.load(Ordering::Relaxed) || started.elapsed() > timeout {
             job.terminate();
@@ -588,8 +601,55 @@ fn command(root: &Path, run: Run, cancel: &Arc<AtomicBool>) -> Result<String, St
     }
     let stdout = String::from_utf8_lossy(&out.lock().unwrap()).to_string();
     let stderr = String::from_utf8_lossy(&err.lock().unwrap()).to_string();
-    let output = clipped(&format!("{status}\n{}\n{}", stdout, stderr), MAX_RESULT);
+    let mut output = clipped(&format!("{status}\n{}\n{}", stdout, stderr), MAX_RESULT);
+    if !success && (run.command.contains("&&") || run.command.contains("||")) {
+        output.push_str("\nHint: Windows PowerShell 5.1 has no '&&' or '||'. Chain commands with ';', or use 'if ($?) { ... }'.");
+    }
     if success { Ok(output) } else { Err(output) }
+}
+/// Wraps a command so that its result reflects the program, not PowerShell
+/// 5.1's habit of turning any stderr line into an error: the exit code is
+/// the last program's, or 1 when a PowerShell command itself reported an
+/// error. Native stderr lines are passed through as plain text.
+/// Commands that still need the user's yes with auto-approve on: deleting
+/// files, network access, rewriting or publishing git history, changing the
+/// system. A heuristic safety net, not a sandbox.
+pub fn risky_command(command: &str) -> bool {
+    let c = command.to_lowercase();
+    let words: Vec<&str> = c
+        .split(|ch: char| ch.is_whitespace() || matches!(ch, ';' | '|' | '(' | ')' | '{' | '}' | '&'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |w: &str| words.iter().any(|x| *x == w);
+    const ALWAYS: &[&str] = &[
+        "remove-item", "rm", "del", "erase", "rd", "rmdir", "ri",
+        "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "curl", "wget", "start-bitstransfer",
+        "format-volume", "clear-disk", "stop-computer", "restart-computer", "shutdown",
+        "set-executionpolicy", "reg", "takeown", "icacls", "runas", "start-process",
+        "stop-process", "kill", "taskkill", "move-item", "mv", "move",
+    ];
+    if ALWAYS.iter().any(|w| has(w)) {
+        return true;
+    }
+    let git = |sub: &str| c.contains(&format!("git {sub}"));
+    git("push") || git("reset") || git("clean") || git("checkout") || git("rebase")
+        || git("branch -d") || git("branch -D") || git("remote")
+        || c.contains("cargo install") || c.contains("npm install -g")
+        || c.contains("pip install") || c.contains("winget") || c.contains("choco ")
+        || c.contains("system32") || c.contains("hklm:") || c.contains("hkcu:")
+}
+fn command_script(command: &str) -> String {
+    format!(
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8\n\
+         $ErrorActionPreference='Continue'\n\
+         $global:LASTEXITCODE=0\n\
+         $Error.Clear()\n\
+         & {{\n{command}\n}} 2>&1 | ForEach-Object {{ if ($_ -is [System.Management.Automation.ErrorRecord]) {{ [Console]::Error.WriteLine($_.ToString()) }} else {{ $_ }} }}\n\
+         $code=$global:LASTEXITCODE\n\
+         if ($code) {{ exit $code }}\n\
+         if (@($Error | Where-Object {{ $_.FullyQualifiedErrorId -notlike 'NativeCommandError*' }}).Count) {{ exit 1 }}\n\
+         exit 0"
+    )
 }
 pub fn execute(action: &Action, cancel: &Arc<AtomicBool>) -> Result<String, String> {
     if cancel.load(Ordering::Relaxed) {
@@ -663,11 +723,10 @@ pub fn execute(action: &Action, cancel: &Arc<AtomicBool>) -> Result<String, Stri
             let a: Search = serde_json::from_value(value).map_err(|e| e.to_string())?;
             let query = a.query.to_lowercase();
             let mut hits = Vec::new();
-            for path in walk(
-                &root,
-                &scoped(&root, a.path.as_deref().unwrap_or("."))?,
-                cancel,
-            )? {
+            let start = scoped(&root, a.path.as_deref().unwrap_or("."))?;
+            // A file path searches just that file.
+            let files = if start.is_file() { vec![start] } else { walk(&root, &start, cancel)? };
+            for path in files {
                 if cancel.load(Ordering::Relaxed) {
                     return Err("Cancelled".into());
                 }
@@ -738,6 +797,7 @@ pub mod tests {
                 enabled: true,
                 project: root.join("project").to_string_lossy().into(),
                 read_only: false,
+                auto_approve: false,
             };
             Self { root, config }
         }
@@ -922,6 +982,65 @@ pub mod tests {
             .is_err()
         );
         assert_eq!(definitions(true).as_array().unwrap().len(), 4);
+    }
+    #[test]
+    fn command_results_follow_the_program_not_stderr_noise() {
+        let f = Fixture::new();
+        let flag = Arc::new(AtomicBool::new(false));
+        let run = |command: &str, id| {
+            let action = prepare(&f.config, &call("run_command", json!({"command":command,"timeout_seconds":30})), id).unwrap();
+            execute(&action, &flag)
+        };
+        // A program that warns on stderr but succeeds (like cargo) is a success.
+        let ok = run("cmd /c \"echo compiling 1>&2 & echo built\"", 1).unwrap();
+        assert!(ok.contains("Exit code: 0") && ok.contains("built") && ok.contains("compiling"), "{ok}");
+        // Its real exit code is kept.
+        assert!(run("cmd /c \"echo broken 1>&2 & exit 3\"", 2).unwrap_err().contains("Exit code: 3"));
+        // A PowerShell command error is still a failure.
+        assert!(run("Get-Item 'no-such-file.txt'", 3).unwrap_err().contains("Exit code: 1"));
+        // '&&' fails in Windows PowerShell 5.1 and the result says what to do.
+        let chained = run("Write-Output a && Write-Output b", 4).unwrap_err();
+        assert!(chained.contains("Chain commands with ';'"), "{chained}");
+    }
+    #[test]
+    fn auto_approve_skips_questions_except_for_risky_commands() {
+        let act = |tool: &str, args: serde_json::Value| Action {
+            id: 1, tool: tool.into(), arguments: args, project: String::new(),
+            state: State::Running, result: String::new(), before: None, after: None,
+        };
+        let edit = act("edit_file", json!({"path":"a.rs"}));
+        let build = act("run_command", json!({"command":"cargo build --release; cargo test"}));
+        let read = act("read_file", json!({"path":"a.rs"}));
+        assert!(edit.asks_user(false) && build.asks_user(false) && !read.asks_user(false));
+        assert!(!edit.asks_user(true) && !build.asks_user(true));
+        for risky in [
+            "Remove-Item -Recurse target",
+            "cargo build; rm build.log",
+            "git push origin main",
+            "git reset --hard HEAD~1",
+            "Invoke-WebRequest https://example.com -OutFile x.zip",
+            "Stop-Process -Name loc.ai",
+            "Set-ItemProperty HKCU:\\Software\\X -Name a -Value 1",
+        ] {
+            assert!(act("run_command", json!({"command":risky})).asks_user(true), "{risky}");
+        }
+        for safe in ["cargo test --offline", "git status", "git diff --stat", "New-Item -ItemType Directory docs", "Get-ChildItem src"] {
+            assert!(!risky_command(safe), "{safe}");
+        }
+    }
+    #[test]
+    fn folders_and_single_files_get_helpful_results() {
+        let f = Fixture::new();
+        let flag = Arc::new(AtomicBool::new(false));
+        fs::create_dir_all(f.file("src")).unwrap();
+        fs::write(f.file("src/a.rs"), "fn alpha() {}\nfn beta() {}\n").unwrap();
+        fs::write(f.file("src/b.rs"), "fn alpha_two() {}\n").unwrap();
+        let outline = prepare(&f.config, &call("file_outline", json!({"path":"src"})), 1).unwrap();
+        assert!(execute(&outline, &flag).unwrap_err().contains("folder"));
+        let search = prepare(&f.config, &call("search_files", json!({"query":"alpha","path":"src/a.rs"})), 2).unwrap();
+        let found = execute(&search, &flag).unwrap();
+        assert!(found.contains("1 matches") && found.contains("a.rs:1:"), "{found}");
+        assert!(!found.contains("b.rs"));
     }
     #[test]
     fn commands_capture_output_and_cancellation_terminates_process() {
