@@ -2711,6 +2711,7 @@ impl App {
             Retry(usize),
             Version(usize, usize),
             ExecutePlan,
+            UndoAllAgent(usize),
         }
         // Discard only the old wheel momentum after an explicit jump. A new
         // wheel event or mouse press gives scrolling back to the user at once.
@@ -2825,6 +2826,7 @@ impl App {
                                             reasoning_block(ui, egui::Id::new(("reasoning", self.store.active, n, m.version_index)), &m.reasoning, thinking_now, self.store.settings.font_size);
                                         }
                                         if !m.agent_actions.is_empty() {if let Some(a)=crate::agent_ui::cards(ui,&m.agent_actions,self.busy){action=Some(Action::UndoAgent(n,a));}ui.add_space(5.0);}
+                                        if !m.agent_actions.is_empty() && !streaming && crate::agent_changes::panel(ui, egui::Id::new(("agent-changes", self.store.active, n, m.version_index)), &m.agent_actions, self.busy) {action=Some(Action::UndoAllAgent(n));}
                                         if m.content.is_empty() && m.attachments.is_empty() {
                                             ui.horizontal(|ui| {
                                                 if streaming {crate::motion::dots(ui,colors.accent,(self.store.settings.font_size-2.0).clamp(14.0,22.0));}
@@ -2937,6 +2939,7 @@ impl App {
             Some(Action::Retry(n)) => self.regenerate(n, ctx),
             Some(Action::Version(n, v)) => self.choose_version(n, v),
             Some(Action::ExecutePlan) => self.execute_plan(ctx),
+            Some(Action::UndoAllAgent(n)) => self.undo_all_agent_edits(n),
             None => {}
         }
     }

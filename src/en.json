@@ -674,5 +674,11 @@
   "Выполни этот план.": "Carry out this plan.",
   "Агент начнёт работу строго по этому плану": "The agent starts working strictly to this plan",
   "или напишите, что поменять в плане": "or write what to change in the plan",
-  "Агент сначала только читает проект и предлагает план: какие файлы и что менять. Работу он начнёт после кнопки «Выполнить план»; можно попросить поправить план.": "The agent first only reads the project and proposes a plan: which files and what to change. It starts working after you press Carry out the plan; you can ask it to revise the plan."
+  "Агент сначала только читает проект и предлагает план: какие файлы и что менять. Работу он начнёт после кнопки «Выполнить план»; можно попросить поправить план.": "The agent first only reads the project and proposes a plan: which files and what to change. It starts working after you press Carry out the plan; you can ask it to revise the plan.",
+  "Изменено файлов: {}": "Files changed: {}",
+  "Точно откатить?": "Revert for sure?",
+  "Откатить всё": "Revert all",
+  "Вернуть все файлы к виду до этого ответа. Нажмите ещё раз для подтверждения.": "Return all files to how they were before this answer. Click again to confirm.",
+  "новый": "new",
+  "ещё строки скрыты": "more lines hidden"
 }

@@ -377,6 +377,42 @@ impl App {
             }
         }
     }
+    /// Reverts every applied edit of one answer, newest first. Stops at the
+    /// first file changed since (by you or later work) and says which.
+    pub(super) fn undo_all_agent_edits(&mut self, message: usize) {
+        let i = self.index();
+        let Some(m) = self.store.chats[i].messages.get(message) else {
+            return;
+        };
+        let order = crate::agent_changes::undo_order(&m.agent_actions);
+        let mut reverted = Vec::new();
+        for a in order {
+            let change = self.store.chats[i].messages[message].agent_actions[a].clone();
+            if let Err(error) = crate::agent_tools::undo(&change) {
+                self.error = Some(crate::lformat!(
+                    "Не удалось откатить {}: {} Откачено правок: {}.",
+                    "Could not revert {}: {} Edits reverted: {}.",
+                    change.arguments["path"].as_str().unwrap_or("?"),
+                    error,
+                    reverted.len()
+                ));
+                break;
+            }
+            self.store.chats[i].messages[message].agent_actions[a].state = State::Undone;
+            reverted.push(change.arguments["path"].as_str().unwrap_or("").to_string());
+        }
+        if reverted.is_empty() {
+            return;
+        }
+        reverted.sort();
+        reverted.dedup();
+        let message = &mut self.store.chats[i].messages[message];
+        message.agent_wire.push(serde_json::json!({"role":"user","content":format!("The user reverted all your edits in the reply above. These files are back to their previous content: {}. Re-read them before further changes.", reverted.join(", "))}));
+        if !message.versions.is_empty() {
+            message.save_version();
+        }
+        self.persist();
+    }
     pub(super) fn undo_agent_edit(&mut self, message: usize, action: usize) {
         let i = self.index();
         let Some(change) = self.store.chats[i]
@@ -414,6 +450,47 @@ mod tests {
         service::Event,
     };
     use serde_json::json;
+    #[test]
+    fn revert_all_restores_every_file_of_the_answer_and_stops_on_outside_changes() {
+        let fixture = Fixture::new();
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        std::fs::write(fixture.file("a.rs"), "one\ntwo\n").unwrap();
+        let mut actions = vec![];
+        for (n, args) in [
+            json!({"path":"a.rs","old_text":"one","new_text":"ONE"}),
+            json!({"path":"a.rs","old_text":"two","new_text":"TWO"}),
+            json!({"path":"new.rs","old_text":"","new_text":"fn x() {}"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut action = agent_tools::prepare(&fixture.config, &call("edit_file", args), n as u64 + 1).unwrap();
+            agent_tools::execute(&action, &flag).unwrap();
+            action.state = State::Done;
+            actions.push(action);
+        }
+        let mut app = crate::app_tests::app();
+        let mut answer = Message::new("assistant", "done".into());
+        answer.agent_actions = actions.clone();
+        app.store.chats[0].messages = vec![Message::new("user", "go".into()), answer];
+        app.undo_all_agent_edits(1);
+        assert_eq!(std::fs::read_to_string(fixture.file("a.rs")).unwrap(), "one\ntwo\n");
+        assert!(!fixture.file("new.rs").exists());
+        assert!(app.store.chats[0].messages[1].agent_actions.iter().all(|a| a.state == State::Undone));
+        assert!(app.store.chats[0].messages[1].agent_wire.last().unwrap()["content"].as_str().unwrap().contains("a.rs, new.rs"));
+        // A file changed after the agent is left alone, with a clear error.
+        let mut answer = Message::new("assistant", "again".into());
+        let mut redo = actions[0].clone();
+        agent_tools::execute(&redo, &flag).unwrap();
+        redo.state = State::Done;
+        answer.agent_actions = vec![redo];
+        app.store.chats[0].messages.push(answer);
+        std::fs::write(fixture.file("a.rs"), "edited by hand\n").unwrap();
+        app.undo_all_agent_edits(2);
+        assert!(app.error.as_deref().unwrap().contains("a.rs"));
+        assert_eq!(std::fs::read_to_string(fixture.file("a.rs")).unwrap(), "edited by hand\n");
+        assert_eq!(app.store.chats[0].messages[2].agent_actions[0].state, State::Done);
+    }
     #[test]
     fn approval_button_reviews_then_signals_worker_and_undo_survives_history_reload() {
         let fixture = Fixture::new();
