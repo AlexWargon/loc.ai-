@@ -488,7 +488,13 @@ fn attachment_cards(
     remove
 }
 
-fn message_text(ui: &mut egui::Ui, m: &Message, font_size: f32, cache: &mut CommonMarkCache) {
+fn message_text(
+    ui: &mut egui::Ui,
+    m: &Message,
+    font_size: f32,
+    cache: &mut CommonMarkCache,
+    caret: bool,
+) {
     let colors = theme::current(ui.ctx());
     if m.role == "user" {
         ui.add(
@@ -503,9 +509,15 @@ fn message_text(ui: &mut egui::Ui, m: &Message, font_size: f32, cache: &mut Comm
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.set_width(width);
+                // A caret at the end of text that is still being written.
+                let text = if caret {
+                    std::borrow::Cow::Owned(format!("{}▍", m.content))
+                } else {
+                    std::borrow::Cow::Borrowed(m.content.as_str())
+                };
                 CommonMarkViewer::new()
                     .max_image_width(Some(width as usize))
-                    .show(ui, cache, &m.content);
+                    .show(ui, cache, &text);
             });
     }
 }
@@ -1251,6 +1263,9 @@ impl App {
                     disclosure(ui, "advanced-generation", tr("Дополнительные параметры"), |ui| {
                     ui.add_space(10.0);row(ui,"Top-p",&format!("{:.2}",self.store.settings.top_p));
                     changed|=themed_slider(ui,egui::Slider::new(&mut self.store.settings.top_p,0.05..=1.0).show_value(false).trailing_fill(true).handle_shape(egui::style::HandleShape::Circle)).changed();
+                    ui.add_space(10.0);row(ui,"Presence penalty",&format!("{:.2}",self.store.settings.presence_penalty));
+                    changed|=themed_slider(ui,egui::Slider::new(&mut self.store.settings.presence_penalty,0.0..=2.0).step_by(0.05).show_value(false).trailing_fill(true).handle_shape(egui::style::HandleShape::Circle)).changed();
+                    ui.add(egui::Label::new(RichText::new(tr("Штраф за повтор уже встречавшихся слов. Высокие значения у Qwen вызывают переход на другой язык (например, вставки на китайском); попробуйте 0.5–1.0.")).size(13.0).color(colors.muted)).wrap());
                     });
                     ui.add_space(8.0);
                     let i = self.index();
@@ -1297,6 +1312,12 @@ impl App {
                             });
                         if width != self.store.settings.transcript_width { self.store.settings.transcript_width = width; changed = true; }
                         ui.add(egui::Label::new(RichText::new(tr("Сообщения располагаются по центру и подстраиваются под узкое окно.")).size(13.0).color(colors.muted)).wrap());
+                        ui.add_space(10.0);
+                        if ui.checkbox(&mut self.store.settings.animations,tr("Анимации интерфейса")).changed() {
+                            crate::motion::set_enabled(ctx,self.store.settings.animations);
+                            changed=true;
+                        }
+                        ui.add(egui::Label::new(RichText::new(tr("Плавное появление сообщений, индикатор ответа и подсветка поля ввода.")).size(13.0).color(colors.muted)).wrap());
                         ui.add_space(16.0);
                         disclosure(ui, "idle-settings", tr("Память и автовыгрузка"), |ui| {
                         let mut idle=self.store.settings.idle_unload_minutes;
@@ -1658,7 +1679,9 @@ impl App {
             )
             .show(ctx, |ui| {
                 if self.image_viewer.is_open() { ui.disable(); }
+                let error_shown = crate::motion::toggle(ctx, egui::Id::new("error-banner"), self.error.is_some(), 0.2);
                 if let Some(err) = self.error.clone() {
+                    ui.multiply_opacity(crate::motion::ease_out(error_shown));
                     egui::Frame::new()
                         .fill(colors.error)
                         .inner_margin(10)
@@ -1680,15 +1703,19 @@ impl App {
                                 });
                         });
                     ui.add_space(7.0);
+                    ui.set_opacity(1.0);
                 }
                 let i = self.index();
                 let id = egui::Id::new("composer");
                 self.agent_controls(ui);
                 let enter = !self.image_viewer.is_open() && ui.memory(|m| m.has_focus(id))
                     && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-                egui::Frame::new()
+                let focus = crate::motion::toggle(ctx, id.with("focus-glow"), ui.memory(|m| m.has_focus(id)), 0.18);
+                let busy_glow = if self.busy { 0.35 + 0.45 * crate::motion::pulse(ctx, 2.4) } else { 0.0 };
+                let border = colors.line.lerp_to_gamma(colors.accent, focus.max(busy_glow));
+                let composer_frame = egui::Frame::new()
                     .fill(colors.surface)
-                    .stroke(egui::Stroke::new(1.1, colors.accent))
+                    .stroke(egui::Stroke::new(1.1 + 0.3 * focus, border))
                     .corner_radius(13)
                     .inner_margin(15)
                     .show(ui, |ui| {
@@ -1765,6 +1792,9 @@ impl App {
                             });
                         });
                     });
+                if self.busy {
+                    crate::motion::progress_line(ui.painter(), composer_frame.response.rect, 13.0, colors.accent);
+                }
                 ui.add_space(7.0);
                 self.reply_status(ui);
             });
@@ -1779,7 +1809,7 @@ impl App {
         };
         ui.horizontal_wrapped(|ui| {
             if self.busy {
-                ui.add(egui::Spinner::new().size(13.0).color(colors.accent));
+                crate::motion::dots(ui, colors.accent, 14.0);
             }
             ui.label(RichText::new(status).size(14.0).color(if active {
                 colors.text
@@ -2135,6 +2165,7 @@ impl App {
                     });
                     return;
                 }
+                crate::motion::track_messages(ctx, self.store.active, self.store.chats[i].messages.len());
                 let scroll=egui::ScrollArea::vertical().id_salt(("thread",self.store.active))
                     .auto_shrink([false,false]).stick_to_bottom(!searching).show(ui, |ui| {
                     let available = ui.available_width();
@@ -2147,7 +2178,8 @@ impl App {
                     geometry.prepare(full, self.store.settings.font_size, ctx.pixels_per_point(), i18n::english(), self.busy, can_reply, self.store.chats[i].messages.len());
                     let selecting_text = ctx.input(|i| i.pointer.any_down() && i.pointer.press_origin().is_some_and(|p| ui.clip_rect().contains(p)));
                     for (n,m) in self.store.chats[i].messages.iter().enumerate() {
-                        let cacheable = !searching && self.editing.is_none() && !selecting_text
+                        let appear = crate::motion::message_progress(ctx, self.store.active, n);
+                        let cacheable = appear >= 1.0 && !searching && self.editing.is_none() && !selecting_text
                             && !(self.busy && n+1 == self.store.chats[i].messages.len())
                             && m.attachments.is_empty() && m.agent_actions.is_empty() && !m.content.is_empty() && !m.content.contains("![");
                         let signature = if cacheable {
@@ -2159,14 +2191,19 @@ impl App {
                         } else { 0 };
                         if cacheable && geometry.skip(ui, n, signature) { continue; }
                         let rendered = ui.push_id((self.store.active,n), |ui| {
+                            if appear < 1.0 {
+                                ui.multiply_opacity(appear);
+                                ui.add_space((1.0 - appear) * 14.0);
+                            }
                             let user = m.role == "user";
+                            let streaming = self.busy && n+1 == self.store.chats[i].messages.len();
                             let max_width = if user { (full * 0.78).min(660.0) } else if self.store.settings.transcript_width > 0.0 { full * 0.94 } else { (full * 0.94).min(920.0) };
                             let width = if user && self.editing.as_ref().is_none_or(|(index,_)| *index != n) {
                                 let size = ui.fonts_mut(|f| f.layout(m.content.clone(), egui::FontId::proportional(self.store.settings.font_size),colors.text,(max_width-32.0).max(80.0))).size();
                                 (size.x+32.0).max(210.0).min(max_width)
                             } else { max_width };
                             ui.allocate_ui_with_layout(egui::vec2(full,0.0),egui::Layout::top_down(if user {egui::Align::Max} else {egui::Align::Min}), |ui| {
-                                egui::Frame::new().fill(if user {colors.user} else {Color32::TRANSPARENT})
+                                let bubble = egui::Frame::new().fill(if user {colors.user} else {Color32::TRANSPARENT})
                                     .stroke(egui::Stroke::NONE)
                                     .corner_radius(14).inner_margin(16).show(ui, |ui| {
                                     ui.set_width((width-32.0).max(70.0));
@@ -2192,12 +2229,13 @@ impl App {
                                         if !m.agent_actions.is_empty() {if let Some(a)=crate::agent_ui::cards(ui,&m.agent_actions,self.busy){action=Some(Action::UndoAgent(n,a));}ui.add_space(5.0);}
                                         if m.content.is_empty() && m.attachments.is_empty() {
                                             ui.horizontal(|ui| {
-                                                if self.busy && n+1==self.store.chats[i].messages.len() {ui.spinner();}
+                                                if streaming {crate::motion::dots(ui,colors.accent,(self.store.settings.font_size-2.0).clamp(14.0,22.0));}
                                                 ui.label(RichText::new(if self.busy && n+1==self.store.chats[i].messages.len() {tr(self.reply_state.label())} else if m.interrupted {tr("Ответ прерван")} else {tr("Готовлю ответ…")}).color(colors.muted));
                                             });
                                         } else {
                                             let font_size=self.store.settings.font_size;
-                                            let render=|ui:&mut egui::Ui|message_text(ui,m,font_size,&mut self.cache);
+                                            let caret=streaming && !searching;
+                                            let render=|ui:&mut egui::Ui|message_text(ui,m,font_size,&mut self.cache,caret);
                                             if searching {found.extend(find::highlight(ui,&query,selected,found.len(),render));}
                                             else {let mut render=render;render(ui);}
                                         }
@@ -2210,7 +2248,13 @@ impl App {
                                         if m.interrupted && !m.content.is_empty() {ui.label(RichText::new(tr("Ответ прерван; текст сохранён")).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted));}
                                     });
                                 });
+                                // Actions stay readable but quiet; hovering the message brings them forward.
+                                let area = ui.max_rect();
+                                let zone = egui::Rect::from_min_max(egui::pos2(area.left(), bubble.response.rect.top()), egui::pos2(area.right(), bubble.response.rect.bottom() + 44.0));
+                                let last = n + 1 == self.store.chats[i].messages.len();
+                                let reveal = crate::motion::toggle(ctx, ui.id().with("actions-reveal"), last || ui.rect_contains_pointer(zone), 0.15);
                                 ui.allocate_ui_with_layout(egui::vec2(width,0.0),egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),|ui| {
+                                    ui.multiply_opacity(0.45 + 0.55 * reveal);
                                     if !m.content.is_empty() && ui.add(egui::Button::new(RichText::new(tr("Копировать")).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted)).frame(false)).clicked() {ctx.copy_text(m.content.clone());}
                                     if !self.busy {
                                         if user {
@@ -2243,7 +2287,9 @@ impl App {
                     self.find.jump=false;
                 }
                 let remaining=(scroll.content_size.y-scroll.inner_rect.height()-scroll.state.offset.y).max(0.0);
-                if remaining>32.0 {
+                let latest_shown=crate::motion::toggle(ctx,egui::Id::new(("latest-button",self.store.active)),remaining>32.0,0.18);
+                if latest_shown>0.0 {
+                    ui.set_opacity(crate::motion::ease_out(latest_shown));
                     let rect=egui::Rect::from_center_size(
                         egui::pos2(scroll.inner_rect.center().x,scroll.inner_rect.bottom()-25.0),
                         egui::vec2((scroll.inner_rect.width()-16.0).clamp(120.0,250.0),38.0));
@@ -2298,6 +2344,11 @@ impl eframe::App for App {
             self.dirty = true;
         }
         self.store.settings.theme.apply(ctx);
+        if crate::motion::enabled(ctx) != self.store.settings.animations
+            || (ctx.style().animation_time == 0.0) == self.store.settings.animations
+        {
+            crate::motion::set_enabled(ctx, self.store.settings.animations);
+        }
         self.poll(ctx);
         let viewing_image = self.image_viewer.is_open();
         if viewing_image {

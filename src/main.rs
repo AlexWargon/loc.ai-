@@ -14,6 +14,7 @@ mod i18n;
 mod image_viewer;
 mod layout;
 mod model;
+mod motion;
 mod reply_state;
 mod resources;
 mod service;
@@ -94,6 +95,41 @@ fn run() -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// Segoe UI first, then fallbacks tried in order for characters it lacks.
+/// Models (Qwen especially) sometimes mix Chinese into other languages; without
+/// a CJK font those characters render as empty boxes. A missing file is skipped.
+fn font_definitions() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    if let Ok(bytes) = fs::read("C:/Windows/Fonts/segoeui.ttf") {
+        fonts
+            .font_data
+            .insert("segoe".into(), egui::FontData::from_owned(bytes).into());
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "segoe".into());
+    }
+    for (name, path) in [
+        ("symbols", "C:/Windows/Fonts/seguisym.ttf"),
+        ("emoji", "C:/Windows/Fonts/seguiemj.ttf"),
+        // Microsoft YaHei: Chinese, plus Japanese kana.
+        ("cjk", "C:/Windows/Fonts/msyh.ttc"),
+        // Malgun Gothic: Korean Hangul.
+        ("korean", "C:/Windows/Fonts/malgun.ttf"),
+    ] {
+        if let Ok(bytes) = fs::read(path) {
+            fonts
+                .font_data
+                .insert(name.into(), egui::FontData::from_owned(bytes).into());
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts.families.entry(family).or_default().push(name.into());
+            }
+        }
+    }
+    fonts
+}
+
 struct App {
     native_window: isize,
     input_hook: Option<clipboard::InputHook>,
@@ -165,31 +201,7 @@ impl App {
         cc.egui_ctx
             .set_zoom_factor(store.settings.ui_scale.clamp(0.65, 1.5));
         store.settings.theme.apply(&cc.egui_ctx);
-        let mut fonts = egui::FontDefinitions::default();
-        if let Ok(bytes) = fs::read("C:/Windows/Fonts/segoeui.ttf") {
-            fonts
-                .font_data
-                .insert("segoe".into(), egui::FontData::from_owned(bytes).into());
-            fonts
-                .families
-                .entry(egui::FontFamily::Proportional)
-                .or_default()
-                .insert(0, "segoe".into());
-        }
-        for (name, path) in [
-            ("symbols", "C:/Windows/Fonts/seguisym.ttf"),
-            ("emoji", "C:/Windows/Fonts/seguiemj.ttf"),
-        ] {
-            if let Ok(bytes) = fs::read(path) {
-                fonts
-                    .font_data
-                    .insert(name.into(), egui::FontData::from_owned(bytes).into());
-                for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                    fonts.families.entry(family).or_default().push(name.into());
-                }
-            }
-        }
-        cc.egui_ctx.set_fonts(fonts);
+        cc.egui_ctx.set_fonts(font_definitions());
         cc.egui_ctx.style_mut(|s| {
             s.spacing.item_spacing = egui::vec2(8.0, 8.0);
             s.spacing.button_padding = egui::vec2(10.0, 7.0);
@@ -1027,6 +1039,19 @@ mod app_tests {
                 .len(),
             1
         );
+    }
+    #[test]
+    fn chinese_korean_and_japanese_text_has_glyphs_instead_of_boxes() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(font_definitions());
+        let _ = ctx.run(Default::default(), |_| {});
+        ctx.fonts_mut(|f| {
+            let font = egui::FontId::proportional(16.0);
+            // The exact characters a reply contained: «не奇怪ительно».
+            for ch in ['奇', '怪', '한', 'か', 'ж', 'A'] {
+                assert!(f.has_glyph(&font, ch), "no glyph for {ch}");
+            }
+        });
     }
     #[test]
     fn unsupported_image_does_not_consume_draft_or_attachments() {

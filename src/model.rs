@@ -166,6 +166,10 @@ pub struct Settings {
     pub unload_on_exit: bool,
     pub theme: crate::theme::Theme,
     pub language: crate::i18n::Language,
+    /// Interface motion: fades, typing dots, progress line.
+    pub animations: bool,
+    /// Penalises tokens already present; Qwen's recommended 1.5 can make it switch language.
+    pub presence_penalty: f32,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -182,6 +186,8 @@ impl Default for Settings {
             unload_on_exit: false,
             theme: crate::theme::Theme::default(),
             language: crate::i18n::Language::default(),
+            animations: true,
+            presence_penalty: 1.5,
         }
     }
 }
@@ -191,6 +197,11 @@ pub struct ModelSettings {
     pub top_p: f32,
     pub max_tokens: u32,
     pub system_prompt: String,
+    #[serde(default = "default_presence_penalty")]
+    pub presence_penalty: f32,
+}
+fn default_presence_penalty() -> f32 {
+    1.5
 }
 impl ModelSettings {
     pub fn capture(s: &Settings) -> Self {
@@ -199,6 +210,7 @@ impl ModelSettings {
             top_p: s.top_p,
             max_tokens: s.max_tokens,
             system_prompt: s.system_prompt.clone(),
+            presence_penalty: s.presence_penalty,
         }
     }
     pub fn apply(&self, s: &mut Settings) {
@@ -206,6 +218,7 @@ impl ModelSettings {
         s.top_p = self.top_p;
         s.max_tokens = self.max_tokens;
         s.system_prompt = self.system_prompt.clone();
+        s.presence_penalty = self.presence_penalty;
     }
 }
 
@@ -543,5 +556,23 @@ mod tests {
         assert!(Store::load(&p).is_err());
         assert_eq!(fs::read_to_string(&p).unwrap(), "broken");
         fs::remove_file(p).unwrap();
+    }
+    #[test]
+    fn presence_penalty_defaults_for_old_settings_and_is_kept_per_model() {
+        let old: ModelSettings = serde_json::from_str(
+            r#"{"temperature":0.7,"top_p":0.8,"max_tokens":2048,"system_prompt":""}"#,
+        )
+        .unwrap();
+        assert_eq!(old.presence_penalty, 1.5);
+        let old: Settings = serde_json::from_str(r#"{"temperature":0.5}"#).unwrap();
+        assert_eq!(old.presence_penalty, 1.5);
+        let mut store = Store::new();
+        let first = store.settings.selected_model.clone();
+        store.settings.presence_penalty = 0.6;
+        store.switch_settings("lms:other".into());
+        assert_eq!(store.settings.presence_penalty, 1.5);
+        store.settings.presence_penalty = 1.0;
+        store.switch_settings(first);
+        assert_eq!(store.settings.presence_penalty, 0.6);
     }
 }

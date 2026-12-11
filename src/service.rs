@@ -335,7 +335,7 @@ pub fn generate(
                 notify(&tx, &ctx, Event::Stats(request_id, aggregate.clone(), false));
             }
             let turns = fitted.turns;
-            let payload = json!({"model":choice.model_id,"messages":turns,"stream":true,"stream_options":{"include_usage":true},"reasoning_effort":if choice.backend==crate::backends::Backend::Strata{"off"}else{"none"},"max_tokens":max_tokens,"temperature":settings.temperature,"top_p":settings.top_p,"top_k":20,"presence_penalty":1.5});
+            let payload = json!({"model":choice.model_id,"messages":turns,"stream":true,"stream_options":{"include_usage":true},"reasoning_effort":if choice.backend==crate::backends::Backend::Strata{"off"}else{"none"},"max_tokens":max_tokens,"temperature":settings.temperature,"top_p":settings.top_p,"top_k":20,"presence_penalty":settings.presence_penalty.clamp(0.0,2.0)});
             let url = format!(
                 "{}{}",
                 choice.url(),
