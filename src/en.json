@@ -661,5 +661,6 @@
   "В очереди": "Queued",
   "Убрать из очереди": "Remove from queue",
   "После ошибки очередь не отправляется сама.": "After an error the queue is not sent automatically.",
-  "Отправить сейчас": "Send now"
+  "Отправить сейчас": "Send now",
+  "тестовая сборка": "test build"
 }

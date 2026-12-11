@@ -53,6 +53,31 @@ fn message_box(text: &str) {
         );
     }
 }
+/// The Strata2 folder is the nearest one above the program that holds
+/// strata-local.cmd, so the installed desktop\loc.ai.exe, a copy in the root
+/// and a fresh build in desktop-src\target\release all find it.
+fn strata_root(exe: &std::path::Path) -> Option<PathBuf> {
+    exe.ancestors()
+        .skip(1)
+        .find(|dir| dir.join("strata-local.cmd").is_file())
+        .map(std::path::Path::to_path_buf)
+}
+/// Set once at startup: this run is not the installed desktop\loc.ai.exe.
+static TEST_BUILD: AtomicBool = AtomicBool::new(false);
+fn is_test_build(root: &std::path::Path, exe: &std::path::Path) -> bool {
+    exe.parent() != Some(root.join("desktop").as_path())
+}
+fn window_title(model: Option<&str>) -> String {
+    let base = if TEST_BUILD.load(Ordering::Relaxed) {
+        format!("loc.ai · {}", i18n::tr("тестовая сборка"))
+    } else {
+        "loc.ai".to_string()
+    };
+    match model {
+        Some(label) => format!("{base} — {label}"),
+        None => base,
+    }
+}
 fn main() {
     if let Err(e) = run() {
         message_box(&e);
@@ -60,15 +85,14 @@ fn main() {
 }
 fn run() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let root = exe
-        .parent()
-        .and_then(|p| p.parent())
-        .ok_or("Не найдена папка Strata2")?
-        .to_path_buf();
-    if !root.join("strata-local.cmd").exists() {
-        return Err("Запустите установленный desktop\\loc.ai.exe из папки Strata2.".into());
-    }
-    let data = root.join("runtime/native-gui");
+    let root = strata_root(&exe).ok_or(
+        "Не найдена папка Strata2 (с файлом strata-local.cmd) ни рядом с программой, ни выше. Запустите loc.ai.exe из папки Strata2 или её подпапки.",
+    )?;
+    let test_build = is_test_build(&root, &exe);
+    TEST_BUILD.store(test_build, Ordering::Relaxed);
+    // A build run from anywhere but desktop\ keeps its own chats and settings,
+    // so it can run next to the installed loc.ai without touching its data.
+    let data = root.join(if test_build { "runtime/native-gui-test" } else { "runtime/native-gui" });
     fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     let lock = OpenOptions::new()
         .read(true)
@@ -81,7 +105,7 @@ fn run() -> Result<(), String> {
     let store = Store::load(&data.join("chats.json"))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("loc.ai")
+            .with_title(window_title(None))
             .with_decorations(false)
             .with_inner_size([1180.0, 820.0])
             .with_min_inner_size([800.0, 560.0]),
@@ -91,7 +115,7 @@ fn run() -> Result<(), String> {
     eframe::run_native(
         "loc.ai",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, root, store, lock)))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, root, data.join("chats.json"), store, lock)))),
     )
     .map_err(|e| e.to_string())
 }
@@ -193,7 +217,7 @@ struct App {
     connect_started: Option<Instant>,
 }
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, root: PathBuf, mut store: Store, lock: File) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, root: PathBuf, data_file: PathBuf, mut store: Store, lock: File) -> Self {
         store.settings.language.activate();
         let mut recovered = false;
         for chat in store.chats.iter_mut().chain(&mut store.trash) {
@@ -277,7 +301,7 @@ impl App {
                 native_window,
                 cc.egui_ctx.clone(),
             )),
-            data_file: root.join("runtime/native-gui/chats.json"),
+            data_file,
             root,
             store,
             _lock: lock,
@@ -800,10 +824,7 @@ impl App {
                         entry.vision = choice.vision;
                     }
                     self.reply_state = reply_state::ReplyState::Idle;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-                        "loc.ai — {}",
-                        choice.label
-                    )));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title(Some(&choice.label))));
                     self.active_model = Some(choice);
                     self.context = n;
                     self.ready = true;
@@ -975,7 +996,7 @@ impl App {
                     self.connecting = false;
                     self.unloading = false;
                     self.active_model = None;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Title("loc.ai".into()));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title(None)));
                     self.status = "Модель выгружена из памяти".into();
                 }
             }
@@ -1230,6 +1251,27 @@ mod app_tests {
         assert!(!a.connecting);
         assert!(!a.ready);
         assert!(a.active_model.is_none());
+    }
+    #[test]
+    fn strata_folder_is_found_from_any_build_location() {
+        let root = std::env::temp_dir().join(format!("loc-ai-root-{}", std::process::id()));
+        let release = root.join("desktop-src/target/release");
+        fs::create_dir_all(&release).unwrap();
+        fs::create_dir_all(root.join("desktop")).unwrap();
+        fs::write(root.join("strata-local.cmd"), "").unwrap();
+        for exe in [
+            root.join("desktop/loc.ai.exe"),
+            root.join("loc.ai.exe"),
+            release.join("loc-ai.exe"),
+        ] {
+            assert_eq!(strata_root(&exe).as_deref(), Some(root.as_path()), "{exe:?}");
+        }
+        // Only the installed copy uses the real chats; others are test builds.
+        assert!(!is_test_build(&root, &root.join("desktop/loc.ai.exe")));
+        assert!(is_test_build(&root, &release.join("loc-ai.exe")));
+        assert!(is_test_build(&root, &root.join("loc.ai.exe")));
+        assert_eq!(strata_root(&std::env::temp_dir().join("x/loc.ai.exe")), None);
+        let _ = fs::remove_dir_all(&root);
     }
     #[test]
     fn model_left_running_is_picked_up_without_pressing_load() {
