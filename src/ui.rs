@@ -1862,8 +1862,8 @@ impl App {
             tr("Дождитесь конца ответа, затем обновите.").to_string()
         } else {
             lformat!(
-                "Есть новая сборка loc.ai (собрана {} мин назад). Приложение перезапустится, чаты и загруженная модель сохранятся. Старая версия останется в loc.ai.before-update.bak.",
-                "A new loc.ai build is ready (built {} min ago). The app restarts; chats and the loaded model are kept. The old version stays in loc.ai.before-update.bak.",
+                "Есть новая сборка loc.ai (собрана {} мин назад). Приложение перезапустится, чаты и загруженная модель сохранятся. Текущая версия уйдёт в папку desktop\\versions (хранятся 10 последних).",
+                "A new loc.ai build is ready (built {} min ago). The app restarts; chats and the loaded model are kept. The current version moves to desktop\\versions (the last 10 are kept).",
                 minutes
             )
         };
