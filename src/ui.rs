@@ -209,6 +209,49 @@ fn flat_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response 
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Strata fills the card on purpose; what matters is the free remainder.
+/// Below 1 GiB free Windows may page GPU memory and decode slows down.
+fn vram_color(used: f64, total: f64, colors: &theme::Palette, danger: Color32) -> Color32 {
+    let free = total - used;
+    if free < 0.5 {
+        danger
+    } else if free < 1.0 {
+        colors.accent
+    } else {
+        colors.green
+    }
+}
+const GAUGE_WIDTH: f32 = 92.0;
+/// Instrument: caption, thin rail, value. Static; repaints come from data updates.
+fn gauge(
+    ui: &mut egui::Ui,
+    label: &str,
+    fraction: Option<f32>,
+    color: Color32,
+    value: &str,
+    tip: &str,
+) {
+    let colors = theme::current(ui.ctx());
+    let inner = ui.allocate_ui_with_layout(
+        egui::vec2(GAUGE_WIDTH, 42.0),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_min_height(42.0);
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.label(RichText::new(label).font(theme::figures(theme::size::CAPTION)).color(colors.muted));
+            let (rail, _) = ui.allocate_exact_size(egui::vec2(GAUGE_WIDTH, 4.0), egui::Sense::hover());
+            ui.painter().rect_filled(rail, 2, colors.line);
+            if let Some(f) = fraction {
+                let width = (rail.width() * f.clamp(0.0, 1.0)).max(3.0);
+                ui.painter().rect_filled(egui::Rect::from_min_size(rail.min, egui::vec2(width, rail.height())), 2, color);
+            }
+            ui.label(RichText::new(value).font(theme::figures(theme::size::SMALL)).color(colors.text));
+        },
+    );
+    let rect = inner.response.rect;
+    let id = ui.id().with(("gauge", label));
+    ui.interact(rect, id, egui::Sense::hover()).on_hover_text(tip);
+}
 const CONTEXT_SIZES: [u64; 9] = [4096, 8192, 16384, 24576, 32768, 49152, 65536, 98304, 131072];
 /// Green while there is room, accent when filling up, red when nearly full.
 fn usage_color(fraction: f32, colors: &theme::Palette, danger: Color32) -> Color32 {
@@ -802,20 +845,6 @@ impl App {
                                 )
                                 .on_hover_text(&label);
                             window_drag(&model, ctx);
-                            if total >= 1050.0 {
-                                let memory =
-                                    match (self.resources.ram_used, self.resources.vram_used) {
-                                        (Some(ram), Some(vram)) => {
-                                            lformat!(
-                                                "ОЗУ {ram:.1} · VRAM {vram:.1} ГиБ",
-                                                "RAM {ram:.1} · VRAM {vram:.1} GiB"
-                                            )
-                                        }
-                                        _ => tr("ОЗУ — · VRAM —").into(),
-                                    };
-                                ui.label(RichText::new(memory).size(theme::size::SMALL).color(colors.muted))
-                                    .on_hover_text(tr("Общая загрузка памяти компьютера"));
-                            }
                             self.model_power_button(ui, ctx, false);
                             let gap = ui.allocate_response(
                                 egui::vec2(ui.available_width().max(0.0), 27.0),
@@ -1744,36 +1773,90 @@ impl App {
             ui.add(egui::Label::new(RichText::new(tr("Большое окно занимает больше видеопамяти: генерация может замедлиться, а длинный запрос дольше обрабатывается.")).size(theme::size::SMALL).color(colors.muted)).wrap());
         }
     }
-    /// Small context usage bar in the header; colour warns before the window fills up.
-    fn context_meter(&self, ui: &mut egui::Ui) {
+    /// Instrument strip in the header: VRAM, RAM, context and speed,
+    /// dropped right to left as the window gets narrower.
+    fn instruments(&self, ui: &mut egui::Ui) {
         let colors = self.store.settings.theme.palette();
-        let tokens = self.store.chats[self.index()].last_tokens.max(self.used);
-        if tokens == 0 || self.context == 0 {
+        let danger = ui.visuals().error_fg_color;
+        let room = ui.available_width() - 300.0;
+        let step = GAUGE_WIDTH + 16.0;
+        if room < 70.0 {
             return;
         }
-        let fraction = (tokens as f32 / self.context as f32).clamp(0.0, 1.0);
-        let color = usage_color(fraction, &colors, ui.visuals().error_fg_color);
-        let response = ui
-            .horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                ui.label(
-                    RichText::new(format!("{} / {}", compact_tokens(tokens), compact_tokens(self.context)))
-                        .font(theme::figures(theme::size::SMALL))
-                        .color(if fraction >= 0.7 { color } else { colors.muted }),
-                );
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(58.0, 5.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 3, colors.line);
-                let filled = egui::Rect::from_min_size(rect.min, egui::vec2((rect.width() * fraction).max(3.0), rect.height()));
-                ui.painter().rect_filled(filled, 3, color);
-            })
-            .response;
-        response.on_hover_text(lformat!(
-            "Контекст: {} из {} токенов ({:.0}%)",
-            "Context: {} of {} tokens ({:.0}%)",
-            tokens,
-            self.context,
-            fraction * 100.0
-        ));
+        ui.spacing_mut().item_spacing.x = 16.0;
+        // Speed: live while generating, otherwise the last reply's.
+        let speed = self.stats.tokens_per_s.filter(|v| v.is_finite() && *v > 0.0);
+        let inner = ui.allocate_ui_with_layout(
+            egui::vec2(70.0, 42.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_height(42.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(RichText::new(tr("Скорость")).font(theme::figures(theme::size::CAPTION)).color(colors.muted));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.label(
+                        RichText::new(speed.map_or("—".to_string(), |v| format!("{v:.0}")))
+                            .font(theme::figures(theme::size::TITLE))
+                            .color(if self.busy { colors.accent } else { colors.text }),
+                    );
+                    ui.label(RichText::new(tr("т/с")).font(theme::figures(theme::size::CAPTION)).color(colors.muted));
+                });
+            },
+        );
+        ui.interact(inner.response.rect, ui.id().with("gauge-speed"), egui::Sense::hover())
+            .on_hover_text(if self.busy {
+                tr("Скорость генерации текущего ответа, токенов в секунду")
+            } else {
+                tr("Скорость генерации последнего ответа, токенов в секунду")
+            });
+        if room < 70.0 + step {
+            return;
+        }
+        let tokens = self.store.chats[self.index()].last_tokens.max(self.used);
+        let fraction = (self.context > 0).then(|| (tokens as f32 / self.context as f32).clamp(0.0, 1.0));
+        gauge(
+            ui,
+            tr("Контекст"),
+            fraction.filter(|_| tokens > 0),
+            usage_color(fraction.unwrap_or(0.0), &colors, danger),
+            &format!("{} / {}", compact_tokens(tokens), compact_tokens(self.context)),
+            &lformat!(
+                "Контекст: {} из {} токенов ({:.0}%)",
+                "Context: {} of {} tokens ({:.0}%)",
+                tokens,
+                self.context,
+                fraction.unwrap_or(0.0) * 100.0
+            ),
+        );
+        let memory = |used: Option<f64>, total: Option<f64>| match (used, total) {
+            (Some(u), Some(t)) if t > 0.0 && u.is_finite() => Some((u, t)),
+            _ => None,
+        };
+        if room < 70.0 + step * 2.0 {
+            return;
+        }
+        let ram = memory(self.resources.ram_used, self.resources.ram_total);
+        gauge(
+            ui,
+            tr("ОЗУ"),
+            ram.map(|(u, t)| (u / t) as f32),
+            usage_color(ram.map_or(0.0, |(u, t)| (u / t) as f32), &colors, danger),
+            &ram.map_or("—".into(), |(u, t)| lformat!("{u:.1} / {t:.0} ГиБ", "{u:.1} / {t:.0} GiB")),
+            tr("Общая загрузка оперативной памяти компьютера. Обновление раз в 3 с."),
+        );
+        if room < 70.0 + step * 3.0 {
+            return;
+        }
+        let vram = memory(self.resources.vram_used, self.resources.vram_total);
+        gauge(
+            ui,
+            "VRAM",
+            vram.map(|(u, t)| (u / t) as f32),
+            vram.map_or(colors.green, |(u, t)| vram_color(u, t, &colors, danger)),
+            &vram.map_or("—".into(), |(u, t)| lformat!("{u:.1} / {t:.0} ГиБ", "{u:.1} / {t:.0} GiB")),
+            tr("Загрузка видеопамяти. Strata намеренно занимает почти всю карту; если свободно меньше 1 ГиБ, Windows может начать выгружать видеопамять и генерация замедлится."),
+        );
     }
     fn header(&mut self, ctx: &egui::Context) {
         let colors = self.store.settings.theme.palette();
@@ -1781,10 +1864,11 @@ impl App {
             .frame(
                 egui::Frame::new()
                     .fill(colors.bg)
-                    .inner_margin(egui::Margin::symmetric(25, 15)),
+                    .inner_margin(egui::Margin::symmetric(25, 10)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    ui.set_min_height(42.0);
                     ui.label(RichText::new("/").size(19.0).color(colors.muted));
                     ui.label(
                         RichText::new(tr("Разговоры"))
@@ -1833,8 +1917,8 @@ impl App {
                             self.store.layout.inspector.visible = !open;
                             self.dirty = true;
                         }
-                        ui.add_space(10.0);
-                        self.context_meter(ui);
+                        ui.add_space(18.0);
+                        self.instruments(ui);
                         if self.connecting || self.busy {
                             ui.spinner();
                         }
@@ -3612,5 +3696,10 @@ mod header_tests {
         assert_eq!(usage_color(0.1, &colors, danger), colors.green);
         assert_eq!(usage_color(0.75, &colors, danger), colors.accent);
         assert_eq!(usage_color(0.95, &colors, danger), danger);
+        // VRAM is judged by what is left free, not by percent.
+        assert_eq!(vram_color(6.0, 8.0, &colors, danger), colors.green);
+        assert_eq!(vram_color(7.3, 8.0, &colors, danger), colors.accent);
+        assert_eq!(vram_color(7.7, 8.0, &colors, danger), danger);
+        assert_eq!(vram_color(20.0, 24.0, &colors, danger), colors.green);
     }
 }

@@ -637,5 +637,11 @@
   "Размер окна": "Window size",
   "Перезапустить модель": "Restart model",
   "Большое окно занимает больше видеопамяти: генерация может замедлиться, а длинный запрос дольше обрабатывается.": "A large window takes more video memory: generation may slow down and long prompts take longer to process.",
-  "Стенд": "Bench"
+  "Стенд": "Bench",
+  "Скорость": "Speed",
+  "т/с": "t/s",
+  "Скорость генерации текущего ответа, токенов в секунду": "Generation speed of the current reply, tokens per second",
+  "Скорость генерации последнего ответа, токенов в секунду": "Generation speed of the last reply, tokens per second",
+  "Общая загрузка оперативной памяти компьютера. Обновление раз в 3 с.": "Total RAM use on this computer. Updates every 3 s.",
+  "Загрузка видеопамяти. Strata намеренно занимает почти всю карту; если свободно меньше 1 ГиБ, Windows может начать выгружать видеопамять и генерация замедлится.": "Video memory use. Strata fills most of the card on purpose; with less than 1 GiB free, Windows may start paging video memory and generation slows down."
 }
