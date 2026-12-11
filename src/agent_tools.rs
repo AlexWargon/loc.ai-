@@ -96,6 +96,9 @@ pub struct Action {
 }
 impl Action {
     pub fn label(&self) -> &str {
+        if self.tool == "edit_file" && self.before.is_none() && self.after.is_some() {
+            return "Создаёт файл";
+        }
         match self.tool.as_str() {
             "list_files" => "Смотрит структуру",
             "read_file" => "Читает файл",
@@ -170,7 +173,8 @@ pub fn definitions(read_only: bool) -> Value {
     ];
     if !read_only {
         tools.extend([
-        function("edit_file","Propose a precise edit, shown to the user before applying. old_text must occur exactly once. To create a NEW file, use empty old_text and the full content in new_text. Never use empty old_text to overwrite an existing file.",json!({"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}}),json!(["path","old_text","new_text"])),
+        function("edit_file","Change an EXISTING file: replace old_text, which must occur exactly once, with new_text. Read the lines first and copy old_text exactly. For a file that does not exist yet use create_file.",json!({"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}}),json!(["path","old_text","new_text"])),
+        function("create_file","Create a NEW file with the given full content (folders are created as needed). Fails if the file already exists: change existing files with edit_file.",json!({"path":{"type":"string"},"content":{"type":"string"}}),json!(["path","content"])),
         function("check","Compile-check the Rust project (cargo check, all targets) and get only the errors as file:line:column: message, plus a warning count. Runs automatically after every edit of a .rs file; call it yourself before finishing or when unsure the code compiles. Fix the first error first.",json!({}),json!([])),
         function("run_command","Request a Windows PowerShell 5.1 command in the selected project. The user reviews the exact command before execution. Use for tests, builds or directory creation. Chain commands with ';' (not '&&'). The exit code is the last program's exit code; warnings a program writes to stderr do not count as failure. Commands have a timeout (up to 600 s) and an output limit.",json!({"command":{"type":"string"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":600}}),json!(["command"])),
     ]);
@@ -265,7 +269,28 @@ struct Search {
 struct List {
     path: String,
 }
+/// create_file is edit_file with an empty old_text: one kind of action to
+/// show, approve and undo.
+fn as_edit(call: &Call) -> Result<Option<Call>, String> {
+    if call.name != "create_file" {
+        return Ok(None);
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Create {
+        path: String,
+        content: String,
+    }
+    let create: Create = serde_json::from_str(&call.arguments).map_err(|e| format!("Invalid tool arguments: {e}"))?;
+    Ok(Some(Call {
+        id: call.id.clone(),
+        name: "edit_file".into(),
+        arguments: json!({"path": create.path, "old_text": "", "new_text": create.content}).to_string(),
+    }))
+}
 pub fn prepare(config: &Config, call: &Call, id: u64) -> Result<Action, String> {
+    let created = as_edit(call)?;
+    let call = created.as_ref().unwrap_or(call);
     let root = project(&config.project)?;
     let args: Value = serde_json::from_str(&call.arguments)
         .map_err(|e| format!("Invalid tool arguments: {e}"))?;
@@ -293,7 +318,7 @@ pub fn prepare(config: &Config, call: &Call, id: u64) -> Result<Action, String> 
             };
             action.after = Some(if let Some(before) = &action.before {
                 if edit.old_text.is_empty() && !before.is_empty() {
-                    return Err("Empty old_text cannot overwrite an existing file".into());
+                    return Err(format!("{} already exists. Change it with edit_file: read the lines you want to change and pass them as old_text.", edit.path));
                 }
                 let (old, new) = if before.contains("\r\n") {
                     (
@@ -303,13 +328,16 @@ pub fn prepare(config: &Config, call: &Call, id: u64) -> Result<Action, String> 
                 } else {
                     (edit.old_text, edit.new_text)
                 };
-                if before.find(&old).is_none() || before.find(&old) != before.rfind(&old) {
-                    return Err("old_text must match exactly once; read the file again and provide more context".into());
+                if before.find(&old).is_none() {
+                    return Err(format!("old_text was not found in {}. Read the exact lines with read_file and copy them, including indentation.", edit.path));
+                }
+                if before.find(&old) != before.rfind(&old) {
+                    return Err(format!("old_text occurs more than once in {}. Include a few neighbouring lines so it matches exactly once.", edit.path));
                 }
                 before.replacen(&old, &new, 1)
             } else {
                 if !edit.old_text.is_empty() {
-                    return Err("Cannot replace text in a missing file".into());
+                    return Err(format!("{} does not exist, so there is nothing to replace. To make it, call create_file with the full content.", edit.path));
                 }
                 edit.new_text
             });
@@ -1030,6 +1058,26 @@ pub mod tests {
             "external edit"
         );
         assert!(execute(&action, &flag).is_err());
+    }
+    #[test]
+    fn create_file_makes_new_files_and_edit_errors_say_what_to_do() {
+        let f = Fixture::new();
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut action = prepare(&f.config, &call("create_file", json!({"path":"scripts/run.ps1","content":"cargo build\n"})), 1).unwrap();
+        assert_eq!((action.tool.as_str(), action.label()), ("edit_file", "Создаёт файл"));
+        execute(&action, &flag).unwrap();
+        action.state = State::Done;
+        assert_eq!(fs::read_to_string(f.file("scripts/run.ps1")).unwrap(), "cargo build\n");
+        undo(&action).unwrap();
+        assert!(!f.file("scripts/run.ps1").exists());
+        let missing = prepare(&f.config, &call("edit_file", json!({"path":"nope.ps1","old_text":"x","new_text":"y"})), 2).err().unwrap();
+        assert!(missing.contains("create_file"), "{missing}");
+        fs::write(f.file("a.txt"), "one\n").unwrap();
+        let exists = prepare(&f.config, &call("create_file", json!({"path":"a.txt","content":"two"})), 3).err().unwrap();
+        assert!(exists.contains("edit_file"), "{exists}");
+        let wrong = prepare(&f.config, &call("edit_file", json!({"path":"a.txt","old_text":"zero","new_text":"y"})), 4).err().unwrap();
+        assert!(wrong.contains("not found in a.txt"), "{wrong}");
+        assert!(definitions(true).to_string().find("create_file").is_none());
     }
     #[test]
     fn creates_and_undoes_new_file_and_enforces_read_only_and_unique_match() {

@@ -31,13 +31,24 @@ Run `..\build-cache\target\release\loc-ai.exe` directly. Any copy that is not
 keeps its own chats in `runtime\native-gui-test`, so it runs next to the open
 loc.ai without touching the user's data.
 
+## Installing a build
+
+You run inside loc.ai, so you cannot replace its exe. You do not need to:
+after a successful `cargo build --release`, the running loc.ai shows an
+**«Обновить»** button in its title bar. Tell the user to press it: the app
+restarts on the new build and keeps the chats and the loaded model. Do not
+write install scripts.
+
 Do not:
 - change how `main.rs` finds the Strata2 folder (`strata_root`) or the binary
-  name in `Cargo.toml`;
-- copy builds into `..\desktop\` or the Strata2 root: the user installs them;
+  name in `Cargo.toml` (`[[bin]]` sections included);
+- copy builds into `..\desktop\` or the Strata2 root;
 - stop or restart the running loc.ai or the model.
 
 ## Conventions
+
+- New files: `create_file`. Existing files: `edit_file` with `old_text`
+  copied exactly from `read_file`.
 
 - New UI text: `tr("Русский текст")` plus an entry in `src/en.json`
   (JSON must stay valid).

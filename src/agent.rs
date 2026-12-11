@@ -195,6 +195,38 @@ fn nudge(reads: usize) -> String {
     format!("\n\n[Note from loc.ai: {reads} reads in a row without a change. Stop exploring: make the next edit now with edit_file, reading only the exact lines it needs. If the task is unclear, answer instead and ask the user.]")
 }
 /// Tracks whether a long run is still getting work done.
+/// Catches an agent repeating itself: the same call with the same result,
+/// or the same tool failing with the same error over and over.
+#[derive(Default)]
+struct Repeats {
+    seen: std::collections::HashMap<u64, usize>,
+    last_error: Option<(String, String)>,
+    errors_in_row: usize,
+}
+const REPEATED: &str = "\n\nYou already got exactly this result before. Repeating the call will not change it. Change your approach (for a new file use create_file), or stop and tell the user what blocks you.";
+const STUCK: &str = "Stop using tools now. You have repeated the same failing step several times. Tell the user plainly what you tried, what exactly fails (quote the error) and what you need from them.";
+impl Repeats {
+    /// Returns a note for the result, and true when the agent is stuck and
+    /// should answer instead of going on.
+    fn record(&mut self, name: &str, arguments: &str, result: &str) -> (Option<&'static str>, bool) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (name, arguments.split_whitespace().collect::<String>(), result).hash(&mut h);
+        let same = self.seen.entry(h.finish()).or_insert(0);
+        *same += 1;
+        let same = *same;
+        if let Some(error) = result.strip_prefix("Tool error: ") {
+            let key = (name.to_string(), error.lines().next().unwrap_or("").to_string());
+            self.errors_in_row = if self.last_error.as_ref() == Some(&key) { self.errors_in_row + 1 } else { 1 };
+            self.last_error = Some(key);
+        } else {
+            self.errors_in_row = 0;
+            self.last_error = None;
+        }
+        let stuck = same >= 3 || self.errors_in_row >= 4;
+        ((same >= 2 || self.errors_in_row >= 2).then_some(REPEATED), stuck)
+    }
+}
 #[derive(Default)]
 struct Progress {
     reads_in_row: usize,
@@ -205,7 +237,7 @@ impl Progress {
     /// Records a tool call; returns a nudge to append to its result when the
     /// agent has only been reading for too long.
     fn record(&mut self, tool: &str, read_only: bool) -> Option<String> {
-        if matches!(tool, "edit_file" | "run_command") {
+        if matches!(tool, "edit_file" | "create_file" | "run_command") {
             self.reads_in_row = 0;
             self.changes += 1;
             return None;
@@ -650,6 +682,8 @@ impl Session {
             return self.run_long(turns, lead, budget, max_output);
         }
         let mut overflow_retried = false;
+        let mut repeats = Repeats::default();
+        let mut stuck = false;
         for round in 0..MAX_ROUNDS {
             if self.stopped() {
                 return Ok(true);
@@ -669,10 +703,11 @@ impl Session {
             // Out of rounds, tool calls or room: answer with what was gathered
             // instead of ending with an error and an empty reply.
             let wrap_up = overflow_retried
+                || stuck
                 || wrap_up_due(round, self.calls as usize, turns_size(&turns), limit);
             let request_turns = if wrap_up {
                 let mut final_turns = turns.clone();
-                final_turns.push(json!({"role":"user","content":WRAP_UP}));
+                final_turns.push(json!({"role":"user","content":if stuck { STUCK } else { WRAP_UP }}));
                 final_turns
             } else {
                 turns.clone()
@@ -704,11 +739,14 @@ impl Session {
                 if call.id.is_empty() {
                     return Err("Tool call has no ID".into());
                 }
-                let result = if self.calls as usize >= MAX_CALLS {
+                let mut result = if self.calls as usize >= MAX_CALLS {
                     "Tool call limit reached. Stop and summarize progress.".into()
                 } else {
                     self.tool(call)
                 };
+                let (note, now_stuck) = repeats.record(&call.name, &call.arguments, &result);
+                result.push_str(note.unwrap_or(""));
+                stuck |= now_stuck;
                 let result = json!({"role":"tool","tool_call_id":call.id,"content":agent_tools::clipped(&result,12000)});
                 turns.push(result.clone());
                 self.wire.push(result);
@@ -734,6 +772,8 @@ impl Session {
         let mut log: Vec<Value> = vec![];
         let mut force_checkpoint = false;
         let mut progress = Progress::default();
+        let mut repeats = Repeats::default();
+        let mut stuck = false;
         let read_only = self.config.read_only;
         for round in 0..LONG_ROUNDS {
             if self.stopped() {
@@ -744,6 +784,9 @@ impl Session {
                 compact_tool_results(&mut turns, limit);
             }
             let mut step = long_step(round, self.calls as usize, turns_size(&turns), limit);
+            if stuck {
+                step = LongStep::Answer;
+            }
             if force_checkpoint && step == LongStep::Continue {
                 step = LongStep::Checkpoint;
             }
@@ -802,7 +845,7 @@ impl Session {
             let answer = step == LongStep::Answer;
             let request_turns = if answer {
                 let mut final_turns = turns.clone();
-                final_turns.push(json!({"role":"user","content":WRAP_UP}));
+                final_turns.push(json!({"role":"user","content":if stuck { STUCK } else { WRAP_UP }}));
                 final_turns
             } else {
                 turns.clone()
@@ -836,6 +879,9 @@ impl Session {
                 if let Some(note) = progress.record(&call.name, read_only) {
                     result.push_str(&note);
                 }
+                let (note, now_stuck) = repeats.record(&call.name, &call.arguments, &result);
+                result.push_str(note.unwrap_or(""));
+                stuck |= now_stuck;
                 log.push(json!({"tool":call.name,"arguments":agent_tools::clipped(&call.arguments,200),"result":agent_tools::clipped(&result,200)}));
                 if log.len() > 12 {
                     log.remove(0);
@@ -1073,6 +1119,22 @@ mod tests {
         assert!(wrap_up_due(MAX_ROUNDS - 1, 0, 1000, 30_000));
         assert!(wrap_up_due(3, MAX_CALLS, 1000, 30_000));
         assert!(wrap_up_due(3, 5, 27_001, 30_000));
+    }
+    #[test]
+    fn repeating_the_same_failing_step_gets_a_warning_then_stops() {
+        let mut r = Repeats::default();
+        let err = "Tool error: nope.ps1 does not exist";
+        assert_eq!(r.record("edit_file", r#"{"path":"nope.ps1","old_text":"a"}"#, err), (None, false));
+        // Same call, same answer: warned.
+        let (note, stuck) = r.record("edit_file", r#"{"path": "nope.ps1", "old_text": "a"}"#, err);
+        assert!(note.is_some() && !stuck);
+        // Slightly different arguments but the same error keeps counting.
+        assert!(!r.record("edit_file", r#"{"path":"nope.ps1","old_text":"b"}"#, err).1);
+        assert!(r.record("edit_file", r#"{"path":"nope.ps1","old_text":"c"}"#, err).1);
+        // Ordinary different reads are left alone.
+        let mut fresh = Repeats::default();
+        assert_eq!(fresh.record("read_file", "{\"path\":\"a\"}", "a (1 lines total)\n1: x"), (None, false));
+        assert_eq!(fresh.record("read_file", "{\"path\":\"b\"}", "b (1 lines total)\n1: y"), (None, false));
     }
     #[test]
     fn long_run_pushes_from_reading_to_editing_and_hands_back_when_stalled() {

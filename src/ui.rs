@@ -1013,6 +1013,7 @@ impl App {
                                 .on_hover_text(&label);
                             window_drag(&model, ctx);
                             self.model_power_button(ui, ctx, false);
+                            self.update_button(ui, ctx);
                             let gap = ui.allocate_response(
                                 egui::vec2(ui.available_width().max(0.0), 27.0),
                                 egui::Sense::click_and_drag(),
@@ -1143,7 +1144,15 @@ impl App {
     ) {
         let colors = self.store.settings.theme.palette();
         let state = self.store.layout.panel(kind).clone();
-        if !state.visible {
+        // Smooth show/hide: the panel fades and its width animates over ~0.18s.
+        let t = crate::motion::toggle(
+            ctx,
+            egui::Id::new(("panel-open", kind)),
+            state.visible,
+            0.18,
+        );
+        let t = crate::motion::ease_out(t);
+        if !state.visible && t <= 0.001 {
             return;
         }
         let min_width = if kind == layout::PanelKind::Chats {
@@ -1192,6 +1201,7 @@ impl App {
             .min_size([min_width, 300.0])
             .frame(frame)
             .show(ctx, |ui| {
+                ui.set_opacity(t);
                 self.panel_header(ui, ctx, kind);
                 content(self, ui, ctx);
                 ui.min_rect().size()
@@ -1236,11 +1246,12 @@ impl App {
                 .show_separator_line(true)
                 .frame(frame)
                 .show(ctx, |ui| {
+                    ui.set_opacity(t);
                     self.panel_header(ui, ctx, kind);
                     content(self, ui, ctx);
                 });
             let width = result.response.rect.width();
-            if self.store.layout.panel(kind).dock == state.dock && (width - state.width).abs() > 0.5
+            if t >= 1.0 && self.store.layout.panel(kind).dock == state.dock && (width - state.width).abs() > 0.5
             {
                 self.store.layout.panel_mut(kind).width = width;
                 self.dirty = true;
@@ -1826,6 +1837,48 @@ impl App {
                 .clicked()
             {
                 self.unload(ctx);
+            }
+        }
+    }
+    /// "Update" in the title bar when a newer build of loc.ai is ready:
+    /// the agent can build the app it runs in, and this swaps it in.
+    fn update_button(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if crate::TEST_BUILD.load(Ordering::Relaxed) {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        if now - self.update_checked > 5.0 {
+            self.update_checked = now;
+            let exe = std::env::current_exe().unwrap_or_default();
+            self.new_build = crate::update::newer_build(&crate::update::build_path(&self.root), &exe);
+            ctx.request_repaint_after(Duration::from_secs(5));
+        }
+        let Some(built) = self.new_build else {
+            return;
+        };
+        let colors = theme::current(ctx);
+        let minutes = built.elapsed().map(|d| d.as_secs() / 60).unwrap_or(0);
+        let tip = if self.busy {
+            tr("Дождитесь конца ответа, затем обновите.").to_string()
+        } else {
+            lformat!(
+                "Есть новая сборка loc.ai (собрана {} мин назад). Приложение перезапустится, чаты и загруженная модель сохранятся. Старая версия останется в loc.ai.before-update.bak.",
+                "A new loc.ai build is ready (built {} min ago). The app restarts; chats and the loaded model are kept. The old version stays in loc.ai.before-update.bak.",
+                minutes
+            )
+        };
+        let button = egui::Button::new(RichText::new(tr("Обновить")).size(theme::size::SMALL).color(colors.bg))
+            .fill(colors.accent)
+            .min_size(egui::vec2(0.0, 27.0));
+        if ui.add_enabled(!self.busy, button).on_hover_text(tip).on_disabled_hover_text(tr("Дождитесь конца ответа, затем обновите.")).clicked() {
+            self.persist();
+            let exe = std::env::current_exe().unwrap_or_default();
+            match crate::update::install_and_restart(&exe, &crate::update::build_path(&self.root)) {
+                Ok(()) => {
+                    self.updating = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(error) => self.error = Some(error),
             }
         }
     }
@@ -3054,7 +3107,7 @@ impl eframe::App for App {
         self.store.window.capture(self.native_window);
         self.cancel.store(true, Ordering::Relaxed);
         self.close_cleanup
-            .store(self.store.settings.unload_on_exit, Ordering::Relaxed);
+            .store(self.store.settings.unload_on_exit && !self.updating, Ordering::Relaxed);
         let i = self.index();
         if self.busy {
             if let Some(m) = self.store.chats[i].messages.last_mut() {
@@ -3062,7 +3115,7 @@ impl eframe::App for App {
             }
         }
         self.persist();
-        if self.store.settings.unload_on_exit && !self.unloading {
+        if self.store.settings.unload_on_exit && !self.unloading && !self.updating {
             if let Some(choice) = &self.active_model {
                 backends::stop_on_exit(&self.root, choice);
             }
@@ -3896,6 +3949,86 @@ mod panel_tests {
         assert!(
             button_in(&streaming.shapes).is_none(),
             "new text should stay in view after jump"
+        );
+    }
+    #[test]
+    fn hiding_a_panel_fades_out_and_keeps_width() {
+        let mut app = crate::app_tests::app();
+        app.store.layout.chats.width = 300.0;
+        let ctx = crate::theme::test_context();
+        let mut widths = vec![];
+        // Frames 0..6: panel visible and settled.
+        for frame in 0..7 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 850.0),
+                    )),
+                    time: Some(frame as f64 / 60.0),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.panel_container(ctx, layout::PanelKind::Chats, App::sidebar_contents);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.label("Chat");
+                    });
+                },
+            );
+        }
+        // Hide it: the panel must still draw for a few frames while it fades.
+        app.store.layout.chats.visible = false;
+        let mut drawn_while_hiding = false;
+        for frame in 7..13 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 850.0),
+                    )),
+                    time: Some(frame as f64 / 60.0),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.panel_container(ctx, layout::PanelKind::Chats, App::sidebar_contents);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.label("Chat");
+                    });
+                },
+            );
+            if app.store.layout.chats.width > 1.0 {
+                drawn_while_hiding = true;
+            }
+            widths.push(app.store.layout.chats.width);
+        }
+        assert!(
+            drawn_while_hiding,
+            "panel vanished instantly without a fade: {widths:?}"
+        );
+        // Show it again: the width returns to the stored value.
+        app.store.layout.chats.visible = true;
+        for frame in 13..25 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 850.0),
+                    )),
+                    time: Some(frame as f64 / 60.0),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.panel_container(ctx, layout::PanelKind::Chats, App::sidebar_contents);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.label("Chat");
+                    });
+                },
+            );
+        }
+        assert!(
+            (app.store.layout.chats.width - 300.0).abs() < 2.0,
+            "width did not settle back: {}",
+            app.store.layout.chats.width
         );
     }
     #[test]

@@ -686,5 +686,8 @@
   "результаты поиска": "search results",
   "файлы": "files",
   "структура": "outline",
-  "результат": "result"
+  "результат": "result",
+  "Создаёт файл": "Creates file",
+  "Обновить": "Update",
+  "Дождитесь конца ответа, затем обновите.": "Wait for the reply to finish, then update."
 }

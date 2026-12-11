@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod agent;
+mod update;
 mod agent_changes;
 mod code;
 mod agent_tools;
@@ -96,14 +97,26 @@ fn run() -> Result<(), String> {
     // so it can run next to the installed loc.ai without touching its data.
     let data = root.join(if test_build { "runtime/native-gui-test" } else { "runtime/native-gui" });
     fs::create_dir_all(&data).map_err(|e| e.to_string())?;
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .share_mode(0)
-        .open(data.join("app.lock"))
-        .map_err(|_| "loc.ai уже открыт. Переключитесь на существующее окно.".to_string())?;
+    let open_lock = || {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(data.join("app.lock"))
+    };
+    // After an update the old window is still closing: wait for it.
+    let restarted = std::env::args().any(|a| a == update::RESTARTED);
+    let mut lock = open_lock();
+    for _ in 0..if restarted { 100 } else { 0 } {
+        if lock.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        lock = open_lock();
+    }
+    let lock = lock.map_err(|_| "loc.ai уже открыт. Переключитесь на существующее окно.".to_string())?;
     let store = Store::load(&data.join("chats.json"))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -136,6 +149,15 @@ fn font_definitions() -> egui::FontDefinitions {
             .entry(egui::FontFamily::Proportional)
             .or_default()
             .insert(0, "segoe".into());
+    }
+    // Code: Cascadia Mono (or Consolas), which have Cyrillic and sit on the
+    // same baseline as Segoe; egui's own Hack looks off next to Russian text.
+    for (name, path) in [("cascadia", "C:/Windows/Fonts/CascadiaMono.ttf"), ("consolas", "C:/Windows/Fonts/consola.ttf")] {
+        if let Ok(bytes) = fs::read(path) {
+            fonts.font_data.insert(name.into(), egui::FontData::from_owned(bytes).into());
+            fonts.families.entry(egui::FontFamily::Monospace).or_default().insert(0, name.into());
+            break;
+        }
     }
     for (name, path) in [
         ("symbols", "C:/Windows/Fonts/seguisym.ttf"),
@@ -177,6 +199,11 @@ struct App {
     data_file: PathBuf,
     store: Store,
     _lock: File,
+    /// A fresh build newer than this exe, offered as an update.
+    new_build: Option<std::time::SystemTime>,
+    update_checked: f64,
+    /// Closing for an update: the model stays loaded for the new version.
+    updating: bool,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     cancel: Arc<AtomicBool>,
@@ -307,6 +334,9 @@ impl App {
             root,
             store,
             _lock: lock,
+            new_build: None,
+            update_checked: f64::NEG_INFINITY,
+            updating: false,
             tx,
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -1097,6 +1127,9 @@ mod app_tests {
             data_file: data.join("chats.json"),
             store: Store::new(),
             _lock: File::create(data.join("lock")).unwrap(),
+            new_build: None,
+            update_checked: f64::NEG_INFINITY,
+            updating: false,
             tx,
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
