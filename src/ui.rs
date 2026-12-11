@@ -251,6 +251,11 @@ fn flat_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response 
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// 7 → "0:07", 125 → "2:05", 3725 → "1:02:05".
+fn clock_duration(seconds: u64) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
 /// Strata fills the card on purpose; what matters is the free remainder.
 /// Below 1 GiB free Windows may page GPU memory and decode slows down.
 fn vram_color(used: f64, total: f64, colors: &theme::Palette, danger: Color32) -> Color32 {
@@ -1961,9 +1966,8 @@ impl App {
                         }
                         ui.add_space(18.0);
                         self.instruments(ui);
-                        if self.connecting || self.busy {
-                            ui.spinner();
-                        }
+                        // Loading shows a ticking timer in the status line and an
+                        // empty chat; generation has the composer's progress line.
                     });
                 });
             });
@@ -2186,9 +2190,34 @@ impl App {
                 self.reply_status(ui);
             });
     }
+    /// Seconds since the model load began; repaints once a second while
+    /// loading so the readout ticks without continuous animation.
+    fn loading_elapsed(&self, ctx: &egui::Context) -> Option<u64> {
+        let started = self.connect_started.filter(|_| self.connecting)?;
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        Some(started.elapsed().as_secs())
+    }
+    /// Shown in an empty chat while the model loads. Static apart from the
+    /// once-a-second timer; progress is visible on the RAM/VRAM gauges.
+    fn loading_screen(&self, ui: &mut egui::Ui, seconds: u64) {
+        let colors = self.store.settings.theme.palette();
+        ui.add_space((ui.available_height() * 0.23).max(15.0));
+        ui.vertical_centered(|ui| {
+            ui.horizontal(|ui| { ui.add_space((ui.available_width() / 2.0 - 22.0).max(0.0)); star(ui, 44.0); });
+            ui.add_space(20.0);
+            ui.label(RichText::new(self.model_label()).size(theme::size::TITLE).color(colors.text));
+            ui.add_space(6.0);
+            ui.label(RichText::new(tr("Загружается в память")).size(theme::size::EMPHASIS).color(colors.muted));
+            ui.add_space(14.0);
+            ui.label(RichText::new(clock_duration(seconds)).font(theme::figures(theme::size::DISPLAY)).color(colors.accent));
+            ui.add_space(18.0);
+            ui.label(RichText::new(tr("Модель читается с диска в оперативную память и видеопамять. Это может занять несколько минут; ход загрузки видно по приборам ОЗУ и VRAM вверху.")).size(theme::size::SMALL).color(colors.muted));
+        });
+    }
     fn reply_status(&self, ui: &mut egui::Ui) {
         let colors = self.store.settings.theme.palette();
         let active = self.reply_state != reply_state::ReplyState::Idle;
+        let loading = if active { None } else { self.loading_elapsed(ui.ctx()) };
         let status = if active {
             tr(self.reply_state.label()).to_string()
         } else {
@@ -2197,6 +2226,10 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             if self.busy {
                 crate::motion::dots(ui, colors.accent, 14.0);
+            }
+            if let Some(seconds) = loading {
+                ui.label(RichText::new("●").size(11.0).color(colors.accent));
+                ui.label(RichText::new(clock_duration(seconds)).font(theme::figures(theme::size::UI)).color(colors.text));
             }
             ui.label(RichText::new(status).size(theme::size::UI).color(if active {
                 colors.text
@@ -2540,6 +2573,10 @@ impl App {
             .show(ctx, |ui| {
                 let i = self.index();
                 if self.store.chats[i].messages.is_empty() {
+                    if let Some(seconds) = self.loading_elapsed(ctx) {
+                        self.loading_screen(ui, seconds);
+                        return;
+                    }
                     ui.add_space((ui.available_height() * 0.23).max(15.0));
                     ui.vertical_centered(|ui| {
                         ui.horizontal(|ui| { ui.add_space((ui.available_width() / 2.0 - 22.0).max(0.0)); star(ui,44.0); });
@@ -3320,6 +3357,36 @@ mod panel_tests {
         i18n::Language::Russian.activate();
     }
     #[test]
+    fn empty_chat_shows_model_load_timer_and_repaints_once_a_second() {
+        let mut app = crate::app_tests::app();
+        let ctx = crate::theme::test_context();
+        app.connecting = true;
+        app.connect_started = Some(Instant::now() - std::time::Duration::from_secs(75));
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0))),
+            ..Default::default()
+        };
+        // egui repaints right after the very first frame; judge the second.
+        let _ = ctx.run(input(), |ctx| app.conversation(ctx));
+        let output = ctx.run(input(), |ctx| app.conversation(ctx));
+        let texts: Vec<String> = output
+            .shapes
+            .into_iter()
+            .filter_map(|e| match e.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t == "1:15"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == tr("Загружается в память")));
+        let repaint = output.viewport_output.values().next().unwrap().repaint_delay;
+        assert!(repaint >= std::time::Duration::from_millis(900), "{repaint:?}");
+        // Once loaded, the usual empty state returns.
+        app.connecting = false;
+        let output = ctx.run(Default::default(), |ctx| app.conversation(ctx));
+        assert!(!output.shapes.iter().any(|e| matches!(&e.shape, egui::Shape::Text(t) if t.galley.job.text == "1:15")));
+    }
+    #[test]
     fn english_interface_preserves_chat_data_and_language_survives_reload() {
         let mut app = crate::app_tests::app();
         let ctx = crate::theme::test_context();
@@ -3732,6 +3799,9 @@ mod header_tests {
         assert_eq!(usage_color(0.1, &colors, danger), colors.green);
         assert_eq!(usage_color(0.75, &colors, danger), colors.accent);
         assert_eq!(usage_color(0.95, &colors, danger), danger);
+        assert_eq!(clock_duration(7), "0:07");
+        assert_eq!(clock_duration(125), "2:05");
+        assert_eq!(clock_duration(3725), "1:02:05");
         // VRAM is judged by what is left free, not by percent.
         assert_eq!(vram_color(6.0, 8.0, &colors, danger), colors.green);
         assert_eq!(vram_color(7.3, 8.0, &colors, danger), colors.accent);

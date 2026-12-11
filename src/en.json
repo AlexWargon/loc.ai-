@@ -649,5 +649,7 @@
   "токенов": "tokens",
   "первый токен": "first token",
   "Скорость измерена программой: сервер её не сообщил.": "Speed measured by the app: the server did not report it.",
-  "Изучение проекта": "Exploring the project"
+  "Изучение проекта": "Exploring the project",
+  "Загружается в память": "Loading into memory",
+  "Модель читается с диска в оперативную память и видеопамять. Это может занять несколько минут; ход загрузки видно по приборам ОЗУ и VRAM вверху.": "The model is read from disk into RAM and video memory. This can take a few minutes; watch the RAM and VRAM gauges at the top to follow it."
 }

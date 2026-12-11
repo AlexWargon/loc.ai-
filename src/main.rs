@@ -189,6 +189,8 @@ struct App {
     rename_chat: Option<(u64, String)>,
     delete_chat: Option<u64>,
     agent_pending: Option<agent::Pending>,
+    /// When the current model load began, for the elapsed-time readout.
+    connect_started: Option<Instant>,
 }
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, root: PathBuf, mut store: Store, lock: File) -> Self {
@@ -303,6 +305,7 @@ impl App {
             rename_chat: None,
             delete_chat: None,
             agent_pending: None,
+            connect_started: None,
         }
     }
     fn index(&self) -> usize {
@@ -359,6 +362,7 @@ impl App {
         self.error = None;
         self.connecting = true;
         self.ready = false;
+        self.connect_started = Some(Instant::now());
         backends::connect(
             self.root.clone(),
             choice,
@@ -1030,6 +1034,7 @@ mod app_tests {
             rename_chat: None,
             delete_chat: None,
             agent_pending: None,
+            connect_started: None,
         }
     }
     #[test]
