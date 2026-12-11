@@ -4,7 +4,6 @@ use reqwest::blocking::Client;
 use serde_json::{Value, json};
 use std::os::windows::process::CommandExt;
 use std::{
-    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -337,85 +336,65 @@ pub fn generate(
             }
             let turns = fitted.turns;
             let payload = json!({"model":choice.model_id,"messages":turns,"stream":true,"stream_options":{"include_usage":true},"reasoning_effort":if choice.backend==crate::backends::Backend::Strata{"off"}else{"none"},"max_tokens":max_tokens,"temperature":settings.temperature,"top_p":settings.top_p,"top_k":20,"presence_penalty":1.5});
-            let response = client(1800)?
-                .post(format!(
-                    "{}{}",
-                    choice.url(),
-                    if choice.backend == crate::backends::Backend::Strata
-                        || messages
-                            .iter()
-                            .any(|m| m.attachments.iter().any(|a| a.image_data.is_some()))
-                    {
-                        "/v1/chat/completions"
-                    } else {
-                        "/api/v0/chat/completions"
-                    }
-                ))
-                .json(&payload)
-                .send()
-                .map_err(|e| format!("Нет ответа от Strata: {e}"))?;
-            if !response.status().is_success() {
-                return Err(format!(
-                    "{}: {}",
-                    choice.engine_name(),
-                    response.text().unwrap_or_default()
-                ));
-            }
-            let _telemetry = telemetry(&choice, request_id, tx.clone(), ctx.clone());
-            let mut event = String::new();
+            let url = format!(
+                "{}{}",
+                choice.url(),
+                if choice.backend == crate::backends::Backend::Strata
+                    || messages
+                        .iter()
+                        .any(|m| m.attachments.iter().any(|a| a.image_data.is_some()))
+                {
+                    "/v1/chat/completions"
+                } else {
+                    "/api/v0/chat/completions"
+                }
+            );
             let mut finished = false;
-            for line in BufReader::new(response).lines() {
-                if cancel.load(Ordering::Relaxed) {
-                    return Ok(true);
-                }
-                let line = line.map_err(|e| format!("Соединение прервалось: {e}"))?;
-                if let Some(data) = line.strip_prefix("data:") {
-                    if !event.is_empty() {
-                        event.push('\n');
-                    }
-                    event.push_str(data.trim_start());
-                }
-                if line.is_empty() && !event.is_empty() {
+            let mut window_closed = false;
+            let end = stream_events(
+                &url,
+                &payload,
+                &cancel,
+                choice.engine_name(),
+                || telemetry(&choice, request_id, tx.clone(), ctx.clone()),
+                |event| {
                     if event != "[DONE]" {
-                        if let Ok(v) = serde_json::from_str::<Value>(&event) {
+                        if let Ok(v) = serde_json::from_str::<Value>(event) {
                             aggregate.merge(&stats_from_value(&v));
                         }
                     }
-                    match parse_sse(&event)? {
-                        None => return Ok(false),
-                        Some((text, usage, done)) => {
-                            if !text.is_empty() {
-                                let t = started.elapsed().as_secs_f64();
-                                if first_text.is_none() {
-                                    first_text = Some(t);
-                                }
-                                last_text = Some(t);
-                            }
-                            if !text.is_empty() && aggregate.ttft_s.is_none() {
-                                aggregate.ttft_s = Some(started.elapsed().as_secs_f64());
-                            }
-                            if !text.is_empty() && tx.send(Event::Chunk(text)).is_err() {
-                                return Ok(true);
-                            }
-                            if let Some(n) = usage {
-                                let _ = tx.send(Event::Usage(n));
-                            }
-                            finished |= done;
-                            aggregate.elapsed_s = started.elapsed().as_secs_f64();
-                            notify(
-                                &tx,
-                                &ctx,
-                                Event::Stats(request_id, aggregate.clone(), false),
-                            );
+                    let Some((text, usage, done)) = parse_sse(event)? else {
+                        finished = true;
+                        return Ok(true);
+                    };
+                    if !text.is_empty() {
+                        let t = started.elapsed().as_secs_f64();
+                        first_text.get_or_insert(t);
+                        last_text = Some(t);
+                        aggregate.ttft_s.get_or_insert(t);
+                        if tx.send(Event::Chunk(text)).is_err() {
+                            window_closed = true;
+                            return Ok(true);
                         }
                     }
-                    event.clear();
-                }
-            }
-            if finished {
-                Ok(false)
-            } else {
-                Err("Поток завершился раньше ответа. Полученный текст сохранён; можно продолжить разговор.".into())
+                    if let Some(n) = usage {
+                        let _ = tx.send(Event::Usage(n));
+                    }
+                    finished |= done;
+                    aggregate.elapsed_s = started.elapsed().as_secs_f64();
+                    notify(
+                        &tx,
+                        &ctx,
+                        Event::Stats(request_id, aggregate.clone(), false),
+                    );
+                    Ok(false)
+                },
+            )?;
+            match end {
+                StreamEnd::Cancelled => Ok(true),
+                _ if window_closed => Ok(true),
+                _ if finished => Ok(false),
+                _ => Err("Поток завершился раньше ответа. Полученный текст сохранён; можно продолжить разговор.".into()),
             }
         })();
         aggregate.elapsed_s = started.elapsed().as_secs_f64();
@@ -436,6 +415,90 @@ pub fn generate(
             Err(e) => notify(&tx, &ctx, Event::Error(e)),
         }
     });
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum StreamEnd {
+    /// The user pressed Stop; the connection was dropped at once.
+    Cancelled,
+    /// `on_event` asked to stop reading (end marker or closed window).
+    Stopped,
+    /// The server closed the stream.
+    Closed,
+}
+/// POSTs `payload` and feeds each server-sent event to `on_event`.
+///
+/// Every network wait — connecting, prompt processing before the first
+/// token, each chunk — is interrupted within ~100 ms when `cancel` is set.
+/// Dropping the connection also tells the server to stop generating.
+/// `on_open` runs once the server has accepted the request; whatever it
+/// returns (e.g. a telemetry guard) lives until streaming ends.
+pub(crate) fn stream_events<G>(
+    url: &str,
+    payload: &Value,
+    cancel: &AtomicBool,
+    engine: &str,
+    on_open: impl FnOnce() -> G,
+    mut on_event: impl FnMut(&str) -> Result<bool, String>,
+) -> Result<StreamEnd, String> {
+    use crate::agent::wait;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let _runtime_context = runtime.enter();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(1800))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let Some(response) = wait(&runtime, cancel, client.post(url).json(payload).send()) else {
+        return Ok(StreamEnd::Cancelled);
+    };
+    let mut response = response.map_err(|e| {
+        if engine == "Strata" {
+            format!("Нет ответа от Strata: {e}")
+        } else {
+            format!("{engine}: {e}")
+        }
+    })?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let Some(body) = wait(&runtime, cancel, response.text()) else {
+            return Ok(StreamEnd::Cancelled);
+        };
+        let body = body.unwrap_or_default();
+        return Err(format!(
+            "{engine}: {}",
+            if body.trim().is_empty() {
+                status.to_string()
+            } else {
+                body
+            }
+        ));
+    }
+    let _guard = on_open();
+    let mut decoder = crate::agent::Sse::default();
+    loop {
+        let Some(chunk) = wait(&runtime, cancel, response.chunk()) else {
+            return Ok(StreamEnd::Cancelled);
+        };
+        let Some(chunk) = chunk.map_err(|e| format!("Соединение прервалось: {e}"))? else {
+            break;
+        };
+        for event in decoder.push(&chunk)? {
+            if on_event(&event)? {
+                return Ok(StreamEnd::Stopped);
+            }
+        }
+    }
+    for event in decoder.push(b"\n\n")? {
+        if on_event(&event)? {
+            return Ok(StreamEnd::Stopped);
+        }
+    }
+    Ok(StreamEnd::Closed)
 }
 
 pub fn client_stream_rate(tokens: u64, first: f64, last: f64) -> Option<f64> {
@@ -517,6 +580,87 @@ mod tests {
             runtime_message(r#"{"ok":false,"error":{"code":5,"message":"missing profile"}}"#),
             "missing profile"
         );
+    }
+    /// A local server that accepts the request and then replies with `reply`
+    /// after `delay` (or never, while the test runs, if `reply` is None).
+    fn fake_server(delay: Duration, reply: Option<&'static str>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let _ = socket.read(&mut buffer);
+            std::thread::sleep(delay);
+            if let Some(body) = reply {
+                let _ = socket.write_all(
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}").as_bytes(),
+                );
+            }
+        });
+        url
+    }
+    #[test]
+    fn stop_interrupts_prompt_processing_before_first_token() {
+        // The server stays silent for 30 s, like a long prefill.
+        let url = fake_server(Duration::from_secs(30), None);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let start = Instant::now();
+        let mut opened = false;
+        let end = stream_events(&url, &json!({}), &cancel, "Strata", || opened = true, |_| {
+            panic!("no events expected")
+        })
+        .unwrap();
+        assert_eq!(end, StreamEnd::Cancelled);
+        assert!(!opened);
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    }
+    #[test]
+    fn stop_interrupts_silence_between_tokens() {
+        let url = fake_server(
+            Duration::ZERO,
+            Some("data: {\"choices\":[{\"delta\":{\"content\":\"Привет\"}}]}\n\n"),
+        );
+        // The fake server closes after one event, so emulate a stall by
+        // cancelling from inside the first event and checking the next wait.
+        let cancel = AtomicBool::new(false);
+        let mut seen = vec![];
+        let end = stream_events(&url, &json!({}), &cancel, "Strata", || (), |event| {
+            seen.push(event.to_string());
+            cancel.store(true, Ordering::Relaxed);
+            Ok(false)
+        })
+        .unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(end, StreamEnd::Cancelled);
+    }
+    #[test]
+    fn streams_events_until_done_marker() {
+        let url = fake_server(
+            Duration::from_millis(50),
+            Some("data: {\"choices\":[{\"delta\":{\"content\":\"При\"}}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"вет\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"),
+        );
+        let cancel = AtomicBool::new(false);
+        let mut text = String::new();
+        let mut opened = false;
+        let end = stream_events(&url, &json!({}), &cancel, "Strata", || opened = true, |event| {
+            match parse_sse(event)? {
+                None => Ok(true),
+                Some((chunk, _, _)) => {
+                    text.push_str(&chunk);
+                    Ok(false)
+                }
+            }
+        })
+        .unwrap();
+        assert!(opened);
+        assert_eq!(end, StreamEnd::Stopped);
+        assert_eq!(text, "Привет");
     }
     #[test]
     fn live_counter_matches_browser_rolling_speed() {

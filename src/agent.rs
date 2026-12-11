@@ -22,7 +22,7 @@ pub struct Pending {
     pub action: Action,
     pub decision: Sender<bool>,
 }
-fn wait<F: std::future::Future>(
+pub(crate) fn wait<F: std::future::Future>(
     runtime: &tokio::runtime::Runtime,
     cancel: &AtomicBool,
     future: F,
@@ -42,12 +42,12 @@ fn wait<F: std::future::Future>(
     })
 }
 #[derive(Default)]
-struct Sse {
+pub(crate) struct Sse {
     bytes: Vec<u8>,
     event: String,
 }
 impl Sse {
-    fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, String> {
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, String> {
         self.bytes.extend_from_slice(bytes);
         if self.bytes.len() > 512 * 1024 {
             return Err("Agent stream frame exceeds the limit".into());
