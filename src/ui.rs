@@ -464,6 +464,105 @@ enum ComposerIcon {
     Send,
     Stop,
 }
+/// Composer chip that turns the model's thinking on and off.
+fn thinking_toggle(ui: &mut egui::Ui, on: bool, wide: bool) -> egui::Response {
+    let colors = theme::current(ui.ctx());
+    let label = if wide { tr("Размышления") } else { tr("Мысли") };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(theme::size::SMALL), colors.text);
+    let width = galley.size().x + 34.0;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 38.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label));
+    let hover = crate::motion::toggle(ui.ctx(), response.id.with("hover"), response.hovered(), 0.1);
+    let fill = if on { colors.accent.gamma_multiply(0.16) } else { colors.surface.lerp_to_gamma(colors.line, hover * 0.5) };
+    let stroke = if on { colors.accent } else { colors.line };
+    let painter = ui.painter();
+    painter.rect(rect.shrink(1.0), 10.0, fill, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    // A small lamp: filled when thinking is on.
+    let dot = egui::pos2(rect.left() + 15.0, rect.center().y);
+    if on {
+        painter.circle_filled(dot, 4.0, colors.accent);
+    } else {
+        painter.circle_stroke(dot, 4.0, egui::Stroke::new(1.2, colors.muted));
+    }
+    let text_color = if on { colors.text } else { colors.muted };
+    painter.text(egui::pos2(rect.left() + 25.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(theme::size::SMALL), text_color);
+    response
+}
+/// "23 слова" with the right Russian plural.
+fn words(n: usize) -> String {
+    let form = match (n % 10, n % 100) {
+        (1, r) if r != 11 => "слово",
+        (2..=4, r) if !(12..=14).contains(&r) => "слова",
+        _ => "слов",
+    };
+    let unit = if crate::i18n::english() { if n == 1 { "word" } else { "words" } } else { form };
+    format!("{n} {unit}")
+}
+/// Folded thinking of an answer: a quiet card that opens while the model
+/// is still thinking and can be opened later.
+fn reasoning_block(ui: &mut egui::Ui, id: egui::Id, text: &str, thinking_now: bool, font_size: f32) {
+    let colors = theme::current(ui.ctx());
+    let open_id = id.with("open");
+    let mut open = thinking_now || ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    egui::Frame::new()
+        .fill(colors.panel.gamma_multiply(0.6))
+        .stroke(egui::Stroke::new(1.0, colors.line))
+        .corner_radius(10)
+        .inner_margin(egui::Margin { left: 12, right: 12, top: 7, bottom: if open { 10 } else { 7 } })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width().min(760.0));
+            let header = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
+                let glow = if thinking_now { 0.45 + 0.55 * crate::motion::pulse(ui.ctx(), 1.6) } else { 1.0 };
+                if thinking_now {
+                    ui.painter().circle_filled(dot.center(), 4.0, colors.accent.gamma_multiply(glow));
+                } else {
+                    ui.painter().circle_stroke(dot.center(), 3.5, egui::Stroke::new(1.3, colors.accent));
+                }
+                ui.label(RichText::new(if thinking_now { tr("Размышляет…") } else { tr("Размышления") }).size(theme::size::SMALL).color(colors.text));
+                ui.label(RichText::new(words(text.split_whitespace().count())).font(theme::figures(theme::size::SMALL)).color(colors.muted));
+                if !open {
+                    // First line as a preview of the folded text.
+                    let preview: String = text.split_whitespace().take(14).collect::<Vec<_>>().join(" ");
+                    // Leave room for the chevron on the right.
+                    let room = (ui.available_width() - 28.0).max(0.0);
+                    ui.allocate_ui_with_layout(egui::vec2(room, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(preview).size(theme::size::SMALL).color(colors.muted.gamma_multiply(0.75))).truncate());
+                    });
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                    let c = r.center();
+                    let pts = if open {
+                        vec![c + egui::vec2(-4.0, -2.0), c + egui::vec2(0.0, 2.0), c + egui::vec2(4.0, -2.0)]
+                    } else {
+                        vec![c + egui::vec2(-2.0, -4.0), c + egui::vec2(2.0, 0.0), c + egui::vec2(-2.0, 4.0)]
+                    };
+                    ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(1.4, colors.muted)));
+                });
+            });
+            let click = ui.interact(header.response.rect, id.with("header"), egui::Sense::click());
+            if click.clicked() && !thinking_now {
+                open = !open;
+                ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
+            }
+            if click.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if open {
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .id_salt(id.with("scroll"))
+                    .max_height(320.0)
+                    .stick_to_bottom(thinking_now)
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(RichText::new(text.trim()).size((font_size * 0.85).max(13.0)).color(colors.muted)).wrap().selectable(true));
+                    });
+            }
+        });
+    ui.add_space(8.0);
+}
 fn composer_button(
     ui: &mut egui::Ui,
     icon: ComposerIcon,
@@ -748,15 +847,36 @@ fn message_text(
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.set_width(width);
-                // A caret at the end of text that is still being written.
-                let text = if caret {
-                    std::borrow::Cow::Owned(format!("{}▍", m.content))
-                } else {
-                    std::borrow::Cow::Borrowed(m.content.as_str())
-                };
-                CommonMarkViewer::new()
-                    .max_image_width(Some(width as usize))
-                    .show(ui, cache, &text);
+                // Inline `code` a little smaller than the text, on the code background.
+                ui.style_mut().text_styles.insert(
+                    egui::TextStyle::Monospace,
+                    egui::FontId::monospace((font_size * 0.86).max(12.0)),
+                );
+                ui.visuals_mut().code_bg_color = crate::code::background(&colors);
+                let parts = crate::code::split(&m.content);
+                let last = parts.len().saturating_sub(1);
+                for (n, part) in parts.into_iter().enumerate() {
+                    match part {
+                        crate::code::Segment::Markdown(text) => {
+                            // A caret at the end of text that is still being written.
+                            let text = if caret && n == last {
+                                std::borrow::Cow::Owned(format!("{}▍", text.trim_end()))
+                            } else {
+                                std::borrow::Cow::Borrowed(text)
+                            };
+                            if text.trim().is_empty() {
+                                continue;
+                            }
+                            CommonMarkViewer::new()
+                                .max_image_width(Some(width as usize))
+                                .show(ui, cache, &text);
+                        }
+                        crate::code::Segment::Code { lang, code, .. } => {
+                            ui.add_space(4.0);
+                            crate::code::block(ui, ui.id().with(("code", n)), &lang, &code, font_size);
+                        }
+                    }
+                }
             });
     }
 }
@@ -2185,6 +2305,10 @@ impl App {
                                 if ui.button(tr("Вставить картинку · Ctrl+V")).clicked(){ui.close();self.paste_image(ctx,true);}
                             });
                             let emoji = composer_button(ui,ComposerIcon::Emoji,None,true,false).on_hover_text(tr("Смайлики"));
+                            if thinking_toggle(ui,self.store.settings.thinking,wide).on_hover_text(tr("Размышления: модель сначала думает, потом отвечает. Медленнее, но лучше на сложных задачах. Размышления тратят токены из «Макс. токенов» ответа.")).clicked() {
+                                self.store.settings.thinking=!self.store.settings.thinking;
+                                self.persist();
+                            }
                             egui::Popup::menu(&emoji).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                                 if let Some(symbol)=crate::emoji::picker(ui) {
                                     crate::emoji::insert(ctx,&mut self.store.chats[i].draft,symbol);
@@ -2691,6 +2815,10 @@ impl App {
                                             }
                                         }
                                         if !m.attachments.is_empty() {attachment_cards(ui,&m.attachments,&mut self.attachment_textures,&mut self.image_viewer,false);ui.add_space(7.0);}
+                                        if !m.reasoning.is_empty() {
+                                            let thinking_now = streaming && m.content.is_empty() && m.agent_actions.is_empty();
+                                            reasoning_block(ui, egui::Id::new(("reasoning", self.store.active, n, m.version_index)), &m.reasoning, thinking_now, self.store.settings.font_size);
+                                        }
                                         if !m.agent_actions.is_empty() {if let Some(a)=crate::agent_ui::cards(ui,&m.agent_actions,self.busy){action=Some(Action::UndoAgent(n,a));}ui.add_space(5.0);}
                                         if m.content.is_empty() && m.attachments.is_empty() {
                                             ui.horizontal(|ui| {
@@ -3847,6 +3975,10 @@ mod header_tests {
         assert_eq!(usage_color(0.1, &colors, danger), colors.green);
         assert_eq!(usage_color(0.75, &colors, danger), colors.accent);
         assert_eq!(usage_color(0.95, &colors, danger), danger);
+        assert_eq!(words(1), "1 слово");
+        assert_eq!(words(23), "23 слова");
+        assert_eq!(words(11), "11 слов");
+        assert_eq!(words(105), "105 слов");
         assert_eq!(clock_duration(7), "0:07");
         assert_eq!(clock_duration(125), "2:05");
         assert_eq!(clock_duration(3725), "1:02:05");

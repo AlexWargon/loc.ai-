@@ -35,6 +35,9 @@ pub struct Message {
     /// When the message was written (Unix ms); 0 for messages saved before this field existed.
     #[serde(default)]
     pub time: u64,
+    /// The model's thinking before the answer; shown folded, never sent back.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reasoning: String,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AnswerVersion {
@@ -46,6 +49,8 @@ pub struct AnswerVersion {
     pub model_name: String,
     pub stats: Option<GenerationStats>,
     pub interrupted: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reasoning: String,
 }
 impl Message {
     pub fn new(role: &str, content: String) -> Self {
@@ -61,6 +66,7 @@ impl Message {
             agent_actions: vec![],
             agent_wire: vec![],
             time: now(),
+            reasoning: String::new(),
         }
     }
     pub fn save_version(&mut self) {
@@ -71,6 +77,7 @@ impl Message {
             model_name: self.model_name.clone(),
             stats: self.stats.clone(),
             interrupted: self.interrupted,
+            reasoning: self.reasoning.clone(),
         };
         if let Some(old) = self.versions.get_mut(self.version_index) {
             *old = v;
@@ -91,12 +98,14 @@ impl Message {
         self.interrupted = v.interrupted;
         self.agent_actions = v.agent_actions;
         self.agent_wire = v.agent_wire;
+        self.reasoning = v.reasoning;
         self.version_index = index;
     }
     pub fn regenerate(&mut self, model_name: String) {
         self.save_version();
         self.version_index = self.versions.len();
         self.content.clear();
+        self.reasoning.clear();
         self.model_name = model_name;
         self.stats = None;
         self.interrupted = false;
@@ -192,6 +201,8 @@ pub struct Settings {
     pub presence_penalty: f32,
     /// Context window chosen per LM Studio model key (Strata keeps it in its launch config).
     pub context_sizes: std::collections::BTreeMap<String, u64>,
+    /// Let the model think before answering (slower, often better on hard tasks).
+    pub thinking: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -211,6 +222,7 @@ impl Default for Settings {
             animations: true,
             presence_penalty: 1.5,
             context_sizes: Default::default(),
+            thinking: false,
         }
     }
 }

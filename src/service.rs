@@ -27,6 +27,8 @@ pub enum Event {
     Notice(String),
     Stats(u64, GenerationStats, bool),
     Chunk(String),
+    /// Thinking text of the reply in progress.
+    Reasoning(String),
     Usage(u64),
     Done(bool),
     Error(String),
@@ -281,6 +283,43 @@ pub(crate) fn telemetry(
     TelemetryGuard(stop)
 }
 
+/// The request's thinking level. Strata takes off/high; LM Studio thinks
+/// at the model's own level when the field is left out.
+pub fn reasoning_effort(backend: &crate::backends::Backend, thinking: bool) -> Option<&'static str> {
+    match (backend, thinking) {
+        (crate::backends::Backend::Strata, true) => Some("high"),
+        (crate::backends::Backend::Strata, false) => Some("off"),
+        (_, true) => None,
+        (_, false) => Some("none"),
+    }
+}
+/// Thinking text in a stream event: `reasoning_content` (Strata, llama.cpp)
+/// or `reasoning` (some LM Studio versions).
+pub fn reasoning_delta(v: &Value) -> &str {
+    let delta = &v["choices"][0]["delta"];
+    delta["reasoning_content"]
+        .as_str()
+        .or_else(|| delta["reasoning"].as_str())
+        .unwrap_or("")
+}
+#[cfg(test)]
+mod thinking_tests {
+    use super::*;
+    use crate::backends::Backend;
+    #[test]
+    fn thinking_switch_maps_to_each_backends_request_field() {
+        assert_eq!(reasoning_effort(&Backend::Strata, true), Some("high"));
+        assert_eq!(reasoning_effort(&Backend::Strata, false), Some("off"));
+        assert_eq!(reasoning_effort(&Backend::LmStudio, true), None);
+        assert_eq!(reasoning_effort(&Backend::LmStudio, false), Some("none"));
+        let strata = json!({"choices":[{"delta":{"reasoning_content":"hmm"}}]});
+        let lms = json!({"choices":[{"delta":{"reasoning":"so"}}]});
+        let plain = json!({"choices":[{"delta":{"content":"hi"}}]});
+        assert_eq!(reasoning_delta(&strata), "hmm");
+        assert_eq!(reasoning_delta(&lms), "so");
+        assert_eq!(reasoning_delta(&plain), "");
+    }
+}
 pub fn parse_sse(data: &str) -> Result<Option<(String, Option<u64>, bool)>, String> {
     if data == "[DONE]" {
         return Ok(None);
@@ -345,7 +384,10 @@ pub fn generate(
             }
             notify(&tx, &ctx, Event::Stats(request_id, aggregate.clone(), false));
             let turns = fitted.turns;
-            let payload = json!({"model":choice.model_id,"messages":turns,"stream":true,"stream_options":{"include_usage":true},"reasoning_effort":if choice.backend==crate::backends::Backend::Strata{"off"}else{"none"},"max_tokens":max_tokens,"temperature":settings.temperature,"top_p":settings.top_p,"top_k":20,"presence_penalty":settings.presence_penalty.clamp(0.0,2.0)});
+            let mut payload = json!({"model":choice.model_id,"messages":turns,"stream":true,"stream_options":{"include_usage":true},"max_tokens":max_tokens,"temperature":settings.temperature,"top_p":settings.top_p,"top_k":20,"presence_penalty":settings.presence_penalty.clamp(0.0,2.0)});
+            if let Some(effort) = reasoning_effort(&choice.backend, settings.thinking) {
+                payload["reasoning_effort"] = json!(effort);
+            }
             let url = format!(
                 "{}{}",
                 choice.url(),
@@ -371,6 +413,11 @@ pub fn generate(
                     if event != "[DONE]" {
                         if let Ok(v) = serde_json::from_str::<Value>(event) {
                             aggregate.merge(&stats_from_value(&v));
+                            let thought = reasoning_delta(&v);
+                            if !thought.is_empty() {
+                                aggregate.ttft_s.get_or_insert(started.elapsed().as_secs_f64());
+                                let _ = tx.send(Event::Reasoning(thought.into()));
+                            }
                         }
                     }
                     let Some((text, usage, done)) = parse_sse(event)? else {

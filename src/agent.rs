@@ -79,6 +79,8 @@ struct Response {
     calls: BTreeMap<u64, Call>,
     stats: GenerationStats,
     finished: bool,
+    /// Thinking text received since the last drain.
+    reasoning: String,
 }
 impl Response {
     fn event(&mut self, data: &str) -> Result<String, String> {
@@ -116,6 +118,7 @@ impl Response {
             }
         }
         self.finished |= value["choices"][0]["finish_reason"].is_string();
+        self.reasoning.push_str(service::reasoning_delta(&value));
         let text = delta["content"].as_str().unwrap_or("");
         self.text.push_str(text);
         Ok(text.into())
@@ -171,8 +174,49 @@ const LONG_ROUNDS: usize = 150;
 const LONG_CALLS: usize = 300;
 /// Long-run mode folds the context once it is this full (percent).
 const CHECKPOINT_AT: usize = 70;
-const CHECKPOINT: &str = "The context is nearly full and will be cleared. Do not call tools now. Write a progress note for yourself that will replace everything above: 1) the task in one or two sentences; 2) what is done, with the exact files changed and the commands run and their results; 3) key facts you found (paths, function names, line numbers, errors); 4) what remains, as concrete next steps. Be specific and compact; this note is all you will keep.";
+const CHECKPOINT: &str = "The context is nearly full and will be cleared. Do not call tools now. Write a progress note for yourself that will replace everything above: 1) the task in one or two sentences; 2) what is done, with the exact files changed and the commands run and their results; 3) key facts you found (paths, function names, line numbers, errors); 4) what remains, as concrete next steps; 5) the exact next tool call you will make. Be specific and compact; this note is all you will keep.";
 const RESUME: &str = "Continue the task from your progress note above. Re-read any file before editing it. When the whole task is done, stop calling tools and give the final answer.";
+/// Resume after a context in which nothing was changed.
+const RESUME_ACT: &str = "Continue the task from your progress note above. Your previous context ended without a single change: you have explored enough. Do not re-read whole files; read only the exact lines you are about to change, and make the first concrete edit with edit_file within your next three tool calls. If the task is too vague to act on, stop and answer: propose a concrete plan and ask the user to confirm it.";
+/// Two contexts in a row spent only reading: hand back to the user.
+const STALLED: &str = "Stop using tools now. You have spent two full contexts exploring without changing anything. Answer the user: summarise what you learned, give a concrete plan (which files and functions, what changes, in what order) and ask them to confirm it or narrow the task.";
+/// Reads in a row after which the agent is told to act.
+const READS_BEFORE_NUDGE: usize = 12;
+fn nudge(reads: usize) -> String {
+    format!("\n\n[Note from loc.ai: {reads} reads in a row without a change. Stop exploring: make the next edit now with edit_file, reading only the exact lines it needs. If the task is unclear, answer instead and ask the user.]")
+}
+/// Tracks whether a long run is still getting work done.
+#[derive(Default)]
+struct Progress {
+    reads_in_row: usize,
+    changes: usize,
+    idle_checkpoints: usize,
+}
+impl Progress {
+    /// Records a tool call; returns a nudge to append to its result when the
+    /// agent has only been reading for too long.
+    fn record(&mut self, tool: &str, read_only: bool) -> Option<String> {
+        if matches!(tool, "edit_file" | "run_command") {
+            self.reads_in_row = 0;
+            self.changes += 1;
+            return None;
+        }
+        self.reads_in_row += 1;
+        (!read_only && self.reads_in_row % READS_BEFORE_NUDGE == 0).then(|| nudge(self.reads_in_row))
+    }
+    /// At a checkpoint: whether the context just ending changed anything.
+    /// Returns true when the run has stalled and should hand back.
+    fn checkpoint(&mut self) -> bool {
+        if self.changes == 0 {
+            self.idle_checkpoints += 1;
+        } else {
+            self.idle_checkpoints = 0;
+        }
+        self.changes = 0;
+        self.reads_in_row = 0;
+        self.idle_checkpoints >= 2
+    }
+}
 /// Long-run decisions for one round: answer now, fold the context, or go on.
 #[derive(Debug, PartialEq)]
 enum LongStep { Answer, Checkpoint, Continue }
@@ -318,6 +362,13 @@ impl Session {
         first: &mut Option<f64>,
     ) -> Result<(), String> {
         let text = result.event(event)?;
+        let thought = std::mem::take(&mut result.reasoning);
+        if !thought.is_empty() {
+            if self.stats.ttft_s.is_none() {
+                self.stats.ttft_s = Some(self.started.elapsed().as_secs_f64());
+            }
+            self.emit(Event::Reasoning(thought));
+        }
         if !text.is_empty() {
             if first.is_none() {
                 *first = Some(start.elapsed().as_secs_f64());
@@ -346,7 +397,10 @@ impl Session {
         self.phase(ReplyState::Processing);
         self.partial.clear();
         self.last_estimate = turns_size(turns) + TOOLS_RESERVE as usize;
-        let mut payload = json!({"model":self.choice.model_id,"messages":turns,"tools":agent_tools::definitions(self.config.read_only),"tool_choice":"auto","parallel_tool_calls":false,"stream":true,"stream_options":{"include_usage":true},"reasoning_effort":"off","max_tokens":max_output,"temperature":self.settings.temperature.min(0.4),"top_p":self.settings.top_p,"presence_penalty":0.0});
+        let mut payload = json!({"model":self.choice.model_id,"messages":turns,"tools":agent_tools::definitions(self.config.read_only),"tool_choice":"auto","parallel_tool_calls":false,"stream":true,"stream_options":{"include_usage":true},"max_tokens":max_output,"temperature":self.settings.temperature.min(0.4),"top_p":self.settings.top_p,"presence_penalty":0.0});
+        if let Some(effort) = service::reasoning_effort(&self.choice.backend, self.settings.thinking) {
+            payload["reasoning_effort"] = json!(effort);
+        }
         if !tools {
             // Final answer: no tool definitions, so the model can only write text.
             let fields = payload.as_object_mut().unwrap();
@@ -528,9 +582,10 @@ impl Session {
     fn run(&mut self, messages: Vec<Message>) -> Result<bool, String> {
         let root = agent_tools::project(&self.config.project)?;
         self.config.project = root.to_string_lossy().into();
+        // Thinking spends output tokens before the tool call or answer.
         let max_output = (self.settings.max_tokens as u64)
             .min(self.choice.context / 4)
-            .clamp(256, 4096);
+            .clamp(if self.settings.thinking { 4096 } else { 256 }, if self.settings.thinking { 12288 } else { 4096 });
         let budget = self
             .choice
             .context
@@ -650,6 +705,8 @@ impl Session {
             .ok_or("No task to work on")?;
         let mut log: Vec<Value> = vec![];
         let mut force_checkpoint = false;
+        let mut progress = Progress::default();
+        let read_only = self.config.read_only;
         for round in 0..LONG_ROUNDS {
             if self.stopped() {
                 return Ok(true);
@@ -664,6 +721,28 @@ impl Session {
             }
             force_checkpoint = false;
             if step == LongStep::Checkpoint {
+                let idle = progress.changes == 0;
+                if progress.checkpoint() {
+                    // Exploring without end: answer with a plan instead.
+                    let mut request = turns.clone();
+                    request.push(json!({"role":"user","content":if read_only { WRAP_UP } else { STALLED }}));
+                    if turns_size(&request) > limit {
+                        compact_tool_results(&mut request, limit * 7 / 10);
+                    }
+                    let response = match self.request(&request, max_output, false) {
+                        Ok(Some(response)) => response,
+                        Ok(None) => return Ok(true),
+                        Err(error) => return Err(error),
+                    };
+                    let assistant = response.message();
+                    self.wire.push(assistant);
+                    self.partial.clear();
+                    self.emit(Event::AgentWire(self.id, self.wire.clone()));
+                    if response.text.is_empty() {
+                        return Err("The model returned no text or tool call".into());
+                    }
+                    return Ok(false);
+                }
                 let mut request = turns.clone();
                 request.push(json!({"role":"user","content":CHECKPOINT}));
                 let note = if turns_size(&request) > limit {
@@ -682,6 +761,11 @@ impl Session {
                 };
                 self.partial.clear();
                 turns = resumed_turns(&head, &task, &note);
+                if idle && !read_only {
+                    if let Some(last) = turns.last_mut() {
+                        last["content"] = json!(RESUME_ACT);
+                    }
+                }
                 self.wire.push(json!({"role":"assistant","content":format!("Progress note:\n{note}")}));
                 self.emit(Event::AgentWire(self.id, self.wire.clone()));
                 log.clear();
@@ -720,7 +804,10 @@ impl Session {
                 if call.id.is_empty() {
                     return Err("Tool call has no ID".into());
                 }
-                let result = self.tool(call);
+                let mut result = self.tool(call);
+                if let Some(note) = progress.record(&call.name, read_only) {
+                    result.push_str(&note);
+                }
                 log.push(json!({"tool":call.name,"arguments":agent_tools::clipped(&call.arguments,200),"result":agent_tools::clipped(&result,200)}));
                 if log.len() > 12 {
                     log.remove(0);
@@ -958,6 +1045,31 @@ mod tests {
         assert!(wrap_up_due(MAX_ROUNDS - 1, 0, 1000, 30_000));
         assert!(wrap_up_due(3, MAX_CALLS, 1000, 30_000));
         assert!(wrap_up_due(3, 5, 27_001, 30_000));
+    }
+    #[test]
+    fn long_run_pushes_from_reading_to_editing_and_hands_back_when_stalled() {
+        let mut p = Progress::default();
+        for n in 1..READS_BEFORE_NUDGE {
+            assert!(p.record("read_file", false).is_none(), "{n}");
+        }
+        assert!(p.record("read_file", false).unwrap().contains("make the next edit"));
+        // Research sessions are not nagged.
+        let mut research = Progress::default();
+        assert!((0..30).all(|_| research.record("read_file", true).is_none()));
+        // A change resets the count.
+        assert!(p.record("edit_file", false).is_none());
+        assert_eq!(p.reads_in_row, 0);
+        // A context with a change is progress; two idle ones in a row stall.
+        assert!(!p.checkpoint());
+        assert!(!p.checkpoint());
+        p.record("read_file", false);
+        assert!(p.checkpoint());
+        let mut q = Progress::default();
+        assert!(!q.checkpoint());
+        q.record("run_command", false);
+        assert!(!q.checkpoint());
+        assert!(!q.checkpoint());
+        assert!(q.checkpoint());
     }
     #[test]
     fn long_run_folds_the_context_instead_of_stopping() {

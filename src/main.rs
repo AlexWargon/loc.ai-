@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod agent;
+mod code;
 mod agent_tools;
 mod agent_ui;
 mod attachments;
@@ -842,6 +843,16 @@ impl App {
                     let i = self.index();
                     if let Some(m) = self.store.chats[i].messages.last_mut() {
                         m.content.push_str(&t);
+                        self.dirty = true;
+                    }
+                }
+                Event::Reasoning(t) => {
+                    if !self.busy || t.is_empty() {
+                        continue;
+                    }
+                    let i = self.index();
+                    if let Some(m) = self.store.chats[i].messages.last_mut() {
+                        m.reasoning.push_str(&t);
                         self.dirty = true;
                     }
                 }
