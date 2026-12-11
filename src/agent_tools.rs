@@ -1,0 +1,852 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{Read, Write},
+    os::windows::process::CommandExt,
+    path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+const MAX_FILE: usize = 128 * 1024;
+pub const MAX_RESULT: usize = 16_000;
+pub fn clipped(text: &str, limit: usize) -> String {
+    let mut chars = text.chars();
+    let mut out: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
+        out.push_str("\n[output truncated]");
+    }
+    out
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub enabled: bool,
+    pub project: String,
+    pub read_only: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum State {
+    Running,
+    Waiting,
+    Done,
+    Denied,
+    Failed,
+    Cancelled,
+    Undone,
+}
+impl State {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Running => "Выполняется",
+            Self::Waiting => "Ожидает подтверждения",
+            Self::Done => "Готово",
+            Self::Denied => "Отклонено",
+            Self::Failed => "Ошибка",
+            Self::Cancelled => "Отменено",
+            Self::Undone => "Правка отменена",
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Action {
+    pub id: u64,
+    pub tool: String,
+    pub arguments: Value,
+    pub project: String,
+    pub state: State,
+    pub result: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+impl Action {
+    pub fn label(&self) -> &str {
+        match self.tool.as_str() {
+            "list_files" => "Смотрит структуру",
+            "read_file" => "Читает файл",
+            "search_files" => "Ищет в проекте",
+            "edit_file" => "Редактирует файл",
+            "run_command" => "Запускает команду",
+            other => other,
+        }
+    }
+    pub fn needs_approval(&self) -> bool {
+        matches!(self.tool.as_str(), "edit_file" | "run_command")
+    }
+}
+pub fn recover_interrupted(actions: &mut [Action]) -> bool {
+    let mut changed = false;
+    for action in actions {
+        if matches!(action.state, State::Running | State::Waiting) {
+            action.state = State::Cancelled;
+            action.result =
+                "Action was interrupted. Verify project files before retrying it.".into();
+            changed = true;
+        }
+    }
+    changed
+}
+#[derive(Clone, Debug)]
+pub struct Call {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+pub fn definitions(read_only: bool) -> Value {
+    let function = |name: &str, description: &str, properties: Value, required: Value| json!({"type":"function","function":{"name":name,"description":description,"parameters":{"type":"object","properties":properties,"required":required,"additionalProperties":false}}});
+    let mut tools = vec![
+        function(
+            "list_files",
+            "List project files, skipping dependency/build directories. Paths are relative to the selected project.",
+            json!({"path":{"type":"string","description":"Directory, use . for project root"}}),
+            json!(["path"]),
+        ),
+        function(
+            "read_file",
+            "Read a UTF-8 text file with line numbers. Up to 400 lines per call.",
+            json!({"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1}}),
+            json!(["path"]),
+        ),
+        function(
+            "search_files",
+            "Find a literal substring in project text files. Returns relative filenames, line numbers and matching lines.",
+            json!({"query":{"type":"string"},"path":{"type":"string","description":"Directory, defaults to ."}}),
+            json!(["query"]),
+        ),
+    ];
+    if !read_only {
+        tools.extend([
+        function("edit_file","Propose a precise edit, shown to the user before applying. old_text must occur exactly once. To create a NEW file, use empty old_text and the full content in new_text. Never use empty old_text to overwrite an existing file.",json!({"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}}),json!(["path","old_text","new_text"])),
+        function("run_command","Request a PowerShell command in the selected project. The user reviews the exact command before execution. Use for tests, builds or directory creation. Commands have a timeout and output limit.",json!({"command":{"type":"string"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":120}}),json!(["command"])),
+    ]);
+    }
+    Value::Array(tools)
+}
+pub fn project(path: &str) -> Result<PathBuf, String> {
+    let root = fs::canonicalize(path).map_err(|e| format!("Cannot open project: {e}"))?;
+    if !root.is_dir() {
+        return Err("Select a project directory".into());
+    }
+    Ok(root)
+}
+fn scoped(root: &Path, path: &str) -> Result<PathBuf, String> {
+    let relative = Path::new(path);
+    if path.contains(':')
+        || relative.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err("Only relative paths inside the selected project are allowed".into());
+    }
+    let target = root.join(relative);
+    let mut existing = target.as_path();
+    while !existing.exists() {
+        existing = existing.parent().ok_or("Invalid project path")?;
+    }
+    let resolved = fs::canonicalize(existing).map_err(|e| e.to_string())?;
+    if !resolved.starts_with(root) {
+        return Err("Path resolves outside the selected project".into());
+    }
+    Ok(target)
+}
+fn text_file(path: &Path) -> Result<String, String> {
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("Expected a text file".into());
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_FILE + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_FILE {
+        return Err("File exceeds 128 KiB; use a narrower search or a reviewed command".into());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "File is not UTF-8 text")?;
+    if text.contains('\0') {
+        return Err("Binary file is not supported".into());
+    }
+    Ok(text)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    path: String,
+    old_text: String,
+    new_text: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Run {
+    command: String,
+    timeout_seconds: Option<u64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadFile {
+    path: String,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Search {
+    query: String,
+    path: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct List {
+    path: String,
+}
+pub fn prepare(config: &Config, call: &Call, id: u64) -> Result<Action, String> {
+    let root = project(&config.project)?;
+    let args: Value = serde_json::from_str(&call.arguments)
+        .map_err(|e| format!("Invalid tool arguments: {e}"))?;
+    let mut action = Action {
+        id,
+        tool: call.name.clone(),
+        arguments: args.clone(),
+        project: root.to_string_lossy().into(),
+        state: State::Running,
+        result: String::new(),
+        before: None,
+        after: None,
+    };
+    if config.read_only && action.needs_approval() {
+        return Err("Read-only mode: editing and commands are disabled".into());
+    }
+    match call.name.as_str() {
+        "edit_file" => {
+            let edit: Edit = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            let target = scoped(&root, &edit.path)?;
+            action.before = if target.exists() {
+                Some(text_file(&target)?)
+            } else {
+                None
+            };
+            action.after = Some(if let Some(before) = &action.before {
+                if edit.old_text.is_empty() && !before.is_empty() {
+                    return Err("Empty old_text cannot overwrite an existing file".into());
+                }
+                let (old, new) = if before.contains("\r\n") {
+                    (
+                        edit.old_text.replace("\r\n", "\n").replace('\n', "\r\n"),
+                        edit.new_text.replace("\r\n", "\n").replace('\n', "\r\n"),
+                    )
+                } else {
+                    (edit.old_text, edit.new_text)
+                };
+                if before.find(&old).is_none() || before.find(&old) != before.rfind(&old) {
+                    return Err("old_text must match exactly once; read the file again and provide more context".into());
+                }
+                before.replacen(&old, &new, 1)
+            } else {
+                if !edit.old_text.is_empty() {
+                    return Err("Cannot replace text in a missing file".into());
+                }
+                edit.new_text
+            });
+            if action.after.as_ref().unwrap().len() > MAX_FILE {
+                return Err("Edited file would exceed 128 KiB".into());
+            }
+        }
+        "run_command" => {
+            let run: Run = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if run.command.trim().is_empty() || run.command.len() > 8000 {
+                return Err("Command must contain 1–8000 bytes".into());
+            }
+        }
+        "read_file" => {
+            let a: ReadFile = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            scoped(&root, &a.path)?;
+        }
+        "list_files" => {
+            let a: List = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            scoped(&root, &a.path)?;
+        }
+        "search_files" => {
+            let a: Search = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if a.query.is_empty() {
+                return Err("Search query cannot be empty".into());
+            }
+            scoped(&root, a.path.as_deref().unwrap_or("."))?;
+        }
+        _ => return Err("Unknown tool name".into()),
+    }
+    Ok(action)
+}
+fn walk(root: &Path, start: &Path, cancel: &AtomicBool) -> Result<Vec<PathBuf>, String> {
+    let mut stack = vec![(start.to_path_buf(), 0)];
+    let mut files = vec![];
+    let mut visited = 0;
+    while let Some((dir, depth)) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
+        if depth > 8 {
+            continue;
+        }
+        let mut entries = fs::read_dir(dir)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            visited += 1;
+            if visited > 3000 || files.len() >= 500 {
+                return Ok(files);
+            }
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            if kind.is_symlink() {
+                continue;
+            }
+            let Ok(real) = fs::canonicalize(&path) else {
+                continue;
+            };
+            if !real.starts_with(root) {
+                continue;
+            }
+            if kind.is_dir() {
+                if ![
+                    ".git",
+                    "node_modules",
+                    "target",
+                    "build-cache",
+                    "runtime",
+                    ".venv",
+                    "venv",
+                    "dist",
+                    ".next",
+                    "__pycache__",
+                ]
+                .contains(&entry.file_name().to_string_lossy().as_ref())
+                {
+                    stack.push((path, depth + 1));
+                }
+            } else if kind.is_file() {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+fn replace_file(
+    root: &Path,
+    path: &str,
+    expected: Option<&str>,
+    replacement: Option<&str>,
+    id: u64,
+) -> Result<(), String> {
+    let target = scoped(root, path)?;
+    let current = if target.exists() {
+        Some(text_file(&target)?)
+    } else {
+        None
+    };
+    if current.as_deref() != expected {
+        return Err(
+            "File changed since the proposal. Read it again before editing or undoing.".into(),
+        );
+    }
+    if let Some(replacement) = replacement {
+        let parent = target.parent().ok_or("Invalid file path")?;
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        scoped(root, path)?;
+        let tmp = parent.join(format!(
+            ".lcl-chat-{}-{id}-{}.tmp",
+            std::process::id(),
+            crate::model::now()
+        ));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        let result = (|| {
+            file.write_all(replacement.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp, &target)
+        })()
+        .map_err(|e: std::io::Error| e.to_string());
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
+    } else {
+        fs::remove_file(target).map_err(|e| e.to_string())
+    }
+}
+struct Job(windows_sys::Win32::Foundation::HANDLE);
+impl Job {
+    fn new() -> Result<Self, String> {
+        use windows_sys::Win32::System::JobObjects::*;
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let job = Self(handle);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                &limits as *const _ as _,
+                std::mem::size_of_val(&limits) as u32,
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(job)
+    }
+    fn assign(&self, child: &std::process::Child) -> Result<(), String> {
+        use std::os::windows::io::AsRawHandle;
+        if unsafe {
+            windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(
+                self.0,
+                child.as_raw_handle(),
+            )
+        } == 0
+        {
+            Err(std::io::Error::last_os_error().to_string())
+        } else {
+            Ok(())
+        }
+    }
+    fn terminate(&self) {
+        unsafe {
+            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1);
+        }
+    }
+}
+impl Drop for Job {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+fn drain(mut pipe: impl Read, shared: Arc<std::sync::Mutex<Vec<u8>>>) {
+    let mut kept = Vec::new();
+    let mut buffer = [0u8; 4096];
+    while let Ok(n) = pipe.read(&mut buffer) {
+        if n == 0 {
+            break;
+        }
+        let take = n.min(64 * 1024 - kept.len());
+        kept.extend_from_slice(&buffer[..take]);
+        if take > 0 {
+            *shared.lock().unwrap() = kept.clone();
+        }
+    }
+}
+fn command(root: &Path, run: Run, cancel: &Arc<AtomicBool>) -> Result<String, String> {
+    let job = Job::new()?;
+    let mut child = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; {}",
+                run.command
+            ),
+        ])
+        .current_dir(root)
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Err(error) = job.assign(&child) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("Cannot supervise command process: {error}"));
+    }
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let out = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let err = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    for (pipe, shared) in [
+        (Box::new(stdout) as Box<dyn Read + Send>, out.clone()),
+        (Box::new(stderr) as Box<dyn Read + Send>, err.clone()),
+    ] {
+        let done = done_tx.clone();
+        std::thread::spawn(move || {
+            drain(pipe, shared);
+            let _ = done.send(());
+        });
+    }
+    let started = Instant::now();
+    let timeout = Duration::from_secs(run.timeout_seconds.unwrap_or(60).clamp(1, 120));
+    let (status, success) = loop {
+        if cancel.load(Ordering::Relaxed) || started.elapsed() > timeout {
+            job.terminate();
+            let _ = child.wait();
+            break (
+                if cancel.load(Ordering::Relaxed) {
+                    "Cancelled".into()
+                } else {
+                    "Timed out".into()
+                },
+                false,
+            );
+        }
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break (
+                format!("Exit code: {}", status.code().unwrap_or(-1)),
+                status.success(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    drop(job);
+    // A background descendant may keep a pipe open after PowerShell exits.
+    // Capture what is available instead of hanging on a reader thread join.
+    for _ in 0..2 {
+        let _ = done_rx.recv_timeout(Duration::from_millis(200));
+    }
+    let stdout = String::from_utf8_lossy(&out.lock().unwrap()).to_string();
+    let stderr = String::from_utf8_lossy(&err.lock().unwrap()).to_string();
+    let output = clipped(&format!("{status}\n{}\n{}", stdout, stderr), MAX_RESULT);
+    if success { Ok(output) } else { Err(output) }
+}
+pub fn execute(action: &Action, cancel: &Arc<AtomicBool>) -> Result<String, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    let root = project(&action.project)?;
+    let value = action.arguments.clone();
+    match action.tool.as_str() {
+        "edit_file" => {
+            let a: Edit = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            replace_file(
+                &root,
+                &a.path,
+                action.before.as_deref(),
+                action.after.as_deref(),
+                action.id,
+            )?;
+            Ok(format!("Applied edit: {}", a.path))
+        }
+        "run_command" => command(
+            &root,
+            serde_json::from_value(value).map_err(|e| e.to_string())?,
+            cancel,
+        ),
+        "read_file" => {
+            let a: ReadFile = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            let text = text_file(&scoped(&root, &a.path)?)?;
+            let start = a.start_line.unwrap_or(1).max(1);
+            let end = a
+                .end_line
+                .unwrap_or(start.saturating_add(399))
+                .max(start)
+                .min(start.saturating_add(399));
+            Ok(clipped(
+                &format!(
+                    "{} ({} lines total)\n{}",
+                    a.path,
+                    text.lines().count(),
+                    text.lines()
+                        .enumerate()
+                        .skip(start - 1)
+                        .take(end - start + 1)
+                        .map(|(i, l)| format!("{}: {l}", i + 1))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ),
+                MAX_RESULT,
+            ))
+        }
+        "list_files" => {
+            let a: List = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            let files = walk(&root, &scoped(&root, &a.path)?, cancel)?;
+            Ok(clipped(
+                &format!(
+                    "Up to 500 files, depth 8; dependency/build folders skipped:\n{}",
+                    files
+                        .iter()
+                        .map(|p| p.strip_prefix(&root).unwrap().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ),
+                MAX_RESULT,
+            ))
+        }
+        "search_files" => {
+            let a: Search = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            let query = a.query.to_lowercase();
+            let mut hits = Vec::new();
+            for path in walk(
+                &root,
+                &scoped(&root, a.path.as_deref().unwrap_or("."))?,
+                cancel,
+            )? {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Cancelled".into());
+                }
+                if let Ok(text) = text_file(&path) {
+                    for (n, line) in text.lines().enumerate() {
+                        if line.to_lowercase().contains(&query) {
+                            hits.push(format!(
+                                "{}:{}: {}",
+                                path.strip_prefix(&root).unwrap().display(),
+                                n + 1,
+                                clipped(line, 300)
+                            ));
+                            if hits.len() >= 100 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if hits.len() >= 100 {
+                    break;
+                }
+            }
+            Ok(clipped(
+                &format!(
+                    "{} matches (up to 100; up to 500 text files scanned):\n{}",
+                    hits.len(),
+                    hits.join("\n")
+                ),
+                MAX_RESULT,
+            ))
+        }
+        _ => Err("Unknown tool".into()),
+    }
+}
+pub fn undo(action: &Action) -> Result<(), String> {
+    if action.tool != "edit_file" || action.state != State::Done {
+        return Err("This action cannot be undone".into());
+    }
+    let root = project(&action.project)?;
+    let edit: Edit = serde_json::from_value(action.arguments.clone()).map_err(|e| e.to_string())?;
+    replace_file(
+        &root,
+        &edit.path,
+        action.after.as_deref(),
+        action.before.as_deref(),
+        action.id,
+    )
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    pub struct Fixture {
+        pub root: PathBuf,
+        pub config: Config,
+    }
+    impl Fixture {
+        pub fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "lcl-agent-{}-{}-{}",
+                std::process::id(),
+                crate::model::now(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(root.join("project")).unwrap();
+            let config = Config {
+                enabled: true,
+                project: root.join("project").to_string_lossy().into(),
+                read_only: false,
+            };
+            Self { root, config }
+        }
+        pub fn file(&self, name: &str) -> PathBuf {
+            Path::new(&self.config.project).join(name)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+    pub fn call(name: &str, args: Value) -> Call {
+        Call {
+            id: "test-call".into(),
+            name: name.into(),
+            arguments: args.to_string(),
+        }
+    }
+    #[test]
+    fn reads_searches_and_rejects_paths_outside_project() {
+        let f = Fixture::new();
+        fs::write(f.file("hello.txt"), "Привет\nhello\n").unwrap();
+        fs::write(f.root.join("outside.txt"), "private").unwrap();
+        let flag = Arc::new(AtomicBool::new(false));
+        let action = prepare(
+            &f.config,
+            &call(
+                "read_file",
+                json!({"path":"hello.txt","start_line":2,"end_line":2}),
+            ),
+            1,
+        )
+        .unwrap();
+        let output = execute(&action, &flag).unwrap();
+        assert!(output.contains("2: hello"));
+        assert!(!output.contains("1: Привет"));
+        let action = prepare(
+            &f.config,
+            &call("search_files", json!({"query":"привет"})),
+            2,
+        )
+        .unwrap();
+        assert!(execute(&action, &flag).unwrap().contains("hello.txt:1:"));
+        for path in ["../outside.txt", "C:/Windows/win.ini", "hello.txt:secret"] {
+            assert!(prepare(&f.config, &call("read_file", json!({"path":path})), 3).is_err());
+        }
+        if std::os::windows::fs::symlink_file(f.root.join("outside.txt"), f.file("link.txt"))
+            .is_ok()
+        {
+            assert!(prepare(&f.config, &call("read_file", json!({"path":"link.txt"})), 4).is_err());
+        }
+    }
+    #[test]
+    fn reviews_exact_edit_preserves_crlf_and_undo_checks_for_external_changes() {
+        let f = Fixture::new();
+        let flag = Arc::new(AtomicBool::new(false));
+        fs::write(f.file("code.txt"), "one\r\ntwo\r\n").unwrap();
+        let mut action = prepare(
+            &f.config,
+            &call(
+                "edit_file",
+                json!({"path":"code.txt","old_text":"one\ntwo","new_text":"one\nthree"}),
+            ),
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(f.file("code.txt")).unwrap(),
+            "one\r\ntwo\r\n"
+        );
+        execute(&action, &flag).unwrap();
+        action.state = State::Done;
+        assert_eq!(
+            fs::read_to_string(f.file("code.txt")).unwrap(),
+            "one\r\nthree\r\n"
+        );
+        undo(&action).unwrap();
+        assert_eq!(
+            fs::read_to_string(f.file("code.txt")).unwrap(),
+            "one\r\ntwo\r\n"
+        );
+        execute(&action, &flag).unwrap();
+        fs::write(f.file("code.txt"), "external edit").unwrap();
+        assert!(undo(&action).is_err());
+        assert_eq!(
+            fs::read_to_string(f.file("code.txt")).unwrap(),
+            "external edit"
+        );
+        assert!(execute(&action, &flag).is_err());
+    }
+    #[test]
+    fn creates_and_undoes_new_file_and_enforces_read_only_and_unique_match() {
+        let f = Fixture::new();
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut action = prepare(
+            &f.config,
+            &call(
+                "edit_file",
+                json!({"path":"src/new.txt","old_text":"","new_text":"new"}),
+            ),
+            1,
+        )
+        .unwrap();
+        execute(&action, &flag).unwrap();
+        action.state = State::Done;
+        assert!(f.file("src/new.txt").exists());
+        undo(&action).unwrap();
+        assert!(!f.file("src/new.txt").exists());
+        fs::write(f.file("x.txt"), "aaa").unwrap();
+        assert!(
+            prepare(
+                &f.config,
+                &call(
+                    "edit_file",
+                    json!({"path":"x.txt","old_text":"aa","new_text":"x"})
+                ),
+                2
+            )
+            .is_err()
+        );
+        let mut config = f.config.clone();
+        config.read_only = true;
+        assert!(
+            prepare(
+                &config,
+                &call("run_command", json!({"command":"Write-Output ok"})),
+                3
+            )
+            .is_err()
+        );
+        assert_eq!(definitions(true).as_array().unwrap().len(), 3);
+    }
+    #[test]
+    fn commands_capture_output_and_cancellation_terminates_process() {
+        let f = Fixture::new();
+        let flag = Arc::new(AtomicBool::new(false));
+        let action = prepare(
+            &f.config,
+            &call(
+                "run_command",
+                json!({"command":"Write-Output 'agent-command-ok'","timeout_seconds":10}),
+            ),
+            1,
+        )
+        .unwrap();
+        let output = execute(&action, &flag).unwrap();
+        assert!(output.contains("Exit code: 0"));
+        assert!(output.contains("agent-command-ok"));
+        let failure = prepare(
+            &f.config,
+            &call(
+                "run_command",
+                json!({"command":"Write-Output 'agent-test-failed'; exit 7"}),
+            ),
+            3,
+        )
+        .unwrap();
+        let error = execute(&failure, &flag).unwrap_err();
+        assert!(error.contains("Exit code: 7"));
+        assert!(error.contains("agent-test-failed"));
+        let action = prepare(
+            &f.config,
+            &call(
+                "run_command",
+                json!({"command":"Start-Sleep -Seconds 10","timeout_seconds":10}),
+            ),
+            2,
+        )
+        .unwrap();
+        let cancel = flag.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            cancel.store(true, Ordering::Relaxed);
+        });
+        let start = Instant::now();
+        let output = execute(&action, &flag).unwrap_err();
+        thread.join().unwrap();
+        assert!(output.contains("Cancelled"));
+        assert!(start.elapsed() < Duration::from_secs(6));
+    }
+}

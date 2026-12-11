@@ -1,0 +1,542 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub role: String,
+    pub content: String,
+    #[serde(default)]
+    pub interrupted: bool,
+    #[serde(default)]
+    pub model_name: String,
+    #[serde(default)]
+    pub stats: Option<GenerationStats>,
+    #[serde(default)]
+    pub versions: Vec<AnswerVersion>,
+    #[serde(default)]
+    pub version_index: usize,
+    #[serde(default)]
+    pub attachments: Vec<crate::attachments::Attachment>,
+    #[serde(default)]
+    pub agent_actions: Vec<crate::agent_tools::Action>,
+    #[serde(default)]
+    pub agent_wire: Vec<serde_json::Value>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AnswerVersion {
+    #[serde(default)]
+    pub agent_actions: Vec<crate::agent_tools::Action>,
+    #[serde(default)]
+    pub agent_wire: Vec<serde_json::Value>,
+    pub content: String,
+    pub model_name: String,
+    pub stats: Option<GenerationStats>,
+    pub interrupted: bool,
+}
+impl Message {
+    pub fn new(role: &str, content: String) -> Self {
+        Self {
+            role: role.into(),
+            content,
+            interrupted: false,
+            model_name: String::new(),
+            stats: None,
+            versions: vec![],
+            version_index: 0,
+            attachments: vec![],
+            agent_actions: vec![],
+            agent_wire: vec![],
+        }
+    }
+    pub fn save_version(&mut self) {
+        let v = AnswerVersion {
+            agent_actions: self.agent_actions.clone(),
+            agent_wire: self.agent_wire.clone(),
+            content: self.content.clone(),
+            model_name: self.model_name.clone(),
+            stats: self.stats.clone(),
+            interrupted: self.interrupted,
+        };
+        if let Some(old) = self.versions.get_mut(self.version_index) {
+            *old = v;
+        } else {
+            self.versions.push(v);
+            self.version_index = self.versions.len() - 1;
+        }
+    }
+    pub fn select_version(&mut self, index: usize) {
+        if index >= self.versions.len() {
+            return;
+        }
+        self.save_version();
+        let v = self.versions[index].clone();
+        self.content = v.content;
+        self.model_name = v.model_name;
+        self.stats = v.stats;
+        self.interrupted = v.interrupted;
+        self.agent_actions = v.agent_actions;
+        self.agent_wire = v.agent_wire;
+        self.version_index = index;
+    }
+    pub fn regenerate(&mut self, model_name: String) {
+        self.save_version();
+        self.version_index = self.versions.len();
+        self.content.clear();
+        self.model_name = model_name;
+        self.stats = None;
+        self.interrupted = false;
+        self.agent_actions.clear();
+        self.agent_wire.clear();
+        self.save_version();
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Chat {
+    pub id: u64,
+    pub title: String,
+    pub messages: Vec<Message>,
+    pub draft: String,
+    pub updated: u64,
+    #[serde(default)]
+    pub last_tokens: u64,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub draft_attachments: Vec<crate::attachments::Attachment>,
+    #[serde(default)]
+    pub agent: crate::agent_tools::Config,
+}
+impl Chat {
+    pub fn new() -> Self {
+        Self {
+            id: now(),
+            title: crate::i18n::tr("Новый разговор").into(),
+            messages: vec![],
+            draft: String::new(),
+            updated: now(),
+            last_tokens: 0,
+            pinned: false,
+            draft_attachments: vec![],
+            agent: Default::default(),
+        }
+    }
+    pub fn matches(&self, query: &str) -> bool {
+        let q = query.trim().to_lowercase();
+        q.is_empty()
+            || self.title.to_lowercase().contains(&q)
+            || self.messages.iter().any(|m| {
+                m.content.to_lowercase().contains(&q)
+                    || m.attachments.iter().any(|a| {
+                        a.name.to_lowercase().contains(&q) || a.text.to_lowercase().contains(&q)
+                    })
+            })
+    }
+    pub fn fork_before(&self, end: usize) -> Self {
+        let mut fork = Self::new();
+        fork.id = fork.id.max(self.id.saturating_add(1));
+        fork.title = crate::lformat!("{} · ветка", "{} · branch", self.title);
+        fork.messages = self.messages[..end.min(self.messages.len())].to_vec();
+        fork.agent = self.agent.clone();
+        fork
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub temperature: f32,
+    pub max_tokens: u32,
+    pub system_prompt: String,
+    pub font_size: f32,
+    pub top_p: f32,
+    pub ui_scale: f32,
+    pub transcript_width: f32,
+    pub selected_model: String,
+    pub idle_unload_minutes: u32,
+    pub unload_on_exit: bool,
+    pub theme: crate::theme::Theme,
+    pub language: crate::i18n::Language,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            temperature: 0.7,
+            max_tokens: 2048,
+            system_prompt: String::new(),
+            font_size: 18.0,
+            top_p: 0.8,
+            ui_scale: 0.85,
+            transcript_width: 0.0,
+            selected_model: "strata-heretic".into(),
+            idle_unload_minutes: 0,
+            unload_on_exit: false,
+            theme: crate::theme::Theme::default(),
+            language: crate::i18n::Language::default(),
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ModelSettings {
+    pub temperature: f32,
+    pub top_p: f32,
+    pub max_tokens: u32,
+    pub system_prompt: String,
+}
+impl ModelSettings {
+    pub fn capture(s: &Settings) -> Self {
+        Self {
+            temperature: s.temperature,
+            top_p: s.top_p,
+            max_tokens: s.max_tokens,
+            system_prompt: s.system_prompt.clone(),
+        }
+    }
+    pub fn apply(&self, s: &mut Settings) {
+        s.temperature = self.temperature;
+        s.top_p = self.top_p;
+        s.max_tokens = self.max_tokens;
+        s.system_prompt = self.system_prompt.clone();
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GenerationStats {
+    pub elapsed_s: f64,
+    pub ttft_s: Option<f64>,
+    pub output_tokens: Option<u64>,
+    pub prompt_tokens: Option<u64>,
+    pub cached_tokens: Option<u64>,
+    pub tokens_per_s: Option<f64>,
+    pub mean_tokens_per_s: Option<f64>,
+    pub speed_source: String,
+    pub prompt_per_s: Option<f64>,
+}
+impl GenerationStats {
+    pub fn merge(&mut self, other: &Self) {
+        if other.elapsed_s > 0.0 {
+            self.elapsed_s = other.elapsed_s;
+        }
+        if other.ttft_s.is_some() {
+            self.ttft_s = other.ttft_s;
+        }
+        if other.output_tokens.is_some() {
+            self.output_tokens = other.output_tokens;
+        }
+        if other.prompt_tokens.is_some() {
+            self.prompt_tokens = other.prompt_tokens;
+        }
+        if other.cached_tokens.is_some() {
+            self.cached_tokens = other.cached_tokens;
+        }
+        if other.tokens_per_s.is_some() {
+            self.tokens_per_s = other.tokens_per_s;
+            self.speed_source = other.speed_source.clone();
+        }
+        if other.mean_tokens_per_s.is_some() {
+            self.mean_tokens_per_s = other.mean_tokens_per_s;
+        }
+        if other.prompt_per_s.is_some() {
+            self.prompt_per_s = other.prompt_per_s;
+        }
+    }
+}
+#[derive(Serialize, Deserialize)]
+pub struct Store {
+    pub version: u32,
+    pub chats: Vec<Chat>,
+    pub active: u64,
+    #[serde(default)]
+    pub settings: Settings,
+    #[serde(default)]
+    pub model_settings: BTreeMap<String, ModelSettings>,
+    #[serde(default)]
+    pub trash: Vec<Chat>,
+    #[serde(default)]
+    pub layout: crate::layout::Layout,
+    #[serde(default)]
+    pub window: crate::window_state::WindowState,
+}
+impl Store {
+    pub fn new() -> Self {
+        let chat = Chat::new();
+        Self {
+            version: 1,
+            active: chat.id,
+            chats: vec![chat],
+            settings: Settings::default(),
+            model_settings: BTreeMap::new(),
+            trash: vec![],
+            layout: crate::layout::Layout::default(),
+            window: crate::window_state::WindowState::default(),
+        }
+    }
+    pub fn switch_settings(&mut self, key: String) {
+        self.model_settings.insert(
+            self.settings.selected_model.clone(),
+            ModelSettings::capture(&self.settings),
+        );
+        let next = self
+            .model_settings
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| ModelSettings::capture(&Settings::default()));
+        next.apply(&mut self.settings);
+        self.settings.selected_model = key;
+    }
+    pub fn insert_chat(&mut self, mut chat: Chat) {
+        let largest = self
+            .chats
+            .iter()
+            .chain(self.trash.iter())
+            .map(|c| c.id)
+            .max()
+            .unwrap_or(0);
+        chat.id = chat.id.max(largest.saturating_add(1));
+        self.active = chat.id;
+        self.chats.insert(0, chat);
+    }
+    pub fn delete_chat(&mut self, id: u64) {
+        if let Some(i) = self.chats.iter().position(|c| c.id == id) {
+            self.trash.push(self.chats.remove(i));
+            if self.chats.is_empty() {
+                self.insert_chat(Chat::new());
+            }
+            if self.active == id {
+                self.active = self.chats[0].id;
+            }
+        }
+    }
+    pub fn restore_chat(&mut self) {
+        if let Some(c) = self.trash.pop() {
+            self.active = c.id;
+            self.chats.insert(0, c);
+        }
+    }
+    pub fn load(path: &Path) -> Result<Self, String> {
+        crate::storage::load(path)
+    }
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        crate::storage::save(self, path)
+    }
+}
+
+pub fn export_markdown(chat: &Chat) -> String {
+    chat.messages
+        .iter()
+        .filter(|m| !m.content.is_empty() || !m.attachments.is_empty())
+        .map(|m| {
+            format!(
+                "## {}\n\n{}\n\n",
+                if m.role == "user" { "You" } else { "Assistant" },
+                crate::attachments::request_text(m)
+            )
+        })
+        .collect()
+}
+
+pub fn import_markdown(text: &str) -> Result<Chat, String> {
+    let mut chat = Chat::new();
+    let mut current: Option<Message> = None;
+    let mut assistant_heading: Option<String> = None;
+    let mut fence: Option<char> = None;
+    for line in text.lines() {
+        let trim = line.trim_start();
+        let is_fence = trim.starts_with("```") || trim.starts_with("~~~");
+        let heading = if fence.is_none() {
+            line.strip_prefix("## ")
+        } else {
+            None
+        };
+        let role = heading.and_then(|h| {
+            if h == "You" {
+                Some("user")
+            } else if assistant_heading.as_deref() == Some(h) {
+                Some("assistant")
+            } else if assistant_heading.is_none()
+                && current.as_ref().is_some_and(|m| m.role == "user")
+            {
+                assistant_heading = Some(h.into());
+                Some("assistant")
+            } else {
+                None
+            }
+        });
+        if let Some(role) = role {
+            if let Some(mut m) = current.take() {
+                m.content = m.content.trim().into();
+                chat.messages.push(m);
+            }
+            current = Some(Message::new(role, String::new()));
+        } else if let Some(m) = current.as_mut() {
+            m.content.push_str(line);
+            m.content.push('\n');
+        }
+        if is_fence {
+            let c = trim.chars().next().unwrap();
+            if fence == Some(c) {
+                fence = None;
+            } else if fence.is_none() {
+                fence = Some(c);
+            }
+        }
+    }
+    if let Some(mut m) = current {
+        m.content = m.content.trim().into();
+        chat.messages.push(m);
+    }
+    if chat.messages.is_empty() {
+        return Err("Нет сообщений. Нужен Markdown, экспортированный из Strata.".into());
+    }
+    chat.title = chat
+        .messages
+        .iter()
+        .find(|m| m.role == "user")
+        .map(|m| m.content.chars().take(42).collect())
+        .unwrap_or_else(|| "Импортированный чат".into());
+    Ok(chat)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    #[test]
+    fn old_history_migrates_without_losing_text_or_settings() {
+        let s: Store = serde_json::from_str(r#"{"version":1,"active":7,"chats":[{"id":7,"title":"Привет","messages":[{"role":"assistant","content":"Старый ответ"}],"draft":"Черновик","updated":8}],"settings":{"temperature":1.26}}"#).unwrap();
+        assert_eq!(s.chats[0].messages[0].content, "Старый ответ");
+        assert_eq!(s.chats[0].draft, "Черновик");
+        assert!(!s.chats[0].pinned);
+        assert!(s.trash.is_empty());
+        assert!(s.model_settings.is_empty());
+        assert_eq!(s.settings.idle_unload_minutes, 0);
+        assert!(!s.settings.unload_on_exit);
+    }
+    #[test]
+    fn answer_versions_survive_reload_and_selection() {
+        let mut m = Message::new("assistant", "Первый".into());
+        m.regenerate("Qwen".into());
+        m.content = "Второй".into();
+        m.save_version();
+        let mut copy: Message = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(copy.versions.len(), 2);
+        copy.select_version(0);
+        assert_eq!(copy.content, "Первый");
+        copy.select_version(1);
+        assert_eq!(copy.content, "Второй");
+        copy.regenerate("Qwen".into());
+        copy.content = "Третий".into();
+        copy.save_version();
+        assert_eq!(copy.versions.len(), 3);
+        copy.select_version(1);
+        assert_eq!(copy.content, "Второй");
+    }
+    #[test]
+    fn fork_preserves_original_and_gets_unique_id() {
+        let mut s = Store::new();
+        s.chats[0].messages = vec![
+            Message::new("user", "Вопрос".into()),
+            Message::new("assistant", "Ответ".into()),
+            Message::new("user", "Продолжение".into()),
+        ];
+        s.chats[0].draft = "Неотправленный текст".into();
+        let original = s.active;
+        for _ in 0..3 {
+            s.insert_chat(
+                s.chats
+                    .iter()
+                    .find(|c| c.id == original)
+                    .unwrap()
+                    .fork_before(1),
+            );
+        }
+        let c = s.chats.iter().find(|c| c.id == original).unwrap();
+        assert_eq!(c.messages.len(), 3);
+        assert_eq!(c.draft, "Неотправленный текст");
+        let ids: std::collections::BTreeSet<_> = s.chats.iter().map(|c| c.id).collect();
+        assert_eq!(ids.len(), 4);
+    }
+    #[test]
+    fn model_profiles_restore_only_generation_settings() {
+        let mut s = Store::new();
+        s.settings.temperature = 1.26;
+        s.settings.system_prompt = "Русский".into();
+        s.settings.ui_scale = 0.7;
+        s.switch_settings("other".into());
+        assert_eq!(s.settings.temperature, 0.7);
+        assert_eq!(s.settings.ui_scale, 0.7);
+        s.settings.temperature = 0.3;
+        s.switch_settings("strata-heretic".into());
+        assert_eq!(s.settings.temperature, 1.26);
+        assert_eq!(s.settings.system_prompt, "Русский");
+        s.switch_settings("other".into());
+        assert_eq!(s.settings.temperature, 0.3);
+    }
+    #[test]
+    fn delete_last_chat_can_be_undone_with_messages_and_draft() {
+        let mut s = Store::new();
+        let id = s.active;
+        s.chats[0].draft = "draft".into();
+        s.chats[0]
+            .messages
+            .push(Message::new("user", "hello".into()));
+        s.delete_chat(id);
+        assert!(!s.chats.is_empty());
+        assert_ne!(s.active, id);
+        s.restore_chat();
+        assert_eq!(s.active, id);
+        assert_eq!(s.chats[0].draft, "draft");
+        assert_eq!(s.chats[0].messages[0].content, "hello");
+    }
+    #[test]
+    fn search_matches_russian_message_content() {
+        let mut c = Chat::new();
+        c.messages
+            .push(Message::new("assistant", "Привет, мир".into()));
+        assert!(c.matches(" ПРИВЕТ "));
+        assert!(!c.matches("xyz"));
+    }
+    #[test]
+    fn old_settings_keep_new_top_p_default() {
+        let s: Settings = serde_json::from_str(
+            r#"{"temperature":0.4,"max_tokens":4096,"system_prompt":"Привет","font_size":18.0}"#,
+        )
+        .unwrap();
+        assert_eq!(s.top_p, 0.8);
+        assert_eq!(s.max_tokens, 4096);
+    }
+    #[test]
+    fn import_keeps_sections_and_fenced_headings() {
+        let c=import_markdown("## You\n\nПривет\n\n## qwen4\n\n## План\nОдин\n```md\n## You\n```\n\n## You\n\nПродолжи\n\n## qwen4\n\nХорошо").unwrap();
+        assert_eq!(c.messages.len(), 4);
+        assert!(c.messages[1].content.contains("## План"));
+        assert!(c.messages[1].content.contains("## You"));
+    }
+    #[test]
+    fn markdown_round_trip_preserves_russian() {
+        let mut c = Chat::new();
+        c.messages.push(Message::new("user", "Привет!".into()));
+        c.messages
+            .push(Message::new("assistant", "Добрый вечер.".into()));
+        let copy = import_markdown(&export_markdown(&c)).unwrap();
+        assert_eq!(copy.messages[1].content, "Добрый вечер.");
+    }
+    #[test]
+    fn corrupt_store_is_not_overwritten() {
+        let p = std::env::temp_dir().join(format!("strata-corrupt-{}.json", now()));
+        fs::write(&p, "broken").unwrap();
+        assert!(Store::load(&p).is_err());
+        assert_eq!(fs::read_to_string(&p).unwrap(), "broken");
+        fs::remove_file(p).unwrap();
+    }
+}

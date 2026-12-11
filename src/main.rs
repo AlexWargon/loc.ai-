@@ -1,0 +1,1324 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod agent;
+mod agent_tools;
+mod agent_ui;
+mod attachments;
+mod backends;
+mod clipboard;
+mod color_emoji;
+mod emoji;
+mod find;
+mod history_layout;
+mod i18n;
+mod image_viewer;
+mod layout;
+mod model;
+mod reply_state;
+mod resources;
+mod service;
+mod storage;
+mod theme;
+mod ui;
+mod window_state;
+use backends::ModelChoice;
+use eframe::egui::{self, Color32, RichText};
+use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use model::{Chat, GenerationStats, Message, Store};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use service::Event;
+use std::os::windows::fs::OpenOptionsExt;
+use std::{
+    fs::{self, File, OpenOptions},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+fn message_box(text: &str) {
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = "lcl.chat".encode_utf16().chain([0]).collect();
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+            std::ptr::null_mut(),
+            wide.as_ptr(),
+            title.as_ptr(),
+            0,
+        );
+    }
+}
+fn main() {
+    if let Err(e) = run() {
+        message_box(&e);
+    }
+}
+fn run() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let root = exe
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or("Не найдена папка Strata2")?
+        .to_path_buf();
+    if !root.join("strata-local.cmd").exists() {
+        return Err("Запустите установленный desktop\\lcl.chat.exe из папки Strata2.".into());
+    }
+    let data = root.join("runtime/native-gui");
+    fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(data.join("app.lock"))
+        .map_err(|_| "lcl.chat уже открыт. Переключитесь на существующее окно.".to_string())?;
+    let store = Store::load(&data.join("chats.json"))?;
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("lcl.chat")
+            .with_decorations(false)
+            .with_inner_size([1180.0, 820.0])
+            .with_min_inner_size([800.0, 560.0]),
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "lcl.chat",
+        options,
+        Box::new(move |cc| Ok(Box::new(App::new(cc, root, store, lock)))),
+    )
+    .map_err(|e| e.to_string())
+}
+
+struct App {
+    native_window: isize,
+    input_hook: Option<clipboard::InputHook>,
+    root: PathBuf,
+    data_file: PathBuf,
+    store: Store,
+    _lock: File,
+    tx: mpsc::Sender<Event>,
+    rx: mpsc::Receiver<Event>,
+    cancel: Arc<AtomicBool>,
+    close_cleanup: Arc<AtomicBool>,
+    ready: bool,
+    connecting: bool,
+    unloading: bool,
+    busy: bool,
+    reply_state: reply_state::ReplyState,
+    status: String,
+    error: Option<String>,
+    context: u64,
+    used: u64,
+    cache: CommonMarkCache,
+    settings_open: bool,
+    dirty: bool,
+    last_save: Instant,
+    focus_input: bool,
+    search: String,
+    panel_drag: Option<layout::PanelKind>,
+    layout_epoch: u64,
+    models: Vec<ModelChoice>,
+    active_model: Option<ModelChoice>,
+    stats: GenerationStats,
+    stats_final: bool,
+    request_id: u64,
+    request_started: Option<Instant>,
+    scroll_follow_request: Option<u64>,
+    find: find::Find,
+    attachments_loading: usize,
+    attachment_textures: std::collections::HashMap<u64, Option<egui::TextureHandle>>,
+    image_viewer: image_viewer::ImageViewer,
+    resources: resources::Resources,
+    last_activity: Instant,
+    editing: Option<(usize, String)>,
+    rename_chat: Option<(u64, String)>,
+    delete_chat: Option<u64>,
+    agent_pending: Option<agent::Pending>,
+}
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>, root: PathBuf, mut store: Store, lock: File) -> Self {
+        store.settings.language.activate();
+        let mut recovered = false;
+        for chat in store.chats.iter_mut().chain(&mut store.trash) {
+            for message in &mut chat.messages {
+                recovered |= agent_tools::recover_interrupted(&mut message.agent_actions);
+                for version in &mut message.versions {
+                    recovered |= agent_tools::recover_interrupted(&mut version.agent_actions);
+                }
+            }
+        }
+        let native_window = cc
+            .window_handle()
+            .ok()
+            .and_then(|h| match h.as_raw() {
+                RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+                _ => None,
+            })
+            .unwrap_or(0);
+        store.window.restore(native_window);
+        cc.egui_ctx.set_theme(egui::Theme::Dark);
+        cc.egui_ctx
+            .set_zoom_factor(store.settings.ui_scale.clamp(0.65, 1.5));
+        store.settings.theme.apply(&cc.egui_ctx);
+        let mut fonts = egui::FontDefinitions::default();
+        if let Ok(bytes) = fs::read("C:/Windows/Fonts/segoeui.ttf") {
+            fonts
+                .font_data
+                .insert("segoe".into(), egui::FontData::from_owned(bytes).into());
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .insert(0, "segoe".into());
+        }
+        for (name, path) in [
+            ("symbols", "C:/Windows/Fonts/seguisym.ttf"),
+            ("emoji", "C:/Windows/Fonts/seguiemj.ttf"),
+        ] {
+            if let Ok(bytes) = fs::read(path) {
+                fonts
+                    .font_data
+                    .insert(name.into(), egui::FontData::from_owned(bytes).into());
+                for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                    fonts.families.entry(family).or_default().push(name.into());
+                }
+            }
+        }
+        cc.egui_ctx.set_fonts(fonts);
+        cc.egui_ctx.style_mut(|s| {
+            s.spacing.item_spacing = egui::vec2(8.0, 8.0);
+            s.spacing.button_padding = egui::vec2(10.0, 7.0);
+            s.spacing.interact_size = egui::vec2(34.0, 32.0);
+            s.spacing.text_edit_width = 220.0;
+            s.spacing.combo_height = 320.0;
+            s.text_styles.insert(
+                egui::TextStyle::Body,
+                egui::FontId::proportional(store.settings.font_size),
+            );
+            s.text_styles
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(16.0));
+            s.text_styles
+                .insert(egui::TextStyle::Small, egui::FontId::proportional(13.0));
+        });
+        if store.chats.is_empty() {
+            let c = Chat::new();
+            store.active = c.id;
+            store.chats.push(c);
+        }
+        if !store.chats.iter().any(|c| c.id == store.active) {
+            store.active = store.chats[0].id;
+        }
+        let (tx, rx) = mpsc::channel();
+        let previous_stats = store
+            .chats
+            .iter()
+            .find(|c| c.id == store.active)
+            .and_then(|c| c.messages.last())
+            .and_then(|m| m.stats.clone())
+            .unwrap_or_default();
+        let previous_used = store
+            .chats
+            .iter()
+            .find(|c| c.id == store.active)
+            .map(|c| c.last_tokens)
+            .unwrap_or(0);
+        let models = backends::startup_catalog(&root);
+        resources::start(tx.clone(), cc.egui_ctx.clone());
+        Self {
+            native_window,
+            input_hook: Some(clipboard::InputHook::install(
+                native_window,
+                cc.egui_ctx.clone(),
+            )),
+            data_file: root.join("runtime/native-gui/chats.json"),
+            root,
+            store,
+            _lock: lock,
+            tx,
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            close_cleanup: Arc::new(AtomicBool::new(false)),
+            ready: false,
+            connecting: false,
+            unloading: false,
+            busy: false,
+            reply_state: reply_state::ReplyState::Idle,
+            status: "Модель не загружена".into(),
+            error: None,
+            context: 32768,
+            used: previous_used,
+            cache: CommonMarkCache::default(),
+            settings_open: false,
+            dirty: recovered,
+            last_save: Instant::now(),
+            focus_input: true,
+            search: String::new(),
+            panel_drag: None,
+            layout_epoch: 0,
+            models,
+            active_model: None,
+            stats: previous_stats,
+            stats_final: false,
+            request_id: 0,
+            request_started: None,
+            scroll_follow_request: None,
+            find: find::Find::default(),
+            attachments_loading: 0,
+            attachment_textures: std::collections::HashMap::new(),
+            image_viewer: image_viewer::ImageViewer::default(),
+            resources: resources::Resources::default(),
+            last_activity: Instant::now(),
+            editing: None,
+            rename_chat: None,
+            delete_chat: None,
+            agent_pending: None,
+        }
+    }
+    fn index(&self) -> usize {
+        self.store
+            .chats
+            .iter()
+            .position(|c| c.id == self.store.active)
+            .unwrap_or(0)
+    }
+    fn persist(&mut self) {
+        if let Err(e) = self.store.save(&self.data_file) {
+            self.error = Some(format!("Не удалось сохранить историю: {e}"));
+        } else {
+            self.dirty = false;
+            self.last_save = Instant::now();
+        }
+    }
+    fn new_chat(&mut self) {
+        if self.busy {
+            return;
+        }
+        let c = Chat::new();
+        self.store.insert_chat(c);
+        self.used = 0;
+        self.stats = GenerationStats::default();
+        self.reply_state = reply_state::ReplyState::Idle;
+        self.status = if self.selected_model_ready() {
+            "Готов к разговору"
+        } else {
+            "Модель не загружена"
+        }
+        .into();
+        self.editing = None;
+        self.focus_input = true;
+        self.persist();
+    }
+    fn connect(&mut self, ctx: &egui::Context) {
+        let Some(choice) = self
+            .models
+            .iter()
+            .find(|m| m.key == self.store.settings.selected_model)
+            .cloned()
+        else {
+            self.error =
+                Some("Сначала обновите модели LM Studio, чтобы загрузить выбранную модель.".into());
+            return;
+        };
+        self.reply_state = reply_state::ReplyState::Idle;
+        self.error = None;
+        self.connecting = true;
+        self.ready = false;
+        backends::connect(
+            self.root.clone(),
+            choice,
+            self.active_model.take(),
+            self.tx.clone(),
+            ctx.clone(),
+            self.close_cleanup.clone(),
+        );
+    }
+    fn model_label(&self) -> String {
+        self.models
+            .iter()
+            .find(|m| m.key == self.store.settings.selected_model)
+            .map(|m| m.label.clone())
+            .unwrap_or_else(|| {
+                self.store
+                    .settings
+                    .selected_model
+                    .strip_prefix("lms:")
+                    .map(|key| format!("LM Studio · {key}"))
+                    .unwrap_or_else(|| "Qwen4 Heretic v2".into())
+            })
+    }
+    fn selected_model_ready(&self) -> bool {
+        self.ready
+            && self
+                .active_model
+                .as_ref()
+                .is_some_and(|model| model.key == self.store.settings.selected_model)
+    }
+    fn unload(&mut self, ctx: &egui::Context) {
+        if self.busy || self.connecting || !self.ready {
+            return;
+        }
+        let Some(choice) = self.active_model.clone() else {
+            return;
+        };
+        self.reply_state = reply_state::ReplyState::Idle;
+        self.error = None;
+        self.connecting = true;
+        self.unloading = true;
+        self.status = "Выгрузка модели…".into();
+        service::stop(self.root.clone(), choice, self.tx.clone(), ctx.clone());
+    }
+    fn select_model(&mut self, key: String) {
+        if self.busy
+            || self.connecting
+            || key == self.store.settings.selected_model
+            || !self.models.iter().any(|m| m.key == key)
+        {
+            return;
+        }
+        self.store.switch_settings(key);
+        self.used = 0;
+        self.stats = GenerationStats::default();
+        self.reply_state = reply_state::ReplyState::Idle;
+        self.error = None;
+        self.status = if self.selected_model_ready() {
+            "Готов к разговору"
+        } else {
+            "Модель выбрана. Нажмите «Загрузить модель»."
+        }
+        .into();
+        self.persist();
+    }
+    fn send(&mut self, ctx: &egui::Context) {
+        let i = self.index();
+        if self.busy
+            || self.connecting
+            || !self.selected_model_ready()
+            || (self.store.chats[i].draft.trim().is_empty()
+                && self.store.chats[i].draft_attachments.is_empty())
+            || self.attachments_loading > 0
+        {
+            return;
+        }
+        let choice = self
+            .active_model
+            .clone()
+            .unwrap_or_else(ModelChoice::strata);
+        if self.store.chats[i].agent.enabled {
+            if let Err(error) = agent_tools::project(&self.store.chats[i].agent.project) {
+                self.error = Some(error);
+                return;
+            }
+        }
+        if !choice.vision
+            && (self.store.chats[i]
+                .draft_attachments
+                .iter()
+                .any(|a| a.image_data.is_some())
+                || self.store.chats[i]
+                    .messages
+                    .iter()
+                    .any(|m| m.attachments.iter().any(|a| a.image_data.is_some())))
+        {
+            self.error=Some("Для отправки картинки нужна модель с поддержкой изображений. Выберите vision-модель в LM Studio. У текущего профиля Strata изображения выключены.".into());
+            return;
+        }
+        let text = std::mem::take(&mut self.store.chats[i].draft)
+            .trim()
+            .to_string();
+        let chat = &mut self.store.chats[i];
+        if chat.messages.is_empty() {
+            chat.title = if text.is_empty() {
+                chat.draft_attachments
+                    .first()
+                    .map(|a| a.name.clone())
+                    .unwrap_or_else(|| "Файл".into())
+            } else {
+                text.chars().take(42).collect()
+            };
+        }
+        let mut message = Message::new("user", text);
+        message.attachments = std::mem::take(&mut chat.draft_attachments);
+        chat.messages.push(message);
+        chat.updated = model::now();
+        let messages = chat.messages.clone();
+        chat.messages.push(Message::new("assistant", String::new()));
+        chat.messages.last_mut().unwrap().model_name = choice.label.clone();
+        self.begin_reply(choice, messages, ctx);
+    }
+    fn begin_reply(&mut self, choice: ModelChoice, messages: Vec<Message>, ctx: &egui::Context) {
+        self.start_reply_tracking();
+        self.persist();
+        let config = self.store.chats[self.index()].agent.clone();
+        if config.enabled {
+            agent::generate(
+                choice,
+                self.request_id,
+                messages,
+                self.store.settings.clone(),
+                config,
+                self.cancel.clone(),
+                self.tx.clone(),
+                ctx.clone(),
+            );
+            return;
+        }
+        service::generate(
+            choice,
+            self.request_id,
+            messages,
+            self.store.settings.clone(),
+            self.cancel.clone(),
+            self.tx.clone(),
+            ctx.clone(),
+        );
+    }
+    fn start_reply_tracking(&mut self) {
+        self.agent_pending = None;
+        self.last_activity = Instant::now();
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.busy = true;
+        self.reply_state = reply_state::ReplyState::Processing;
+        self.error = None;
+        self.status = self.reply_state.label().into();
+        self.stats = GenerationStats::default();
+        self.stats_final = false;
+        self.request_id += 1;
+        self.request_started = Some(Instant::now());
+    }
+    fn regenerate(&mut self, n: usize, ctx: &egui::Context) {
+        if self.busy || self.connecting || !self.selected_model_ready() {
+            return;
+        }
+        let i = self.index();
+        if self.store.chats[i]
+            .messages
+            .get(n)
+            .is_none_or(|m| m.role != "assistant")
+        {
+            return;
+        }
+        if n + 1 < self.store.chats[i].messages.len() {
+            let fork = self.store.chats[i].fork_before(n + 1);
+            self.store.insert_chat(fork);
+        }
+        let i = self.index();
+        let choice = self
+            .active_model
+            .clone()
+            .unwrap_or_else(ModelChoice::strata);
+        self.store.chats[i].messages[n].regenerate(choice.label.clone());
+        let messages = self.store.chats[i].messages[..n].to_vec();
+        self.used = 0;
+        self.begin_reply(choice, messages, ctx);
+    }
+    fn edit_and_send(&mut self, n: usize, text: String, ctx: &egui::Context) {
+        if self.busy || self.connecting || !self.selected_model_ready() {
+            return;
+        }
+        let i = self.index();
+        if self.store.chats[i]
+            .messages
+            .get(n)
+            .is_none_or(|m| m.role != "user")
+        {
+            return;
+        }
+        if text.trim().is_empty() && self.store.chats[i].messages[n].attachments.is_empty() {
+            return;
+        }
+        let mut fork = self.store.chats[i].fork_before(n);
+        fork.draft = text;
+        fork.draft_attachments = self.store.chats[i].messages[n].attachments.clone();
+        self.store.insert_chat(fork);
+        self.editing = None;
+        self.used = 0;
+        self.send(ctx);
+    }
+    fn choose_version(&mut self, n: usize, version: usize) {
+        if self.busy {
+            return;
+        }
+        let i = self.index();
+        if self.store.chats[i]
+            .messages
+            .get(n)
+            .is_none_or(|m| version >= m.versions.len())
+        {
+            return;
+        }
+        if n + 1 < self.store.chats[i].messages.len() {
+            let fork = self.store.chats[i].fork_before(n + 1);
+            self.store.insert_chat(fork);
+        }
+        let i = self.index();
+        let m = &mut self.store.chats[i].messages[n];
+        m.select_version(version);
+        self.stats = m.stats.clone().unwrap_or_default();
+        self.used = 0;
+        self.store.chats[i].last_tokens = 0;
+        self.persist();
+    }
+    fn sync_chat(&mut self) {
+        self.reply_state = reply_state::ReplyState::Idle;
+        self.status = if self.selected_model_ready() {
+            "Готов к разговору"
+        } else {
+            "Модель не загружена"
+        }
+        .into();
+        self.editing = None;
+        self.used = self.store.chats[self.index()].last_tokens;
+        self.stats = self.store.chats[self.index()]
+            .messages
+            .last()
+            .and_then(|m| m.stats.clone())
+            .unwrap_or_default();
+        self.focus_input = true;
+    }
+    fn idle_unload_due(&self) -> bool {
+        let minutes = self.store.settings.idle_unload_minutes;
+        minutes > 0
+            && self.ready
+            && !self.busy
+            && !self.connecting
+            && !self.resources.engine_busy
+            && self.last_activity.elapsed() >= Duration::from_secs(minutes as u64 * 60)
+    }
+    fn request_stop(&mut self) {
+        if self.busy {
+            self.cancel.store(true, Ordering::Relaxed);
+            self.reply_state = reply_state::ReplyState::Stopping;
+            self.status = self.reply_state.label().into();
+            if let Some(pending) = self.agent_pending.take() {
+                let _ = pending.decision.send(false);
+            }
+        }
+    }
+    fn attach_paths(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
+        if paths.is_empty() {
+            return;
+        }
+        if paths.len() > attachments::MAX_FILES {
+            self.error = Some("За один раз можно добавить до 8 файлов".into());
+        }
+        self.attachments_loading += 1;
+        self.focus_input = true;
+        attachments::start(
+            self.root.clone(),
+            self.store.active,
+            paths,
+            self.tx.clone(),
+            ctx.clone(),
+        );
+    }
+    fn attach_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(paths) = rfd::FileDialog::new()
+            .set_title(crate::i18n::tr("Прикрепить к сообщению"))
+            .add_filter(
+                crate::i18n::tr("Документы и изображения"),
+                &[
+                    "txt", "md", "csv", "json", "pdf", "docx", "png", "jpg", "jpeg", "webp",
+                ],
+            )
+            .add_filter(crate::i18n::tr("Все файлы"), &["*"])
+            .add_filter(
+                crate::i18n::tr("Изображения"),
+                &["png", "jpg", "jpeg", "webp"],
+            )
+            .add_filter(
+                crate::i18n::tr("Документы"),
+                &["txt", "md", "csv", "json", "pdf", "docx"],
+            )
+            .pick_files()
+        {
+            self.attach_paths(paths, ctx);
+        }
+    }
+    fn paste_image(&mut self, ctx: &egui::Context, explicit: bool) {
+        match clipboard::image() {
+            Ok(Some(image)) => {
+                self.accept_clipboard_image(image, ctx);
+            }
+            Ok(None) => {
+                if explicit {
+                    self.error = Some(
+                        "В буфере нет картинки. Скопируйте изображение или снимок экрана.".into(),
+                    );
+                }
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+    fn accept_clipboard_image(&mut self, image: arboard::ImageData<'static>, ctx: &egui::Context) {
+        // An image may share the clipboard with a URL/text representation.
+        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+        self.attachments_loading += 1;
+        self.focus_input = true;
+        attachments::start_clipboard(self.store.active, image, self.tx.clone(), ctx.clone());
+    }
+    fn poll(&mut self, ctx: &egui::Context) {
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                Event::AgentPhase(id, state) => {
+                    if self.busy && id == self.request_id && !self.cancel.load(Ordering::Relaxed) {
+                        if state == reply_state::ReplyState::Processing {
+                            self.stats.tokens_per_s = None;
+                            self.stats.mean_tokens_per_s = None;
+                        }
+                        self.reply_state = state;
+                        self.status = state.label().into();
+                    }
+                }
+                Event::AgentAction(id, action) => {
+                    if self.busy && id == self.request_id {
+                        let i = self.index();
+                        if let Some(message) = self.store.chats[i].messages.last_mut() {
+                            if let Some(existing) =
+                                message.agent_actions.iter_mut().find(|a| a.id == action.id)
+                            {
+                                *existing = action;
+                            } else {
+                                message.agent_actions.push(action);
+                            }
+                            self.dirty = true;
+                        }
+                    }
+                }
+                Event::AgentWire(id, wire) => {
+                    if self.busy && id == self.request_id {
+                        let i = self.index();
+                        if let Some(message) = self.store.chats[i].messages.last_mut() {
+                            message.agent_wire = wire;
+                            self.dirty = true;
+                        }
+                    }
+                }
+                Event::AgentApproval(pending) => {
+                    if self.busy
+                        && pending.request == self.request_id
+                        && !self.cancel.load(Ordering::Relaxed)
+                    {
+                        self.agent_pending = Some(pending);
+                    } else {
+                        let _ = pending.decision.send(false);
+                    }
+                }
+                Event::Status(s) => self.status = s,
+                Event::Ready(choice, n) => {
+                    if let Some(entry) = self.models.iter_mut().find(|m| m.key == choice.key) {
+                        entry.vision = choice.vision;
+                    }
+                    self.reply_state = reply_state::ReplyState::Idle;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+                        "lcl.chat — {}",
+                        choice.label
+                    )));
+                    self.active_model = Some(choice);
+                    self.context = n;
+                    self.ready = true;
+                    self.last_activity = Instant::now();
+                    self.connecting = false;
+                    self.status = "Готов к разговору".into();
+                    self.error = None;
+                }
+                Event::Chunk(t) => {
+                    if !self.busy || t.is_empty() {
+                        continue;
+                    }
+                    self.reply_state.received_text();
+                    self.status = self.reply_state.label().into();
+                    let i = self.index();
+                    if let Some(m) = self.store.chats[i].messages.last_mut() {
+                        m.content.push_str(&t);
+                        self.dirty = true;
+                    }
+                }
+                Event::Usage(n) => {
+                    self.used = n;
+                    let i = self.index();
+                    self.store.chats[i].last_tokens = n;
+                    self.dirty = true;
+                }
+                Event::Stats(id, stats, final_stats) => {
+                    if id == self.request_id && (!self.stats_final || final_stats) {
+                        self.stats.merge(&stats);
+                        self.stats_final = final_stats;
+                        let i = self.index();
+                        if let Some(m) = self.store.chats[i].messages.last_mut() {
+                            if m.role == "assistant" {
+                                m.stats = Some(self.stats.clone());
+                            }
+                        }
+                        self.dirty = true;
+                    }
+                }
+                Event::Catalog(mut models) => {
+                    if let Some(active) = &self.active_model {
+                        if let Some(model) = models.iter_mut().find(|m| m.key == active.key) {
+                            model.vision = active.vision;
+                        }
+                    }
+                    self.models = models;
+                    if !self
+                        .models
+                        .iter()
+                        .any(|m| m.key == self.store.settings.selected_model)
+                    {
+                        self.store.settings.selected_model = "strata-heretic".into();
+                    }
+                    // Catalog refresh must not launch a second worker while
+                    // a user-initiated model connection is already running.
+                }
+                Event::Notice(text) => self.error = Some(text),
+                Event::Done(stopped) => {
+                    self.agent_pending = None;
+                    self.reply_state = if stopped {
+                        reply_state::ReplyState::Stopped
+                    } else {
+                        reply_state::ReplyState::Completed
+                    };
+                    let i = self.index();
+                    if let Some(m) = self.store.chats[i].messages.last_mut() {
+                        m.interrupted = stopped;
+                        agent_tools::recover_interrupted(&mut m.agent_actions);
+                    }
+                    self.busy = false;
+                    self.last_activity = Instant::now();
+                    if let Some(m) = self.store.chats[i].messages.last_mut() {
+                        if !m.versions.is_empty() {
+                            m.save_version();
+                        }
+                    }
+                    self.status = self.reply_state.label().into();
+                    self.persist();
+                }
+                Event::Error(e) => {
+                    self.agent_pending = None;
+                    if self.busy {
+                        self.reply_state = reply_state::ReplyState::Failed;
+                    }
+                    if self.busy {
+                        let i = self.index();
+                        if let Some(m) = self.store.chats[i].messages.last_mut() {
+                            m.interrupted = true;
+                            agent_tools::recover_interrupted(&mut m.agent_actions);
+                        }
+                    }
+                    if self.busy {
+                        let i = self.index();
+                        if let Some(m) = self.store.chats[i].messages.last_mut() {
+                            if !m.versions.is_empty() {
+                                m.save_version();
+                            }
+                        }
+                    }
+                    self.busy = false;
+                    self.last_activity = Instant::now();
+                    self.connecting = false;
+                    self.unloading = false;
+                    self.error = Some(e);
+                    self.status = if self.ready {
+                        "Ошибка ответа"
+                    } else {
+                        "Модель не подключена"
+                    }
+                    .into();
+                    self.persist();
+                }
+                Event::Attachments(chat, files, mut errors) => {
+                    self.attachments_loading = self.attachments_loading.saturating_sub(1);
+                    if let Some(target) = self.store.chats.iter_mut().find(|c| c.id == chat) {
+                        for mut file in files {
+                            if target.draft_attachments.iter().any(|a| {
+                                a.name == file.name
+                                    && a.size == file.size
+                                    && a.text == file.text
+                                    && a.image_data == file.image_data
+                            }) {
+                                continue;
+                            }
+                            if target.draft_attachments.len() >= attachments::MAX_FILES {
+                                errors.push("В одном сообщении доступно до 8 вложений".into());
+                                break;
+                            }
+                            let used: usize = target
+                                .draft_attachments
+                                .iter()
+                                .map(|a| a.text.chars().count())
+                                .sum();
+                            let remaining = attachments::MAX_TOTAL_CHARS.saturating_sub(used);
+                            if !file.text.is_empty() && remaining == 0 {
+                                errors.push(format!(
+                                    "{}: достигнут лимит 40 000 символов во вложениях сообщения",
+                                    file.name
+                                ));
+                                continue;
+                            }
+                            if file.text.chars().count() > remaining {
+                                file.text = file.text.chars().take(remaining).collect();
+                                file.truncated = true;
+                            }
+                            target.draft_attachments.push(file);
+                        }
+                        self.dirty = true;
+                    }
+                    if !errors.is_empty() {
+                        self.error = Some(errors.join("\n"));
+                    }
+                    self.persist();
+                }
+                Event::Resources(r) => self.resources = r,
+                Event::ModelStopped => {
+                    self.reply_state = reply_state::ReplyState::Idle;
+                    self.ready = false;
+                    self.connecting = false;
+                    self.unloading = false;
+                    self.active_model = None;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title("lcl.chat".into()));
+                    self.status = "Модель выгружена из памяти".into();
+                }
+            }
+        }
+        if self.dirty
+            && self.last_save.elapsed() > Duration::from_secs(1)
+            && !ctx.input(|i| i.pointer.any_down())
+        {
+            self.persist();
+        }
+    }
+    fn import(&mut self) {
+        if let Some(p) = rfd::FileDialog::new()
+            .set_title(crate::i18n::tr("Импорт чата из Strata"))
+            .add_filter("Markdown", &["md", "markdown"])
+            .pick_file()
+        {
+            match fs::read_to_string(p)
+                .map_err(|e| e.to_string())
+                .and_then(|s| model::import_markdown(&s))
+            {
+                Ok(c) => {
+                    self.store.insert_chat(c);
+                    self.persist();
+                }
+                Err(e) => self.error = Some(e),
+            }
+        }
+    }
+    fn export(&mut self) {
+        let chat = &self.store.chats[self.index()];
+        if let Some(p) = rfd::FileDialog::new()
+            .set_title(crate::i18n::tr("Сохранить разговор"))
+            .set_file_name(format!("lcl.chat-{}.md", chat.id))
+            .add_filter("Markdown", &["md"])
+            .save_file()
+        {
+            if let Err(e) = fs::write(p, model::export_markdown(chat)) {
+                self.error = Some(e.to_string());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::*;
+    pub(super) fn app() -> App {
+        static NEXT_TEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let data = std::env::temp_dir().join(format!(
+            "strata-chat-test-{}-{}-{}",
+            std::process::id(),
+            model::now(),
+            NEXT_TEST.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&data).unwrap();
+        let (tx, rx) = mpsc::channel();
+        App {
+            native_window: 0,
+            input_hook: None,
+            root,
+            data_file: data.join("chats.json"),
+            store: Store::new(),
+            _lock: File::create(data.join("lock")).unwrap(),
+            tx,
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            close_cleanup: Arc::new(AtomicBool::new(false)),
+            ready: true,
+            connecting: false,
+            unloading: false,
+            busy: false,
+            reply_state: reply_state::ReplyState::Idle,
+            status: String::new(),
+            error: None,
+            context: 32768,
+            used: 0,
+            cache: CommonMarkCache::default(),
+            settings_open: false,
+            dirty: false,
+            last_save: Instant::now(),
+            focus_input: false,
+            search: String::new(),
+            panel_drag: None,
+            layout_epoch: 0,
+            models: vec![ModelChoice::strata()],
+            active_model: Some(ModelChoice::strata()),
+            stats: GenerationStats::default(),
+            stats_final: false,
+            request_id: 0,
+            request_started: None,
+            scroll_follow_request: None,
+            find: find::Find::default(),
+            attachments_loading: 0,
+            attachment_textures: std::collections::HashMap::new(),
+            image_viewer: image_viewer::ImageViewer::default(),
+            resources: resources::Resources::default(),
+            last_activity: Instant::now(),
+            editing: None,
+            rename_chat: None,
+            delete_chat: None,
+            agent_pending: None,
+        }
+    }
+    #[test]
+    fn clipboard_image_keeps_question_and_suppresses_alternate_text_format() {
+        let mut a = app();
+        a.store.chats[0].draft = "Вопрос к снимку".into();
+        let ctx = egui::Context::default();
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Paste("https://image.example/test.png".into())],
+                ..Default::default()
+            },
+            |ctx| {
+                a.accept_clipboard_image(
+                    arboard::ImageData {
+                        width: 2,
+                        height: 2,
+                        bytes: std::borrow::Cow::Owned(vec![255; 16]),
+                    },
+                    ctx,
+                );
+                assert!(
+                    !ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
+                );
+            },
+        );
+        let until = Instant::now() + Duration::from_secs(3);
+        while a.attachments_loading > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+            a.poll(&ctx);
+        }
+        assert_eq!(a.attachments_loading, 0);
+        assert_eq!(a.store.chats[0].draft, "Вопрос к снимку");
+        assert_eq!(a.store.chats[0].draft_attachments.len(), 1);
+        assert!(a.store.chats[0].draft_attachments[0].preview_png.is_some());
+        assert_eq!(
+            Store::load(&a.data_file).unwrap().chats[0]
+                .draft_attachments
+                .len(),
+            1
+        );
+    }
+    #[test]
+    fn unsupported_image_does_not_consume_draft_or_attachments() {
+        let mut a = app();
+        a.store.chats[0].draft = "Что на картинке?".into();
+        a.store.chats[0]
+            .draft_attachments
+            .push(attachments::Attachment {
+                name: "image.png".into(),
+                size: 12,
+                text: String::new(),
+                image_data: Some("data:image/png;base64,AA==".into()),
+                truncated: false,
+                preview_png: None,
+            });
+        a.send(&egui::Context::default());
+        assert!(!a.busy);
+        assert_eq!(a.store.chats[0].draft, "Что на картинке?");
+        assert_eq!(a.store.chats[0].draft_attachments.len(), 1);
+        assert!(a.store.chats[0].messages.is_empty());
+        assert!(a.error.is_some());
+    }
+    #[test]
+    fn asynchronously_loaded_files_stay_with_their_original_chat() {
+        let mut a = app();
+        let original = a.store.active;
+        a.store.insert_chat(Chat::new());
+        let current = a.store.active;
+        a.attachments_loading = 1;
+        let file = attachments::Attachment {
+            name: "file.txt".into(),
+            size: 12,
+            text: "Текст файла".into(),
+            image_data: None,
+            truncated: false,
+            preview_png: None,
+        };
+        a.tx.send(Event::Attachments(original, vec![file], vec![]))
+            .unwrap();
+        a.poll(&egui::Context::default());
+        assert_eq!(a.store.active, current);
+        assert!(a.store.chats[a.index()].draft_attachments.is_empty());
+        assert_eq!(
+            a.store
+                .chats
+                .iter()
+                .find(|c| c.id == original)
+                .unwrap()
+                .draft_attachments
+                .len(),
+            1
+        );
+        let saved = Store::load(&a.data_file).unwrap();
+        assert_eq!(
+            saved
+                .chats
+                .iter()
+                .find(|c| c.id == original)
+                .unwrap()
+                .draft_attachments[0]
+                .text,
+            "Текст файла"
+        );
+    }
+    #[test]
+    fn discovering_models_does_not_connect_or_load_on_startup() {
+        let mut a = app();
+        a.ready = false;
+        a.connecting = false;
+        a.active_model = None;
+        a.tx.send(Event::Catalog(vec![ModelChoice::strata()]))
+            .unwrap();
+        a.poll(&egui::Context::default());
+        assert!(!a.connecting);
+        assert!(!a.ready);
+        assert!(a.active_model.is_none());
+    }
+    #[test]
+    fn catalog_refresh_does_not_restart_in_flight_connection() {
+        let mut a = app();
+        a.connecting = true;
+        a.active_model = None;
+        a.error = Some("keep current state".into());
+        a.tx.send(Event::Catalog(vec![ModelChoice::strata()]))
+            .unwrap();
+        a.poll(&egui::Context::default());
+        assert_eq!(a.error.as_deref(), Some("keep current state"));
+        assert!(a.connecting);
+        assert!(a.active_model.is_none());
+    }
+    #[test]
+    fn unknown_uncached_lm_choice_does_not_launch_strata_or_lm_studio() {
+        let mut a = app();
+        a.ready = false;
+        a.active_model = None;
+        a.store.settings.selected_model = "lms:not-cached".into();
+        a.connect(&egui::Context::default());
+        assert!(!a.connecting);
+        assert!(!a.ready);
+        assert!(a.active_model.is_none());
+        assert!(a.error.as_deref().unwrap().contains("LM Studio"));
+        assert_eq!(a.model_label(), "LM Studio · not-cached");
+    }
+    #[test]
+    fn selecting_model_only_saves_choice_and_keeps_loaded_model_and_draft() {
+        let mut a = app();
+        let mut other = ModelChoice::strata();
+        other.key = "lms:deferred".into();
+        other.backend = backends::Backend::LmStudio;
+        other.label = "Deferred model".into();
+        other.load_key = "deferred".into();
+        a.models.push(other.clone());
+        a.store.chats[0].draft = "Do not send yet".into();
+        a.store.chats[0].messages = vec![
+            Message::new("user", "Question".into()),
+            Message::new("assistant", "Existing answer".into()),
+        ];
+        let chat_id = a.store.active;
+        let old = a.active_model.as_ref().unwrap().key.clone();
+        a.select_model(other.key.clone());
+        assert_eq!(a.store.settings.selected_model, other.key);
+        assert!(a.ready);
+        assert!(!a.connecting);
+        assert!(!a.busy);
+        assert_eq!(a.active_model.as_ref().unwrap().key, old);
+        assert!(!a.selected_model_ready());
+        let ctx = egui::Context::default();
+        a.send(&ctx);
+        a.regenerate(1, &ctx);
+        a.edit_and_send(0, "Edited".into(), &ctx);
+        assert_eq!(a.store.active, chat_id);
+        assert_eq!(a.store.chats.len(), 1);
+        assert_eq!(a.store.chats[0].draft, "Do not send yet");
+        assert_eq!(a.store.chats[0].messages[1].content, "Existing answer");
+        assert_eq!(
+            Store::load(&a.data_file).unwrap().settings.selected_model,
+            other.key
+        );
+        assert!(a.rx.try_recv().is_err());
+        a.select_model(old);
+        assert!(a.selected_model_ready());
+        assert!(!a.connecting);
+        a.ready = false;
+        a.active_model = None;
+        a.select_model(other.key.clone());
+        assert!(!a.connecting);
+        assert!(a.active_model.is_none());
+        assert!(!a.selected_model_ready());
+    }
+    #[test]
+    fn reply_states_follow_text_stop_completion_and_failure() {
+        use reply_state::ReplyState::*;
+        let mut a = app();
+        let ctx = egui::Context::default();
+        a.store.chats[0]
+            .messages
+            .push(Message::new("assistant", String::new()));
+        a.start_reply_tracking();
+        assert_eq!(a.reply_state, Processing);
+        a.request_stop();
+        assert_eq!(a.reply_state, Stopping);
+        a.tx.send(Event::Done(true)).unwrap();
+        a.poll(&ctx);
+        assert_eq!(a.reply_state, Stopped);
+        a.start_reply_tracking();
+        a.tx.send(Event::Stats(
+            a.request_id,
+            GenerationStats {
+                tokens_per_s: Some(10.0),
+                ..Default::default()
+            },
+            false,
+        ))
+        .unwrap();
+        a.tx.send(Event::Chunk(String::new())).unwrap();
+        a.poll(&ctx);
+        assert_eq!(a.reply_state, Processing);
+        a.tx.send(Event::Chunk("Первый текст".into())).unwrap();
+        a.poll(&ctx);
+        assert_eq!(a.reply_state, Generating);
+        a.request_stop();
+        assert!(a.cancel.load(Ordering::Relaxed));
+        assert_eq!(a.reply_state, Stopping);
+        a.tx.send(Event::Chunk(" — уже полученный фрагмент".into()))
+            .unwrap();
+        a.poll(&ctx);
+        assert_eq!(a.reply_state, Stopping);
+        a.tx.send(Event::Done(true)).unwrap();
+        a.poll(&ctx);
+        assert_eq!(a.reply_state, Stopped);
+        assert!(!a.busy);
+        let saved = Store::load(&a.data_file).unwrap();
+        assert!(saved.chats[0].messages.last().unwrap().interrupted);
+        assert!(
+            saved.chats[0]
+                .messages
+                .last()
+                .unwrap()
+                .content
+                .contains("Первый текст")
+        );
+        a.start_reply_tracking();
+        assert_eq!(a.reply_state, Processing);
+        assert!(!a.cancel.load(Ordering::Relaxed));
+        assert!(a.stats.tokens_per_s.is_none());
+        a.tx.send(Event::Chunk("Новый ответ".into())).unwrap();
+        a.tx.send(Event::Done(false)).unwrap();
+        a.poll(&ctx);
+        assert_eq!(a.reply_state, Completed);
+        a.start_reply_tracking();
+        a.tx.send(Event::Error("Disconnected".into())).unwrap();
+        a.poll(&ctx);
+        assert_eq!(a.reply_state, Failed);
+        assert!(!a.busy);
+        a.sync_chat();
+        assert_eq!(a.reply_state, Idle);
+    }
+    #[test]
+    fn auto_unload_waits_for_inactivity_and_all_generations() {
+        let mut a = app();
+        a.store.settings.idle_unload_minutes = 5;
+        a.last_activity = Instant::now() - Duration::from_secs(299);
+        assert!(!a.idle_unload_due());
+        a.last_activity = Instant::now() - Duration::from_secs(301);
+        assert!(a.idle_unload_due());
+        a.busy = true;
+        assert!(!a.idle_unload_due());
+        a.busy = false;
+        a.resources.engine_busy = true;
+        assert!(!a.idle_unload_due());
+        a.resources.engine_busy = false;
+        a.connecting = true;
+        assert!(!a.idle_unload_due());
+        a.connecting = false;
+        a.store.settings.idle_unload_minutes = 0;
+        assert!(!a.idle_unload_due());
+    }
+    #[test]
+    #[ignore = "uses the currently loaded Strata model, isolated history"]
+    fn real_edit_regenerate_and_persist() {
+        let mut a = app();
+        let ctx = egui::Context::default();
+        fn complete(a: &mut App, ctx: &egui::Context) {
+            let until = Instant::now() + Duration::from_secs(90);
+            while a.busy && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(30));
+                a.poll(ctx);
+            }
+            assert!(!a.busy, "generation timed out");
+            assert!(a.error.is_none(), "{:?}", a.error);
+            assert!(
+                !a.store.chats[a.index()]
+                    .messages
+                    .last()
+                    .unwrap()
+                    .content
+                    .is_empty()
+            );
+        }
+        a.store.settings.max_tokens = 24;
+        a.store.chats[0].draft = "Ответь одним словом: привет".into();
+        a.send(&ctx);
+        complete(&mut a, &ctx);
+        let original = a.store.active;
+        let first = a.store.chats[0].messages[1].content.clone();
+        a.regenerate(1, &ctx);
+        complete(&mut a, &ctx);
+        assert_eq!(a.store.chats[0].messages[1].versions.len(), 2);
+        a.choose_version(1, 0);
+        assert_eq!(a.store.chats[0].messages[1].content, first);
+        a.store.chats[0].draft = "Сохранить черновик".into();
+        a.edit_and_send(0, "Ответь одним словом: пока".into(), &ctx);
+        complete(&mut a, &ctx);
+        assert_eq!(a.store.chats.len(), 2);
+        assert_ne!(a.store.active, original);
+        let old = a.store.chats.iter().find(|c| c.id == original).unwrap();
+        assert_eq!(old.messages[1].content, first);
+        assert_eq!(old.draft, "Сохранить черновик");
+        let loaded = Store::load(&a.data_file).unwrap();
+        assert_eq!(loaded.chats.len(), 2);
+        assert_eq!(
+            loaded
+                .chats
+                .iter()
+                .find(|c| c.id == original)
+                .unwrap()
+                .messages[1]
+                .versions
+                .len(),
+            2
+        );
+        println!(
+            "Real streaming send -> regenerate -> select old version -> edit fork -> reload: passed"
+        );
+    }
+}

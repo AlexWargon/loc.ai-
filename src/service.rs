@@ -1,0 +1,560 @@
+use crate::backends::ModelChoice;
+use crate::model::{GenerationStats, Message, Settings};
+use reqwest::blocking::Client;
+use serde_json::{Value, json};
+use std::os::windows::process::CommandExt;
+use std::{
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
+    time::{Duration, Instant},
+};
+
+pub const URL: &str = "http://127.0.0.1:8081";
+pub const MODEL: &str = "qwen4-35b-a3b-custom-heretic-v2-iq4-xs-chat";
+pub enum Event {
+    AgentPhase(u64, crate::reply_state::ReplyState),
+    AgentAction(u64, crate::agent_tools::Action),
+    AgentWire(u64, Vec<Value>),
+    AgentApproval(crate::agent::Pending),
+    Status(String),
+    Ready(ModelChoice, u64),
+    Catalog(Vec<ModelChoice>),
+    Notice(String),
+    Stats(u64, GenerationStats, bool),
+    Chunk(String),
+    Usage(u64),
+    Done(bool),
+    Error(String),
+    ModelStopped,
+    Resources(crate::resources::Resources),
+    Attachments(u64, Vec<crate::attachments::Attachment>, Vec<String>),
+}
+pub(crate) fn client(timeout: u64) -> Result<Client, String> {
+    Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(timeout))
+        .build()
+        .map_err(|e| e.to_string())
+}
+pub(crate) fn health() -> Result<Value, String> {
+    client(5)?
+        .get(format!("{URL}/health"))
+        .send()
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.json())
+        .map_err(|e| e.to_string())
+}
+pub(crate) fn runtime(root: &Path, action: &str) -> Command {
+    let mut c = Command::new(root.join("runtime/terminal/current/python/python.exe"));
+    c.arg(root.join("runtime/terminal/current/strata.py"))
+        .args(["runtime", action, "--profile", "launch-heretic-chat-8k"]);
+    if action == "start" {
+        c.args(["--wait", "600"]);
+    }
+    c.args(["--output", "json"])
+        .current_dir(root)
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null());
+    for (key, rel) in [
+        ("LOCALAPPDATA", "runtime/localappdata"),
+        ("STRATA_DATA_DIR", "runtime"),
+        ("STRATA_COMPONENTS_DIR", "runtime/components"),
+        ("STRATA_PROFILE_DIR", "runtime/profiles"),
+        ("STRATA_RUNTIME_DIR", "runtime/sessions"),
+        ("STRATA_INSTALL_DIR", "workspace"),
+    ] {
+        c.env(key, root.join(rel));
+    }
+    c.env("PYTHONUTF8", "1").env("PYTHONNOUSERSITE", "1");
+    c
+}
+pub(crate) fn notify(tx: &Sender<Event>, ctx: &eframe::egui::Context, e: Event) {
+    // Coalesce streaming updates into one frame instead of repainting for
+    // every token. Text and engine timings enter the queue immediately.
+    let streaming = matches!(&e, Event::Chunk(_) | Event::Stats(_, _, false));
+    let _ = tx.send(e);
+    if streaming {
+        ctx.request_repaint_after(Duration::from_millis(33));
+    } else {
+        ctx.request_repaint();
+    }
+}
+fn ready_context(h: &Value) -> Result<Option<u64>, String> {
+    if h["model"].as_str().is_some_and(|name| name != MODEL) {
+        return Err("Порт 8081 занят другой моделью".into());
+    }
+    Ok(if h["model"] == MODEL && h["loaded"] == true {
+        Some(h["max_context"].as_u64().unwrap_or(32768))
+    } else {
+        None
+    })
+}
+fn runtime_status(root: &Path) -> Option<Value> {
+    let output = runtime(root, "status").output().ok()?;
+    serde_json::from_slice(&output.stdout).ok()
+}
+fn managed_active(status: &Value) -> bool {
+    matches!(
+        status["state"].as_str(),
+        Some("starting" | "ready" | "stopping")
+    )
+}
+fn live_runtime_conflict(log: &str) -> bool {
+    log.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|v| {
+            v["error"]["code"] == 6
+                && v["error"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("live managed runtime"))
+        })
+}
+fn runtime_message(log: &str) -> String {
+    log.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|v| v["error"]["message"].as_str().map(str::to_string))
+        .unwrap_or_else(|| log.trim().to_string())
+}
+fn await_strata_ready(
+    mut probe: impl FnMut() -> Result<Value, String>,
+    mut check_owner: impl FnMut() -> Result<(), String>,
+    mut pause: impl FnMut(),
+    timeout: Duration,
+) -> Result<u64, String> {
+    let started = Instant::now();
+    loop {
+        if let Ok(h) = probe() {
+            if let Some(context) = ready_context(&h)? {
+                return Ok(context);
+            }
+        }
+        check_owner()?;
+        if started.elapsed() >= timeout {
+            return Err(
+                "Strata не стала готова за отведённое время; проверьте журнал запуска.".into(),
+            );
+        }
+        pause();
+    }
+}
+pub fn ensure_strata(root: &Path) -> Result<u64, String> {
+    if let Ok(h) = health() {
+        if let Some(context) = ready_context(&h)? {
+            return Ok(context);
+        }
+    }
+    // A managed server may still be importing/loading, and /health may refuse
+    // connections during that time. Its lease is not permission to start twice.
+    if !runtime_status(root).as_ref().is_some_and(managed_active) {
+        let out = runtime(root, "start").output().map_err(|e| e.to_string())?;
+        let log = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let _ = std::fs::write(root.join("runtime/native-gui/startup.log"), &log);
+        // Another client can win the start race after our status check.
+        if !out.status.success() && !live_runtime_conflict(&log) {
+            return Err(runtime_message(&log));
+        }
+    }
+    let mut checked = Instant::now() - Duration::from_secs(3);
+    await_strata_ready(
+        health,
+        || {
+            if checked.elapsed() >= Duration::from_secs(3) {
+                checked = Instant::now();
+                if let Some(status) = runtime_status(root) {
+                    if matches!(
+                        status["state"].as_str(),
+                        Some("failed" | "stopped" | "stale")
+                    ) {
+                        let reason = status["error"]
+                            .as_str()
+                            .or_else(|| status["error"]["message"].as_str())
+                            .unwrap_or("runtime stopped before the model was ready");
+                        return Err(format!("Strata: {reason}"));
+                    }
+                }
+            }
+            Ok(())
+        },
+        || std::thread::sleep(Duration::from_millis(250)),
+        Duration::from_secs(600),
+    )
+}
+pub fn stop(root: PathBuf, choice: ModelChoice, tx: Sender<Event>, ctx: eframe::egui::Context) {
+    std::thread::spawn(move || match crate::backends::stop_choice(&root, &choice) {
+        Ok(()) => notify(&tx, &ctx, Event::ModelStopped),
+        Err(e) => notify(&tx, &ctx, Event::Error(e)),
+    });
+}
+
+pub fn stats_from_value(v: &Value) -> GenerationStats {
+    let t = &v["timings"];
+    let u = &v["usage"];
+    let s = &v["stats"];
+    let mut result = GenerationStats {
+        prompt_tokens: u["prompt_tokens"]
+            .as_u64()
+            .or_else(|| t["prompt_n"].as_u64()),
+        output_tokens: u["completion_tokens"]
+            .as_u64()
+            .or_else(|| t["predicted_n"].as_u64()),
+        cached_tokens: u["prompt_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .or_else(|| t["cache_n"].as_u64()),
+        tokens_per_s: t["predicted_per_second"]
+            .as_f64()
+            .or_else(|| s["tokens_per_second"].as_f64()),
+        prompt_per_s: t["prompt_per_second"].as_f64(),
+        ttft_s: s["time_to_first_token"].as_f64(),
+        ..Default::default()
+    };
+    if result.tokens_per_s.is_some() {
+        result.speed_source = "engine".into();
+    }
+    result.mean_tokens_per_s = result.tokens_per_s;
+    result
+}
+pub fn live_speeds(live: &Value) -> (Option<f64>, Option<f64>) {
+    (
+        live["tok_s"]
+            .as_f64()
+            .or_else(|| live["tok_s_mean"].as_f64()),
+        live["tok_s_mean"].as_f64(),
+    )
+}
+pub(crate) struct TelemetryGuard(Arc<AtomicBool>);
+impl Drop for TelemetryGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+pub(crate) fn telemetry(
+    choice: &ModelChoice,
+    id: u64,
+    tx: Sender<Event>,
+    ctx: eframe::egui::Context,
+) -> TelemetryGuard {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    if choice.backend == crate::backends::Backend::Strata {
+        std::thread::spawn(move || {
+            let Ok(c) = client(2) else {
+                return;
+            };
+            while !flag.load(Ordering::Relaxed) {
+                if let Ok(v) = c
+                    .get(format!("{URL}/metrics"))
+                    .send()
+                    .and_then(|r| r.json::<Value>())
+                {
+                    let live = &v["live"];
+                    if live["generated"].is_number() && !flag.load(Ordering::Relaxed) {
+                        let (current, mean) = live_speeds(live);
+                        let stats = GenerationStats {
+                            elapsed_s: live["elapsed_s"].as_f64().unwrap_or(0.0),
+                            output_tokens: live["generated"].as_u64(),
+                            prompt_tokens: live["prompt_total"]
+                                .as_u64()
+                                .or_else(|| live["prompt_tokens"].as_u64()),
+                            speed_source: "engine".into(),
+                            tokens_per_s: current,
+                            mean_tokens_per_s: mean,
+                            prompt_per_s: live["prefill_tok_s_mean"].as_f64(),
+                            ..Default::default()
+                        };
+                        notify(&tx, &ctx, Event::Stats(id, stats, false));
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+    }
+    TelemetryGuard(stop)
+}
+
+pub fn parse_sse(data: &str) -> Result<Option<(String, Option<u64>, bool)>, String> {
+    if data == "[DONE]" {
+        return Ok(None);
+    }
+    let v: Value =
+        serde_json::from_str(data).map_err(|e| format!("Некорректный ответ сервера: {e}"))?;
+    if let Some(e) = v.get("error") {
+        return Err(e
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Ошибка генерации")
+            .into());
+    }
+    Ok(Some((
+        v["choices"][0]["delta"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .into(),
+        v["usage"]["total_tokens"].as_u64(),
+        v["choices"][0]["finish_reason"].is_string(),
+    )))
+}
+pub fn generate(
+    choice: ModelChoice,
+    request_id: u64,
+    messages: Vec<Message>,
+    settings: Settings,
+    cancel: Arc<AtomicBool>,
+    tx: Sender<Event>,
+    ctx: eframe::egui::Context,
+) {
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let mut aggregate = GenerationStats::default();
+        let mut first_text: Option<f64> = None;
+        let mut last_text: Option<f64> = None;
+        let run = (|| -> Result<bool, String> {
+            let mut turns = Vec::new();
+            if !settings.system_prompt.trim().is_empty() {
+                turns.push(json!({"role":"system","content":settings.system_prompt}));
+            }
+            turns.extend(crate::attachments::turns(&messages, &choice)?);
+            let payload = json!({"model":choice.model_id,"messages":turns,"stream":true,"stream_options":{"include_usage":true},"reasoning_effort":if choice.backend==crate::backends::Backend::Strata{"off"}else{"none"},"max_tokens":(settings.max_tokens as u64).min(choice.context.saturating_sub(128).max(64)),"temperature":settings.temperature,"top_p":settings.top_p,"top_k":20,"presence_penalty":1.5});
+            let response = client(1800)?
+                .post(format!(
+                    "{}{}",
+                    choice.url(),
+                    if choice.backend == crate::backends::Backend::Strata
+                        || messages
+                            .iter()
+                            .any(|m| m.attachments.iter().any(|a| a.image_data.is_some()))
+                    {
+                        "/v1/chat/completions"
+                    } else {
+                        "/api/v0/chat/completions"
+                    }
+                ))
+                .json(&payload)
+                .send()
+                .map_err(|e| format!("Нет ответа от Strata: {e}"))?;
+            if !response.status().is_success() {
+                return Err(format!(
+                    "{}: {}",
+                    choice.engine_name(),
+                    response.text().unwrap_or_default()
+                ));
+            }
+            let _telemetry = telemetry(&choice, request_id, tx.clone(), ctx.clone());
+            let mut event = String::new();
+            let mut finished = false;
+            for line in BufReader::new(response).lines() {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(true);
+                }
+                let line = line.map_err(|e| format!("Соединение прервалось: {e}"))?;
+                if let Some(data) = line.strip_prefix("data:") {
+                    if !event.is_empty() {
+                        event.push('\n');
+                    }
+                    event.push_str(data.trim_start());
+                }
+                if line.is_empty() && !event.is_empty() {
+                    if event != "[DONE]" {
+                        if let Ok(v) = serde_json::from_str::<Value>(&event) {
+                            aggregate.merge(&stats_from_value(&v));
+                        }
+                    }
+                    match parse_sse(&event)? {
+                        None => return Ok(false),
+                        Some((text, usage, done)) => {
+                            if !text.is_empty() {
+                                let t = started.elapsed().as_secs_f64();
+                                if first_text.is_none() {
+                                    first_text = Some(t);
+                                }
+                                last_text = Some(t);
+                            }
+                            if !text.is_empty() && aggregate.ttft_s.is_none() {
+                                aggregate.ttft_s = Some(started.elapsed().as_secs_f64());
+                            }
+                            if !text.is_empty() && tx.send(Event::Chunk(text)).is_err() {
+                                return Ok(true);
+                            }
+                            if let Some(n) = usage {
+                                let _ = tx.send(Event::Usage(n));
+                            }
+                            finished |= done;
+                            aggregate.elapsed_s = started.elapsed().as_secs_f64();
+                            notify(
+                                &tx,
+                                &ctx,
+                                Event::Stats(request_id, aggregate.clone(), false),
+                            );
+                        }
+                    }
+                    event.clear();
+                }
+            }
+            if finished {
+                Ok(false)
+            } else {
+                Err("Поток завершился раньше ответа. Полученный текст сохранён; можно продолжить разговор.".into())
+            }
+        })();
+        aggregate.elapsed_s = started.elapsed().as_secs_f64();
+        if aggregate.tokens_per_s.is_none() {
+            if let (Some(n), Some(first), Some(last)) =
+                (aggregate.output_tokens, first_text, last_text)
+            {
+                if let Some(rate) = client_stream_rate(n, first, last) {
+                    aggregate.tokens_per_s = Some(rate);
+                    aggregate.speed_source = "client".into();
+                }
+            }
+        }
+        aggregate.mean_tokens_per_s = aggregate.tokens_per_s;
+        notify(&tx, &ctx, Event::Stats(request_id, aggregate, true));
+        match run {
+            Ok(cancelled) => notify(&tx, &ctx, Event::Done(cancelled)),
+            Err(e) => notify(&tx, &ctx, Event::Error(e)),
+        }
+    });
+}
+
+pub fn client_stream_rate(tokens: u64, first: f64, last: f64) -> Option<f64> {
+    if tokens > 1 && last > first {
+        Some((tokens - 1) as f64 / (last - first))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn existing_runtime_loading_is_waited_on_until_healthy() {
+        let mut probes = 0;
+        let mut pauses = 0;
+        let context = await_strata_ready(
+            || {
+                probes += 1;
+                match probes {
+                    1 => Err("connection refused while starting".into()),
+                    2 => Ok(json!({"model":MODEL,"loaded":false})),
+                    _ => Ok(json!({"model":MODEL,"loaded":true,"max_context":32768})),
+                }
+            },
+            || Ok(()),
+            || {
+                pauses += 1;
+            },
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert_eq!(context, 32768);
+        assert_eq!(probes, 3);
+        assert_eq!(pauses, 2);
+        assert!(managed_active(&json!({"state":"starting"})));
+        assert!(managed_active(&json!({"state":"ready"})));
+        assert!(!managed_active(&json!({"state":"stopped"})));
+        assert!(live_runtime_conflict(
+            r#"{"ok":false,"error":{"code":6,"message":"this profile already has a live managed runtime"}}"#
+        ));
+        assert!(!live_runtime_conflict(
+            r#"{"ok":false,"error":{"code":6,"message":"profile_changed_after_start_plan"}}"#
+        ));
+    }
+    #[test]
+    fn waiting_rejects_wrong_model_stopped_owner_and_timeout() {
+        assert!(
+            await_strata_ready(
+                || Ok(json!({"model":"other","loaded":true})),
+                || Ok(()),
+                || panic!("must not wait for wrong model"),
+                Duration::from_secs(1)
+            )
+            .unwrap_err()
+            .contains("8081")
+        );
+        assert_eq!(
+            await_strata_ready(
+                || Err("not listening".into()),
+                || Err("owner failed".into()),
+                || panic!("must not wait after owner failure"),
+                Duration::from_secs(1)
+            )
+            .unwrap_err(),
+            "owner failed"
+        );
+        assert!(
+            await_strata_ready(
+                || Err("not listening".into()),
+                || Ok(()),
+                || panic!("zero timeout"),
+                Duration::ZERO
+            )
+            .is_err()
+        );
+        assert_eq!(
+            runtime_message(r#"{"ok":false,"error":{"code":5,"message":"missing profile"}}"#),
+            "missing profile"
+        );
+    }
+    #[test]
+    fn live_counter_matches_browser_rolling_speed() {
+        let (current, mean) = live_speeds(&json!({"tok_s":25.9,"tok_s_mean":22.4}));
+        assert_eq!(current, Some(25.9));
+        assert_eq!(mean, Some(22.4));
+    }
+    #[test]
+    fn measured_stream_rate_uses_server_tokens_not_sse_fragments() {
+        assert_eq!(client_stream_rate(21, 0.5, 1.5), Some(20.0));
+        assert!(client_stream_rate(1, 1.0, 1.0).is_none());
+    }
+    #[test]
+    fn reads_engine_token_timings_without_counting_chunks() {
+        let v = json!({"usage":{"prompt_tokens":40,"completion_tokens":12,"prompt_tokens_details":{"cached_tokens":20}},"timings":{"predicted_per_second":32.5,"prompt_per_second":300.0}});
+        let s = stats_from_value(&v);
+        assert_eq!(s.output_tokens, Some(12));
+        assert_eq!(s.tokens_per_s, Some(32.5));
+        assert_eq!(s.cached_tokens, Some(20));
+        assert!(
+            stats_from_value(&json!({"choices":[{"delta":{"content":"several tokens"}}]}))
+                .output_tokens
+                .is_none()
+        );
+    }
+    #[test]
+    fn reads_lm_studio_stats() {
+        let s = stats_from_value(
+            &json!({"stats":{"tokens_per_second":51.4,"time_to_first_token":0.2},"usage":{"completion_tokens":19}}),
+        );
+        assert_eq!(s.tokens_per_s, Some(51.4));
+        assert_eq!(s.ttft_s, Some(0.2));
+    }
+    #[test]
+    fn sse_parses_russian_and_usage() {
+        let p = parse_sse(
+            r#"{"choices":[{"delta":{"content":"Привет"}}],"usage":{"total_tokens":47}}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(p.0, "Привет");
+        assert_eq!(p.1, Some(47));
+    }
+    #[test]
+    fn sse_propagates_backend_error() {
+        assert!(
+            parse_sse(r#"{"error":{"message":"context too long"}}"#)
+                .unwrap_err()
+                .contains("context too long")
+        );
+        assert!(parse_sse("[DONE]").unwrap().is_none());
+    }
+}

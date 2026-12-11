@@ -1,0 +1,764 @@
+use crate::service::{self, Event};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    hash::{Hash, Hasher},
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
+};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Backend {
+    Strata,
+    LmStudio,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ModelChoice {
+    pub key: String,
+    pub label: String,
+    pub backend: Backend,
+    pub model_id: String,
+    pub load_key: String,
+    pub context: u64,
+    #[serde(default)]
+    pub vision: bool,
+}
+impl ModelChoice {
+    pub fn strata() -> Self {
+        Self {
+            key: "strata-heretic".into(),
+            label: "Qwen4 Heretic v2 · IQ4_XS".into(),
+            backend: Backend::Strata,
+            model_id: service::MODEL.into(),
+            load_key: String::new(),
+            context: 32768,
+            vision: false,
+        }
+    }
+    pub fn url(&self) -> &str {
+        if self.backend == Backend::Strata {
+            service::URL
+        } else {
+            "http://127.0.0.1:1234"
+        }
+    }
+    pub fn engine_name(&self) -> &str {
+        if self.backend == Backend::Strata {
+            "Strata"
+        } else {
+            "LM Studio"
+        }
+    }
+}
+fn lms() -> PathBuf {
+    PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(".lmstudio/bin/lms.exe")
+}
+fn command() -> Command {
+    let mut c = Command::new(lms());
+    c.creation_flags(0x08000000).stdin(Stdio::null());
+    c
+}
+fn run(args: &[&str]) -> Result<String, String> {
+    let out = command().args(args).output().map_err(|e| e.to_string())?;
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if out.status.success() {
+        Ok(text)
+    } else {
+        Err(text)
+    }
+}
+fn parse_array(text: &str) -> Result<Vec<Value>, String> {
+    if let Ok(v) = serde_json::from_str::<Vec<Value>>(text.trim()) {
+        return Ok(v);
+    }
+    for (i, c) in text.char_indices() {
+        if c == '[' {
+            if let Some(Ok(v)) = serde_json::Deserializer::from_str(&text[i..])
+                .into_iter::<Vec<Value>>()
+                .next()
+            {
+                return Ok(v);
+            }
+        }
+    }
+    Err("LM Studio вернул непонятный список моделей".into())
+}
+pub fn catalog_values(items: Vec<Value>) -> Vec<ModelChoice> {
+    let mut result = vec![ModelChoice::strata()];
+    for v in items {
+        if v["type"] != "llm" {
+            continue;
+        }
+        let Some(key) = v["modelKey"].as_str() else {
+            continue;
+        };
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hash);
+        let quant = v["quantization"]["name"].as_str().unwrap_or("");
+        let label = format!(
+            "{}{}",
+            v["displayName"].as_str().unwrap_or(key),
+            if quant.is_empty() {
+                String::new()
+            } else {
+                format!(" · {quant}")
+            }
+        );
+        result.push(ModelChoice {
+            vision: v["vision"].as_bool().unwrap_or(false),
+            key: format!("lms:{key}"),
+            label,
+            backend: Backend::LmStudio,
+            model_id: format!("strata-gui-{:x}", hash.finish()),
+            load_key: key.into(),
+            context: v["maxContextLength"].as_u64().unwrap_or(8192).min(8192),
+        });
+    }
+    result
+}
+pub fn configured_strata(root: &Path) -> ModelChoice {
+    let mut choice = ModelChoice::strata();
+    let read = |path: &Path| {
+        std::fs::read(path)
+            .ok()
+            .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
+    };
+    let profile = read(&root.join("runtime/profiles/launch-heretic-chat-8k.json"));
+    let source = profile
+        .as_ref()
+        .and_then(|p| p["source_config"].as_str())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("runtime/localappdata/Strata/launch/heretic-chat-8k.json"));
+    if let Some(config) = read(&source) {
+        choice.vision = config["ui_vision_enabled"] != false
+            && config["args"]
+                .as_array()
+                .is_some_and(|args| args.iter().any(|a| a == "--vision"))
+            && config["vision"]["mmproj"]
+                .as_str()
+                .is_some_and(|path| Path::new(path).is_file());
+    }
+    choice
+}
+pub fn model_vision(value: &Value, model: &str) -> Option<bool> {
+    value["data"]
+        .as_array()?
+        .iter()
+        .find(|m| m["id"] == model)?["architecture"]["input_modalities"]
+        .as_array()
+        .map(|items| items.iter().any(|v| v == "image"))
+}
+fn cache_path(root: &Path) -> PathBuf {
+    root.join("runtime/native-gui/model-catalog.json")
+}
+pub fn startup_catalog(root: &Path) -> Vec<ModelChoice> {
+    let mut models = vec![configured_strata(root)];
+    if let Some(cached) = std::fs::read(cache_path(root))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<ModelChoice>>(&bytes).ok())
+    {
+        for model in cached {
+            if model.backend == Backend::LmStudio
+                && model.key.starts_with("lms:")
+                && !model.load_key.is_empty()
+                && !models.iter().any(|m| m.key == model.key)
+            {
+                models.push(model);
+            }
+        }
+    }
+    models
+}
+fn cache_catalog(root: &Path, models: &[ModelChoice]) -> Result<(), String> {
+    let path = cache_path(root);
+    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = path.with_extension(format!("json.{stamp}.tmp"));
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec_pretty(models).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::rename(tmp, path).map_err(|e| e.to_string())
+}
+// Explicit UI action only: lms ls may start the LM Studio service.
+pub fn refresh_lm_studio(root: PathBuf, tx: Sender<Event>, ctx: eframe::egui::Context) {
+    std::thread::spawn(move || {
+        let result = run(&["ls", "--json"])
+            .and_then(|s| parse_array(&s))
+            .map(catalog_values);
+        match result {
+            Ok(mut models) => {
+                if let Some(model) = models.iter_mut().find(|m| m.backend == Backend::Strata) {
+                    *model = configured_strata(&root);
+                }
+                if let Err(error) = cache_catalog(&root, &models) {
+                    service::notify(
+                        &tx,
+                        &ctx,
+                        Event::Notice(format!("Не удалось сохранить список моделей: {error}")),
+                    );
+                }
+                service::notify(&tx, &ctx, Event::Catalog(models));
+            }
+            Err(e) => {
+                service::notify(&tx, &ctx, Event::Catalog(startup_catalog(&root)));
+                service::notify(
+                    &tx,
+                    &ctx,
+                    Event::Notice(format!("Список LM Studio не прочитан: {e}")),
+                );
+            }
+        }
+    });
+}
+pub fn stop_choice(root: &Path, choice: &ModelChoice) -> Result<(), String> {
+    if choice.backend == Backend::Strata {
+        let out = service::runtime(root, "stop")
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout);
+            if !s.contains("stopped") && !s.contains("not managed") {
+                return Err(s.into());
+            }
+        }
+        Ok(())
+    } else {
+        let loaded = parse_array(&run(&["ps", "--json"])?)?;
+        if !loaded
+            .iter()
+            .any(|v| v["identifier"] == choice.model_id || v["id"] == choice.model_id)
+        {
+            return Ok(());
+        }
+        run(&["unload", &choice.model_id]).map(|_| ())
+    }
+}
+pub fn stop_on_exit(root: &Path, choice: &ModelChoice) {
+    // The child finishes independently after the GUI process exits.
+    let result = if choice.backend == Backend::Strata {
+        service::runtime(root, "stop")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    } else {
+        command()
+            .args(["unload", &choice.model_id])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    };
+    if let Err(e) = result {
+        let _ = std::fs::write(root.join("runtime/native-gui/shutdown.log"), e.to_string());
+    }
+}
+pub fn connect(
+    root: PathBuf,
+    mut choice: ModelChoice,
+    previous: Option<ModelChoice>,
+    tx: Sender<Event>,
+    ctx: eframe::egui::Context,
+    close_cleanup: Arc<AtomicBool>,
+) {
+    std::thread::spawn(move || {
+        service::notify(
+            &tx,
+            &ctx,
+            Event::Status(format!("Загрузка {}…", choice.label)),
+        );
+        let result = (|| -> Result<u64, String> {
+            if let Some(old) = previous.as_ref() {
+                if old.key != choice.key {
+                    stop_choice(&root, old)?;
+                }
+            }
+            if choice.backend == Backend::Strata {
+                let context = service::ensure_strata(&root)?;
+                choice.vision = service::client(5)
+                    .and_then(|client| {
+                        client
+                            .get(format!("{}/v1/models", choice.url()))
+                            .send()
+                            .and_then(|r| r.error_for_status())
+                            .and_then(|r| r.json::<Value>())
+                            .map_err(|e| e.to_string())
+                    })
+                    .ok()
+                    .and_then(|v| model_vision(&v, &choice.model_id))
+                    .unwrap_or(false);
+                return Ok(context);
+            }
+            // A Strata server from a previous GUI session also occupies this GPU.
+            if let Ok(h) = service::health() {
+                if h["model"] == service::MODEL && h["loaded"] == true {
+                    stop_choice(&root, &ModelChoice::strata())?;
+                }
+            }
+            let ps = run(&["ps", "--json"]).and_then(|s| parse_array(&s))?;
+            let already = ps
+                .iter()
+                .any(|v| v["identifier"] == choice.model_id || v["id"] == choice.model_id);
+            if !already {
+                run(&[
+                    "load",
+                    &choice.load_key,
+                    "--identifier",
+                    &choice.model_id,
+                    "--context-length",
+                    &choice.context.to_string(),
+                    "--no-speculative-draft-mtp",
+                    "--yes",
+                ])?;
+            }
+            run(&["server", "start", "--port", "1234", "--bind", "127.0.0.1"])?;
+            let v: Value = service::client(10)?
+                .get(format!("{}/v1/models", choice.url()))
+                .send()
+                .and_then(|r| r.error_for_status())
+                .and_then(|r| r.json())
+                .map_err(|e| e.to_string())?;
+            if !v["data"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|m| m["id"] == choice.model_id))
+            {
+                return Err("Модель загружена, но API LM Studio её пока не видит".into());
+            }
+            Ok(choice.context)
+        })();
+        if close_cleanup.load(Ordering::Relaxed) {
+            if result.is_ok() {
+                let _ = stop_choice(&root, &choice);
+            }
+            return;
+        }
+        match result {
+            Ok(n) => service::notify(&tx, &ctx, Event::Ready(choice, n)),
+            Err(e) => service::notify(
+                &tx,
+                &ctx,
+                Event::Error(format!("Не удалось переключить модель: {e}")),
+            ),
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn startup_reads_cached_choices_and_ignores_corrupt_cache_without_cli() {
+        let root = std::env::temp_dir().join(format!(
+            "lcl-catalog-cache-{}-{}",
+            std::process::id(),
+            crate::model::now()
+        ));
+        let initial = startup_catalog(&root);
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].backend, Backend::Strata);
+        let models = catalog_values(vec![
+            serde_json::json!({"type":"llm","modelKey":"cached-model","displayName":"Cached model","vision":true,"maxContextLength":32768}),
+        ]);
+        cache_catalog(&root, &models).unwrap();
+        let loaded = startup_catalog(&root);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[1].key, "lms:cached-model");
+        assert!(loaded[1].vision);
+        assert_eq!(loaded[1].load_key, "cached-model");
+        std::fs::write(cache_path(&root), b"broken cache").unwrap();
+        let fallback = startup_catalog(&root);
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].backend, Backend::Strata);
+        assert_eq!(std::fs::read(cache_path(&root)).unwrap(), b"broken cache");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn strata_vision_comes_from_config_then_actual_server_capabilities() {
+        let root = std::env::temp_dir().join(format!(
+            "lcl-strata-vision-{}-{}",
+            std::process::id(),
+            crate::model::now()
+        ));
+        let config_path = root.join("runtime/localappdata/Strata/launch/heretic-chat-8k.json");
+        std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        let projector = root.join("mmproj.gguf");
+        std::fs::write(&projector, b"test fixture").unwrap();
+        let mut config = serde_json::json!({"args":["--vision"],"vision":{"mmproj":projector},"ui_vision_enabled":true});
+        std::fs::write(&config_path, config.to_string()).unwrap();
+        assert!(configured_strata(&root).vision);
+        config["ui_vision_enabled"] = false.into();
+        std::fs::write(&config_path, config.to_string()).unwrap();
+        assert!(!configured_strata(&root).vision);
+        let response = serde_json::json!({"data":[{"id":service::MODEL,"architecture":{"input_modalities":["text","image"]}}]});
+        assert_eq!(model_vision(&response, service::MODEL), Some(true));
+        assert_eq!(model_vision(&response, "wrong-model"), None);
+        let response = serde_json::json!({"data":[{"id":service::MODEL,"architecture":{"input_modalities":["text"]}}]});
+        assert_eq!(model_vision(&response, service::MODEL), Some(false));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    #[ignore = "uses the currently loaded Qwen4 Strata model and its vision encoder"]
+    fn real_qwen4_images_in_chat_and_agent() {
+        use crate::{
+            attachments,
+            model::{GenerationStats, Message, Settings},
+        };
+        use std::{
+            sync::{Arc, atomic::AtomicBool, mpsc},
+            time::{Duration, Instant},
+        };
+        let api: Value = service::client(5)
+            .unwrap()
+            .get(format!("{}/v1/models", service::URL))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        let mut choice = ModelChoice::strata();
+        choice.vision = model_vision(&api, &choice.model_id).unwrap();
+        assert!(choice.vision);
+        let mut pixels = vec![];
+        for _ in 0..96 {
+            for x in 0..128 {
+                pixels.extend_from_slice(if x < 64 {
+                    &[0, 255, 0, 255]
+                } else {
+                    &[0, 0, 255, 255]
+                });
+            }
+        }
+        let image = attachments::from_rgba(128, 96, pixels).unwrap();
+        let mut question=Message::new("user","Назови цвет левой и правой половин изображения, именно в таком порядке. Ответь коротко по-русски. Не используй файловые инструменты.".into());
+        question.attachments.push(image);
+        let mut settings = Settings::default();
+        settings.max_tokens = 128;
+        settings.temperature = 0.0;
+        let fixture = crate::agent_tools::tests::Fixture::new();
+        let mut reports = vec![];
+        for agent in [false, true] {
+            let (tx, rx) = mpsc::channel();
+            let ctx = eframe::egui::Context::default();
+            let flag = Arc::new(AtomicBool::new(false));
+            if agent {
+                let mut config = fixture.config.clone();
+                config.read_only = true;
+                crate::agent::generate(
+                    choice.clone(),
+                    99,
+                    vec![question.clone()],
+                    settings.clone(),
+                    config,
+                    flag.clone(),
+                    tx,
+                    ctx,
+                );
+            } else {
+                service::generate(
+                    choice.clone(),
+                    99,
+                    vec![question.clone()],
+                    settings.clone(),
+                    flag.clone(),
+                    tx,
+                    ctx,
+                );
+            }
+            let started = Instant::now();
+            let mut text = String::new();
+            let mut stats = GenerationStats::default();
+            let mut finished = false;
+            while started.elapsed() < Duration::from_secs(150) {
+                match rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(Event::Chunk(chunk)) => text.push_str(&chunk),
+                    Ok(Event::Stats(_, s, _)) => stats.merge(&s),
+                    Ok(Event::Done(stopped)) => {
+                        assert!(!stopped);
+                        finished = true;
+                        break;
+                    }
+                    Ok(Event::Error(error)) => panic!("Qwen4 image request failed: {error}"),
+                    Ok(Event::AgentApproval(pending)) => {
+                        let _ = pending.decision.send(false);
+                    }
+                    _ => {}
+                }
+            }
+            if !finished {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            assert!(finished, "Qwen4 vision timed out");
+            let lower = text.to_lowercase();
+            let left = lower.find("зел").or_else(|| lower.find("green"));
+            let right = lower.find("син").or_else(|| lower.find("blue"));
+            assert!(
+                left.is_some() && right.is_some() && left < right,
+                "Unexpected visual answer: {text}"
+            );
+            reports.push(serde_json::json!({"mode":if agent{"agent"}else{"chat"},"response":text,"seconds":started.elapsed().as_secs_f64(),"stats":stats}));
+        }
+        let report = serde_json::json!({"ok":true,"model":choice.model_id,"vision_reported_by_api":true,"test":"unlabelled image, two colored halves","results":reports});
+        std::fs::write(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap()
+                .join("desktop/qwen4-vision-check.json"),
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
+    }
+    #[test]
+    #[ignore = "loads a local vision model and sends a synthetic image"]
+    fn real_vision_attachment() {
+        use crate::{
+            attachments,
+            model::{Message, Settings},
+        };
+        use std::time::{Duration, Instant};
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        assert!(
+            !service::health().is_ok_and(|v| v["loaded"] == true),
+            "Strata must be idle/off for this isolated test"
+        );
+        let choices = catalog_values(parse_array(&run(&["ls", "--json"]).unwrap()).unwrap());
+        let mut choice = choices
+            .into_iter()
+            .find(|m| m.key == "lms:qwen3.5-9b-uncensored-hauhaucs-aggressive")
+            .unwrap();
+        assert!(choice.vision);
+        choice.context = 4096;
+        let was_loaded = parse_array(&run(&["ps", "--json"]).unwrap())
+            .unwrap()
+            .iter()
+            .any(|m| m["identifier"] == choice.model_id || m["id"] == choice.model_id);
+        let path =
+            std::env::temp_dir().join(format!("lcl-vision-test-{}.png", crate::model::now()));
+        image::RgbImage::from_pixel(128, 128, image::Rgb([255u8, 0, 0]))
+            .save(&path)
+            .unwrap();
+        let file = attachments::load(&root, &path).unwrap();
+        let mut message = Message::new(
+            "user",
+            "Какого цвета картинка? Ответь одним словом по-русски.".into(),
+        );
+        message.attachments.push(file);
+        let ctx = eframe::egui::Context::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        connect(
+            root.clone(),
+            choice.clone(),
+            None,
+            tx.clone(),
+            ctx.clone(),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let result = (|| -> Result<String, String> {
+            let until = Instant::now() + Duration::from_secs(180);
+            let mut ready = false;
+            while Instant::now() < until {
+                match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(Event::Ready(_, _)) => {
+                        ready = true;
+                        break;
+                    }
+                    Ok(Event::Error(e)) => return Err(e),
+                    _ => {}
+                }
+            }
+            if !ready {
+                return Err("Vision model load timeout".into());
+            }
+            let mut settings = Settings::default();
+            settings.max_tokens = 64;
+            settings.temperature = 0.1;
+            service::generate(
+                choice.clone(),
+                1,
+                vec![message],
+                settings,
+                Arc::new(AtomicBool::new(false)),
+                tx,
+                ctx,
+            );
+            let until = Instant::now() + Duration::from_secs(120);
+            let mut response = String::new();
+            while Instant::now() < until {
+                match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(Event::Chunk(t)) => response.push_str(&t),
+                    Ok(Event::Done(_)) => {
+                        return if response.is_empty() {
+                            Err("Empty vision response".into())
+                        } else {
+                            Ok(response)
+                        };
+                    }
+                    Ok(Event::Error(e)) => return Err(e),
+                    _ => {}
+                }
+            }
+            Err("Vision response timeout".into())
+        })();
+        let cleanup = if was_loaded {
+            Ok(())
+        } else {
+            stop_choice(&root, &choice)
+        };
+        std::fs::write(
+            root.join("desktop/vision-attachment-check.json"),
+            serde_json::to_vec_pretty(
+                &serde_json::json!({"response":result,"cleanup":cleanup,"was_loaded":was_loaded}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let response = result.unwrap();
+        assert!(cleanup.is_ok(), "model cleanup failed");
+        println!("Vision response: {response}");
+        assert!(
+            response.to_lowercase().contains("красн") || response.to_lowercase().contains("red"),
+            "vision model did not identify the synthetic red image: {response}"
+        );
+    }
+    #[test]
+    #[ignore = "loads two local models on the real GPU"]
+    fn real_model_switch_and_stream_stats() {
+        use crate::model::{GenerationStats, Message, Settings};
+        use std::sync::{Arc, atomic::AtomicBool, mpsc};
+        use std::time::{Duration, Instant};
+        fn wait_ready(rx: &mpsc::Receiver<Event>) -> Result<(), String> {
+            let deadline = Instant::now() + Duration::from_secs(240);
+            while Instant::now() < deadline {
+                match rx.recv_timeout(Duration::from_secs(10)) {
+                    Ok(Event::Ready(_, _)) => return Ok(()),
+                    Ok(Event::Error(e)) => return Err(e),
+                    Ok(_) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            Err("Model start timeout".into())
+        }
+        fn reply(m: ModelChoice) -> Result<GenerationStats, String> {
+            let (tx, rx) = mpsc::channel();
+            let mut settings = Settings::default();
+            settings.max_tokens = 48;
+            service::generate(
+                m,
+                99,
+                vec![Message::new(
+                    "user",
+                    "Ответь по-русски одним предложением: что можно сделать вечером дома?".into(),
+                )],
+                settings,
+                Arc::new(AtomicBool::new(false)),
+                tx,
+                eframe::egui::Context::default(),
+            );
+            let deadline = Instant::now() + Duration::from_secs(120);
+            let mut text = String::new();
+            let mut stats = GenerationStats::default();
+            while Instant::now() < deadline {
+                match rx.recv_timeout(Duration::from_secs(10)) {
+                    Ok(Event::Chunk(t)) => text.push_str(&t),
+                    Ok(Event::Stats(_, s, true)) => stats = s,
+                    Ok(Event::Done(_)) => {
+                        if text.is_empty() || stats.output_tokens.unwrap_or(0) == 0 {
+                            return Err("No text or actual token count".into());
+                        }
+                        return Ok(stats);
+                    }
+                    Ok(Event::Error(e)) => return Err(e),
+                    Ok(_) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            Err("Generation timeout".into())
+        }
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let all = catalog_values(parse_array(&run(&["ls", "--json"]).unwrap()).unwrap());
+        let other = all
+            .iter()
+            .find(|m| m.key == "lms:phi4-reasoner-uncensored")
+            .expect("local Phi model")
+            .clone();
+        let (ctx, tx, rx) = {
+            let (tx, rx) = mpsc::channel();
+            (eframe::egui::Context::default(), tx, rx)
+        };
+        connect(
+            root.clone(),
+            other.clone(),
+            Some(ModelChoice::strata()),
+            tx.clone(),
+            ctx.clone(),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let lm = wait_ready(&rx).and_then(|_| reply(other.clone()));
+        // Always restore the user's Qwen4, including after a failed test.
+        let _ = stop_choice(&root, &other);
+        connect(
+            root.clone(),
+            ModelChoice::strata(),
+            None,
+            tx,
+            ctx,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let strata = wait_ready(&rx).and_then(|_| reply(ModelChoice::strata()));
+        let report = serde_json::json!({"lm_studio":lm,"strata":strata});
+        std::fs::write(
+            root.join("desktop/integration-check.json"),
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
+        assert!(report["lm_studio"]["Ok"].is_object(), "LM Studio: {report}");
+        assert!(report["strata"]["Ok"].is_object(), "Strata: {report}");
+    }
+    #[test]
+    fn parses_cli_with_startup_line() {
+        assert_eq!(
+            parse_array(
+                "Starting service...\n[{\"type\":\"llm\"}]\nWarning: background service message\n"
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert_eq!(
+            parse_array("Starting service...\n[{\"type\":\"llm\"}]\n")
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    #[test]
+    fn catalog_excludes_embeddings_and_preserves_exact_load_key() {
+        let c = catalog_values(vec![
+            serde_json::json!({"type":"embedding","modelKey":"e"}),
+            serde_json::json!({"type":"llm","modelKey":"a","displayName":"A","indexedModelIdentifier":"publisher/A.gguf","maxContextLength":4096}),
+        ]);
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[1].load_key, "a");
+        assert_eq!(c[1].context, 4096);
+        assert!(c[1].model_id.starts_with("strata-gui-"));
+    }
+}
