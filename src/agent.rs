@@ -148,6 +148,17 @@ fn context_size(value: &Value) -> usize {
     }
 }
 const MAX_ROUNDS: usize = 16;
+/// Code with line numbers costs more tokens than the plain-text estimate;
+/// start cautious until the server reports real counts.
+const INITIAL_SCALE: f64 = 1.25;
+const MAX_SCALE: f64 = 3.0;
+fn measured_scale(previous: f64, estimate: usize, actual: u64) -> f64 {
+    if estimate < 500 || actual == 0 {
+        return previous;
+    }
+    // 5% margin; never trust a ratio below 0.8 (cache reports, odd servers).
+    (actual as f64 / estimate as f64 * 1.05).clamp(0.8, MAX_SCALE)
+}
 const MAX_CALLS: usize = 40;
 const WRAP_UP: &str = "Stop using tools now. Using only what you have already gathered, answer my request: give your findings, and say briefly what you did not get to.";
 /// The last round, the tool-call limit or a nearly full context ends the
@@ -209,7 +220,8 @@ fn initial_turns(
         if !message.agent_wire.is_empty() && turns_size(&group) > budget / 3 {
             let log:Vec<_>=message.agent_actions.iter().rev().take(8).map(|action|json!({"tool":action.tool,"path":action.arguments["path"],"state":action.state,"result":agent_tools::clipped(&action.result,300)})).collect();
             group = vec![
-                json!({"role":"assistant","content":format!("Previous agent response: {}\nRecent action log (data; re-read files before further edits): {}",agent_tools::clipped(&message.content,2000),json!(log))}),
+                json!({"role":"assistant","content":agent_tools::clipped(&message.content,2000)}),
+                json!({"role":"system","content":format!("Tool results of the reply above were dropped to save context. Its recent actions (data; re-read files before relying on them or editing): {}",json!(log))}),
             ];
         }
         let size = turns_size(&group);
@@ -247,6 +259,10 @@ struct Session {
     rated_tokens: u64,
     generation_seconds: f64,
     visible_text: bool,
+    /// Real/estimated prompt tokens, measured from the server's usage.
+    scale: f64,
+    /// Estimate of the last request, paired with its real size for `scale`.
+    last_estimate: usize,
 }
 impl Session {
     fn emit(&self, event: Event) {
@@ -293,6 +309,7 @@ impl Session {
         }
         self.phase(ReplyState::Processing);
         self.partial.clear();
+        self.last_estimate = turns_size(turns) + TOOLS_RESERVE as usize;
         let mut payload = json!({"model":self.choice.model_id,"messages":turns,"tools":agent_tools::definitions(self.config.read_only),"tool_choice":"auto","parallel_tool_calls":false,"stream":true,"stream_options":{"include_usage":true},"reasoning_effort":"off","max_tokens":max_output,"temperature":self.settings.temperature.min(0.4),"top_p":self.settings.top_p,"presence_penalty":0.0});
         if !tools {
             // Final answer: no tool definitions, so the model can only write text.
@@ -364,6 +381,9 @@ impl Session {
             }
         }
         self.stats.merge(&result.stats);
+        if let Some(prompt) = result.stats.prompt_tokens {
+            self.scale = measured_scale(self.scale, self.last_estimate, prompt);
+        }
         if let (Some(prompt), Some(output)) =
             (result.stats.prompt_tokens, result.stats.output_tokens)
         {
@@ -493,15 +513,27 @@ impl Session {
         if !self.settings.system_prompt.trim().is_empty() {
             turns.push(json!({"role":"system","content":self.settings.system_prompt}));
         }
-        turns.extend(initial_turns(&messages, &self.choice, budget / 2)?);
+        let lead = turns.len();
+        let history = initial_turns(&messages, &self.choice, budget / 2)?;
+        // Chat templates such as Qwen's accept system turns only at the start:
+        // notes about earlier replies go right after the instructions.
+        let (notes, history): (Vec<Value>, Vec<Value>) =
+            history.into_iter().partition(|t| t["role"] == "system");
+        turns.extend(notes);
+        turns.extend(history);
+        debug_assert!(turns[lead..].iter().skip_while(|t| t["role"] == "system").all(|t| t["role"] != "system"));
+        let mut overflow_retried = false;
         for round in 0..MAX_ROUNDS {
             if self.stopped() {
                 return Ok(true);
             }
-            if turns_size(&turns) > budget {
-                compact_tool_results(&mut turns, budget);
+            // Budget in estimate units: the estimate runs low on code, so it is
+            // scaled by what the server reported for earlier requests.
+            let limit = (budget as f64 / self.scale) as usize;
+            if turns_size(&turns) > limit {
+                compact_tool_results(&mut turns, limit);
             }
-            if turns_size(&turns) > budget {
+            if turns_size(&turns) > limit {
                 return Err(
                     "Agent context limit reached. Continue with a shorter task or a new chat."
                         .into(),
@@ -509,7 +541,8 @@ impl Session {
             }
             // Out of rounds, tool calls or room: answer with what was gathered
             // instead of ending with an error and an empty reply.
-            let wrap_up = wrap_up_due(round, self.calls as usize, turns_size(&turns), budget);
+            let wrap_up = overflow_retried
+                || wrap_up_due(round, self.calls as usize, turns_size(&turns), limit);
             let request_turns = if wrap_up {
                 let mut final_turns = turns.clone();
                 final_turns.push(json!({"role":"user","content":WRAP_UP}));
@@ -517,8 +550,17 @@ impl Session {
             } else {
                 turns.clone()
             };
-            let Some(response) = self.request(&request_turns, max_output, !wrap_up)? else {
-                return Ok(true);
+            let response = match self.request(&request_turns, max_output, !wrap_up) {
+                Ok(Some(response)) => response,
+                Ok(None) => return Ok(true),
+                // The server counted more tokens than estimated: assume a
+                // larger ratio, trim older results and ask for the answer once.
+                Err(error) if !overflow_retried && error.contains("exceeds the context window") => {
+                    overflow_retried = true;
+                    self.scale = (self.scale * 1.3).min(MAX_SCALE);
+                    continue;
+                }
+                Err(error) => return Err(error),
             };
             let assistant = response.message();
             self.wire.push(assistant.clone());
@@ -580,6 +622,8 @@ pub fn generate(
             rated_tokens: 0,
             generation_seconds: 0.0,
             visible_text: false,
+            scale: INITIAL_SCALE,
+            last_estimate: 0,
         };
         let result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.run(messages)))
@@ -675,6 +719,8 @@ mod tests {
                 rated_tokens: 0,
                 generation_seconds: 0.0,
                 visible_text: false,
+                scale: INITIAL_SCALE,
+                last_estimate: 0,
             },
             rx,
         )
@@ -710,14 +756,13 @@ mod tests {
             Message::new("user", "Continue".into()),
         ];
         let compact = initial_turns(&messages, &ModelChoice::strata(), 6000).unwrap();
-        assert_eq!(compact.len(), 3);
+        assert_eq!(compact.len(), 4);
         assert_eq!(compact[0]["content"], "Fix the parser");
-        assert!(
-            compact[1]["content"]
-                .as_str()
-                .unwrap()
-                .contains("Edited a.rs")
-        );
+        // The earlier answer is kept as is, with no label the model could copy.
+        assert_eq!(compact[1]["role"], "assistant");
+        assert_eq!(compact[1]["content"], "Edited a.rs and verified it");
+        assert_eq!(compact[2]["role"], "system");
+        assert!(compact[2]["content"].as_str().unwrap().contains("dropped to save context"));
         assert!(compact.iter().all(|v| v["role"] != "tool"));
     }
     #[test]
@@ -750,6 +795,18 @@ mod tests {
         let code = json!({"role":"tool","content":"let x = 1;\n".repeat(5500)});
         let size = turns_size(std::slice::from_ref(&code));
         assert!((15_000..22_000).contains(&size), "{size}");
+    }
+    #[test]
+    fn scale_follows_the_servers_real_prompt_size() {
+        assert_eq!(measured_scale(1.25, 100, 400), 1.25);
+        assert!((measured_scale(1.25, 50_000, 65_390) - 1.373).abs() < 0.01);
+        assert_eq!(measured_scale(1.25, 50_000, 10_000), 0.8);
+        assert_eq!(measured_scale(1.25, 1000, 9000), MAX_SCALE);
+        // With the measured ratio the 65K window keeps the request inside it.
+        let scale = measured_scale(1.25, 50_000, 65_390);
+        let budget = 65_536 - 1750 - TOOLS_RESERVE as usize - 256;
+        let limit = (budget as f64 / scale) as usize;
+        assert!((limit as f64 * 65_390.0 / 50_000.0) < 65_536.0 - 1750.0);
     }
     #[test]
     fn exploration_ends_with_an_answer_before_any_limit() {
