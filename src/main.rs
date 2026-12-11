@@ -257,6 +257,20 @@ impl App {
             .unwrap_or(0);
         let models = backends::startup_catalog(&root);
         resources::start(tx.clone(), cc.egui_ctx.clone());
+        // A model left loaded by an earlier session (or another build) is
+        // picked up as it is; nothing is loaded or restarted here.
+        if let Some(mut choice) = models
+            .iter()
+            .find(|m| m.key == store.settings.selected_model)
+            .cloned()
+        {
+            if let Some(&n) = store.settings.context_sizes.get(&choice.key) {
+                if choice.backend == backends::Backend::LmStudio {
+                    choice.context = n;
+                }
+            }
+            backends::adopt_running(choice, tx.clone(), cc.egui_ctx.clone());
+        }
         Self {
             native_window,
             input_hook: Some(clipboard::InputHook::install(
@@ -1216,6 +1230,18 @@ mod app_tests {
         assert!(!a.connecting);
         assert!(!a.ready);
         assert!(a.active_model.is_none());
+    }
+    #[test]
+    fn model_left_running_is_picked_up_without_pressing_load() {
+        let mut a = app();
+        a.ready = false;
+        a.connecting = false;
+        a.active_model = None;
+        a.tx.send(Event::Ready(ModelChoice::strata(), 65536)).unwrap();
+        a.poll(&crate::theme::test_context());
+        assert!(a.ready && !a.connecting);
+        assert_eq!(a.context, 65536);
+        assert!(a.active_model.is_some());
     }
     #[test]
     fn catalog_refresh_does_not_restart_in_flight_connection() {

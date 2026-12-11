@@ -320,6 +320,69 @@ pub fn stop_on_exit(root: &Path, choice: &ModelChoice) {
         let _ = std::fs::write(root.join("runtime/native-gui/shutdown.log"), e.to_string());
     }
 }
+/// Reports the selected model as ready if it is already running with the
+/// wanted context size. Never starts, loads or stops anything.
+pub fn adopt_running(choice: ModelChoice, tx: Sender<Event>, ctx: eframe::egui::Context) {
+    std::thread::spawn(move || {
+        if let Some((choice, context)) = running(choice) {
+            service::notify(&tx, &ctx, Event::Ready(choice, context));
+        }
+    });
+}
+fn running(mut choice: ModelChoice) -> Option<(ModelChoice, u64)> {
+    match choice.backend {
+        Backend::Strata => {
+            let h = service::health().ok()?;
+            let context = service::ready_context(&h).ok()??;
+            if !adoptable(Some(context), choice.context) {
+                return None;
+            }
+            choice.vision = strata_vision(&choice);
+            Some((choice, context))
+        }
+        Backend::LmStudio => {
+            // The API answers only while the LM Studio server runs; `ps`
+            // tells which models are loaded.
+            let v: Value = service::client(3)
+                .ok()?
+                .get(format!("{}/v1/models", choice.url()))
+                .send()
+                .and_then(|r| r.error_for_status())
+                .and_then(|r| r.json())
+                .ok()?;
+            if !v["data"].as_array().is_some_and(|a| a.iter().any(|m| m["id"] == choice.model_id)) {
+                return None;
+            }
+            let ps = run(&["ps", "--json"]).and_then(|s| parse_array(&s)).ok()?;
+            let entry = ps.iter().find(|v| v["identifier"] == choice.model_id || v["id"] == choice.model_id)?;
+            let loaded = entry["contextLength"].as_u64().or(entry["context_length"].as_u64());
+            if loaded.is_some() && !adoptable(loaded, choice.context) {
+                return None;
+            }
+            let context = choice.context;
+            Some((choice, context))
+        }
+    }
+}
+/// A running model is reused only with the context size the user chose;
+/// otherwise "Load model" restarts it as before.
+fn adoptable(running: Option<u64>, wanted: u64) -> bool {
+    running == Some(wanted)
+}
+fn strata_vision(choice: &ModelChoice) -> bool {
+    service::client(5)
+        .and_then(|client| {
+            client
+                .get(format!("{}/v1/models", choice.url()))
+                .send()
+                .and_then(|r| r.error_for_status())
+                .and_then(|r| r.json::<Value>())
+                .map_err(|e| e.to_string())
+        })
+        .ok()
+        .and_then(|v| model_vision(&v, &choice.model_id))
+        .unwrap_or(false)
+}
 pub fn connect(
     root: PathBuf,
     mut choice: ModelChoice,
@@ -352,18 +415,7 @@ pub fn connect(
                     }
                 }
                 let context = service::ensure_strata(&root)?;
-                choice.vision = service::client(5)
-                    .and_then(|client| {
-                        client
-                            .get(format!("{}/v1/models", choice.url()))
-                            .send()
-                            .and_then(|r| r.error_for_status())
-                            .and_then(|r| r.json::<Value>())
-                            .map_err(|e| e.to_string())
-                    })
-                    .ok()
-                    .and_then(|v| model_vision(&v, &choice.model_id))
-                    .unwrap_or(false);
+                choice.vision = strata_vision(&choice);
                 return Ok(context);
             }
             // A Strata server from a previous GUI session also occupies this GPU.
@@ -423,6 +475,12 @@ pub fn connect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn running_model_is_adopted_only_with_the_chosen_context() {
+        assert!(adoptable(Some(65536), 65536));
+        assert!(!adoptable(Some(32768), 65536));
+        assert!(!adoptable(None, 65536));
+    }
     #[test]
     fn startup_reads_cached_choices_and_ignores_corrupt_cache_without_cli() {
         let root = std::env::temp_dir().join(format!(

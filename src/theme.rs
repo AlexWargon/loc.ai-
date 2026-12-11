@@ -10,6 +10,12 @@ pub enum Theme {
     Midnight,
     /// Instrument-panel theme: cool graphite, colour means state.
     Bench,
+    /// Deep purple with warm amber accents.
+    Nebula,
+    /// Forest green with earthy tones.
+    Terra,
+    /// Deep ocean blue with cyan highlights.
+    Abyss,
 }
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -33,7 +39,7 @@ const fn rgb(n: u32) -> Color32 {
     Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
 }
 impl Theme {
-    pub const ALL: [Self; 5] = [Self::Bench, Self::Strata, Self::Gruber, Self::Graphite, Self::Midnight];
+    pub const ALL: [Self; 8] = [Self::Bench, Self::Strata, Self::Gruber, Self::Graphite, Self::Midnight, Self::Nebula, Self::Terra, Self::Abyss];
     pub fn label(self) -> &'static str {
         match self {
             Self::Strata => "Strata",
@@ -41,6 +47,9 @@ impl Theme {
             Self::Graphite => "Graphite",
             Self::Midnight => "Midnight",
             Self::Bench => crate::i18n::tr("Стенд"),
+            Self::Nebula => "Nebula",
+            Self::Terra => "Terra",
+            Self::Abyss => "Abyss",
         }
     }
     pub fn palette(self) -> Palette {
@@ -125,6 +134,54 @@ impl Theme {
                 error: rgb(0x3d2636),
                 link: rgb(0x99c4ff),
                 danger: rgb(0xff7079),
+            },
+            Self::Nebula => Palette {
+                bg: rgb(0x14101e),
+                panel: rgb(0x1a1528),
+                surface: rgb(0x231d33),
+                line: rgb(0x352b4a),
+                text: rgb(0xe8e0f0),
+                muted: rgb(0xa89bb8),
+                accent: rgb(0xd4a574),
+                green: rgb(0x7db88f),
+                selection: rgb(0x2d2440),
+                user: rgb(0x2a1f38),
+                assistant: rgb(0x1c1628),
+                error: rgb(0x3d2438),
+                link: rgb(0xc9a5d4),
+                danger: rgb(0xff7a8a),
+            },
+            Self::Terra => Palette {
+                bg: rgb(0x121814),
+                panel: rgb(0x171f1a),
+                surface: rgb(0x1e2822),
+                line: rgb(0x2d3a32),
+                text: rgb(0xe0e8e2),
+                muted: rgb(0x95a89c),
+                accent: rgb(0x8fb87a),
+                green: rgb(0x6aae80),
+                selection: rgb(0x263328),
+                user: rgb(0x243028),
+                assistant: rgb(0x18201c),
+                error: rgb(0x382828),
+                link: rgb(0x9cc4a8),
+                danger: rgb(0xe87a6a),
+            },
+            Self::Abyss => Palette {
+                bg: rgb(0x0e1418),
+                panel: rgb(0x121a20),
+                surface: rgb(0x18222a),
+                line: rgb(0x26343e),
+                text: rgb(0xd8e4ec),
+                muted: rgb(0x8ca0b0),
+                accent: rgb(0x64b5c8),
+                green: rgb(0x6aaa95),
+                selection: rgb(0x1e2e38),
+                user: rgb(0x1a2830),
+                assistant: rgb(0x141c22),
+                error: rgb(0x352830),
+                link: rgb(0x7ac4d8),
+                danger: rgb(0xff6b7a),
             },
         }
     }
