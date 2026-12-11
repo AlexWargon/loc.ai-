@@ -308,6 +308,7 @@ pub fn generate(
     request_id: u64,
     messages: Vec<Message>,
     settings: Settings,
+    (window_start, token_scale): (usize, f32),
     cancel: Arc<AtomicBool>,
     tx: Sender<Event>,
     ctx: eframe::egui::Context,
@@ -322,18 +323,27 @@ pub fn generate(
             if !settings.system_prompt.trim().is_empty() {
                 system.push(json!({"role":"system","content":settings.system_prompt}));
             }
-            let max_tokens = (settings.max_tokens as u64).min(choice.context.saturating_sub(128).max(64));
+            let (max_tokens, budget) =
+                crate::context::reply_budget(choice.context, settings.max_tokens);
             let fitted = crate::context::fit(
                 system,
-                crate::attachments::turns(&messages, &choice)?,
-                choice
-                    .context
-                    .saturating_sub(max_tokens + crate::context::RESERVE_TOKENS),
+                crate::attachments::indexed_turns(&messages, &choice)?,
+                budget,
+                window_start,
+                token_scale,
             )?;
             if fitted.omitted > 0 {
                 aggregate.omitted_messages = Some(fitted.omitted as u64);
-                notify(&tx, &ctx, Event::Stats(request_id, aggregate.clone(), false));
             }
+            aggregate.window_start = Some(fitted.start as u64);
+            // Image token counts vary by model; calibrate on text only.
+            let has_images = messages
+                .iter()
+                .any(|m| m.attachments.iter().any(|a| a.image_data.is_some()));
+            if !has_images {
+                aggregate.estimate = Some(fitted.estimate);
+            }
+            notify(&tx, &ctx, Event::Stats(request_id, aggregate.clone(), false));
             let turns = fitted.turns;
             let payload = json!({"model":choice.model_id,"messages":turns,"stream":true,"stream_options":{"include_usage":true},"reasoning_effort":if choice.backend==crate::backends::Backend::Strata{"off"}else{"none"},"max_tokens":max_tokens,"temperature":settings.temperature,"top_p":settings.top_p,"top_k":20,"presence_penalty":settings.presence_penalty.clamp(0.0,2.0)});
             let url = format!(

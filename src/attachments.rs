@@ -246,8 +246,12 @@ pub fn request_text(message: &Message) -> String {
     text
 }
 pub fn turns(messages: &[Message], choice: &ModelChoice) -> Result<Vec<Value>, String> {
+    Ok(indexed_turns(messages, choice)?.into_iter().map(|(_, t)| t).collect())
+}
+/// Request turns paired with the index of the message each came from.
+pub fn indexed_turns(messages: &[Message], choice: &ModelChoice) -> Result<Vec<(usize, Value)>, String> {
     let mut turns = vec![];
-    for message in messages {
+    for (index, message) in messages.iter().enumerate() {
         if message.content.is_empty() && message.attachments.is_empty() {
             continue;
         }
@@ -258,7 +262,7 @@ pub fn turns(messages: &[Message], choice: &ModelChoice) -> Result<Vec<Value>, S
             .filter_map(|f| f.image_data.as_ref())
             .collect();
         if images.is_empty() {
-            turns.push(json!({"role":message.role,"content":text}));
+            turns.push((index, json!({"role":message.role,"content":text})));
         } else {
             if !choice.vision {
                 return Err("Выбранная модель не поддерживает изображения. Выберите модель с поддержкой зрения или начните чат без картинок.".into());
@@ -267,7 +271,7 @@ pub fn turns(messages: &[Message], choice: &ModelChoice) -> Result<Vec<Value>, S
             for data in images {
                 parts.push(json!({"type":"image_url","image_url":{"url":data}}));
             }
-            turns.push(json!({"role":message.role,"content":parts}));
+            turns.push((index, json!({"role":message.role,"content":parts})));
         }
     }
     Ok(turns)

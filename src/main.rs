@@ -5,6 +5,7 @@ mod agent_ui;
 mod attachments;
 mod backends;
 mod clipboard;
+mod clock;
 mod color_emoji;
 mod context;
 mod emoji;
@@ -479,11 +480,14 @@ impl App {
             );
             return;
         }
+        let chat = &self.store.chats[self.index()];
+        let window = (chat.window_start, chat.token_scale);
         service::generate(
             choice,
             self.request_id,
             messages,
             self.store.settings.clone(),
+            window,
             self.cancel.clone(),
             self.tx.clone(),
             ctx.clone(),
@@ -758,9 +762,19 @@ impl App {
                 }
                 Event::Stats(id, stats, final_stats) => {
                     if id == self.request_id && (!self.stats_final || final_stats) {
+                        let was_final = self.stats_final;
                         self.stats.merge(&stats);
                         self.stats_final = final_stats;
                         let i = self.index();
+                        if final_stats && !was_final {
+                            let chat = &mut self.store.chats[i];
+                            if let Some(start) = self.stats.window_start {
+                                chat.window_start = start as usize;
+                            }
+                            if let (Some(estimate), Some(actual)) = (self.stats.estimate, self.stats.prompt_tokens) {
+                                chat.token_scale = crate::context::calibrate(chat.token_scale, estimate, actual);
+                            }
+                        }
                         if let Some(m) = self.store.chats[i].messages.last_mut() {
                             if m.role == "assistant" {
                                 m.stats = Some(self.stats.clone());

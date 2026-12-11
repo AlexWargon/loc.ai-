@@ -632,5 +632,6 @@
   "Колесо — масштаб · перетаскивание — перемещение · двойной клик — вписать / увеличить": "Scroll to zoom · drag to pan · double-click to fit / zoom in",
   "Анимации интерфейса": "Interface animations",
   "Плавное появление сообщений, индикатор ответа и подсветка поля ввода.": "Smooth message appearance, reply indicator and message box highlight.",
-  "Штраф за повтор уже встречавшихся слов. Высокие значения у Qwen вызывают переход на другой язык (например, вставки на китайском); попробуйте 0.5–1.0.": "Penalty for repeating words already used. High values make Qwen switch language (e.g. Chinese insertions); try 0.5–1.0."
+  "Штраф за повтор уже встречавшихся слов. Высокие значения у Qwen вызывают переход на другой язык (например, вставки на китайском); попробуйте 0.5–1.0.": "Penalty for repeating words already used. High values make Qwen switch language (e.g. Chinese insertions); try 0.5–1.0.",
+  "Смотрит оглавление файла": "Reading file outline"
 }

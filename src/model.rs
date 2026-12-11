@@ -32,6 +32,9 @@ pub struct Message {
     pub agent_actions: Vec<crate::agent_tools::Action>,
     #[serde(default)]
     pub agent_wire: Vec<serde_json::Value>,
+    /// When the message was written (Unix ms); 0 for messages saved before this field existed.
+    #[serde(default)]
+    pub time: u64,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AnswerVersion {
@@ -57,6 +60,7 @@ impl Message {
             attachments: vec![],
             agent_actions: vec![],
             agent_wire: vec![],
+            time: now(),
         }
     }
     pub fn save_version(&mut self) {
@@ -98,6 +102,7 @@ impl Message {
         self.interrupted = false;
         self.agent_actions.clear();
         self.agent_wire.clear();
+        self.time = now();
         self.save_version();
     }
 }
@@ -116,6 +121,15 @@ pub struct Chat {
     pub draft_attachments: Vec<crate::attachments::Attachment>,
     #[serde(default)]
     pub agent: crate::agent_tools::Config,
+    /// First message of the history window last sent (kept stable for the engine cache).
+    #[serde(default)]
+    pub window_start: usize,
+    /// Real/estimated prompt token ratio measured from server replies.
+    #[serde(default = "default_token_scale")]
+    pub token_scale: f32,
+}
+fn default_token_scale() -> f32 {
+    1.0
 }
 impl Chat {
     pub fn new() -> Self {
@@ -129,6 +143,8 @@ impl Chat {
             pinned: false,
             draft_attachments: vec![],
             agent: Default::default(),
+            window_start: 0,
+            token_scale: 1.0,
         }
     }
     pub fn matches(&self, query: &str) -> bool {
@@ -236,11 +252,21 @@ pub struct GenerationStats {
     pub prompt_per_s: Option<f64>,
     /// Earliest history turns left out to fit the context window.
     pub omitted_messages: Option<u64>,
+    /// Message index the sent history began at.
+    pub window_start: Option<u64>,
+    /// Unscaled token estimate of the request, for calibration.
+    pub estimate: Option<u64>,
 }
 impl GenerationStats {
     pub fn merge(&mut self, other: &Self) {
         if other.omitted_messages.is_some() {
             self.omitted_messages = other.omitted_messages;
+        }
+        if other.window_start.is_some() {
+            self.window_start = other.window_start;
+        }
+        if other.estimate.is_some() {
+            self.estimate = other.estimate;
         }
         if other.elapsed_s > 0.0 {
             self.elapsed_s = other.elapsed_s;

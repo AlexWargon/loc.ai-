@@ -209,6 +209,93 @@ fn flat_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response 
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Green while there is room, accent when filling up, red when nearly full.
+fn usage_color(fraction: f32, colors: &theme::Palette, danger: Color32) -> Color32 {
+    if fraction >= 0.9 {
+        danger
+    } else if fraction >= 0.7 {
+        colors.accent
+    } else {
+        colors.green
+    }
+}
+/// 697 → "697", 2697 → "2.7K", 32768 → "32.8K".
+fn compact_tokens(n: u64) -> String {
+    if n < 1000 {
+        n.to_string()
+    } else if n < 100_000 {
+        format!("{:.1}K", n as f64 / 1000.0)
+    } else {
+        format!("{}K", (n + 500) / 1000)
+    }
+}
+#[derive(Clone, Copy)]
+enum HeaderIcon {
+    Search,
+    Theme,
+    Panels,
+    Inspector(bool),
+}
+/// A compact painted icon button; `label` is its tooltip and accessible name.
+fn header_icon(ui: &mut egui::Ui, icon: HeaderIcon, label: &str) -> egui::Response {
+    let colors = theme::current(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(32.0, 28.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let hover = crate::motion::toggle(
+        ui.ctx(),
+        response.id.with("hover"),
+        response.hovered() || response.has_focus(),
+        0.1,
+    );
+    let pressed = response.is_pointer_button_down_on();
+    ui.painter().rect_filled(
+        rect,
+        7,
+        colors.selection.gamma_multiply(if pressed { 1.0 } else { hover * 0.8 }),
+    );
+    let color = colors.muted.lerp_to_gamma(colors.text, hover);
+    let stroke = egui::Stroke::new(1.5, color);
+    let c = rect.center();
+    let painter = ui.painter();
+    match icon {
+        HeaderIcon::Search => {
+            painter.circle_stroke(c + egui::vec2(-1.5, -1.5), 5.0, stroke);
+            painter.line_segment([c + egui::vec2(2.2, 2.2), c + egui::vec2(6.0, 6.0)], egui::Stroke::new(1.9, color));
+        }
+        HeaderIcon::Theme => {
+            painter.circle_stroke(c, 6.5, stroke);
+            let half: Vec<egui::Pos2> = (0..=16)
+                .map(|k| {
+                    let a = std::f32::consts::PI * (0.5 + k as f32 / 16.0);
+                    c + egui::vec2(a.cos(), a.sin()) * 6.5
+                })
+                .collect();
+            painter.add(egui::Shape::convex_polygon(half, color, egui::Stroke::NONE));
+        }
+        HeaderIcon::Panels => {
+            let frame = egui::Rect::from_center_size(c, egui::vec2(16.0, 12.0));
+            painter.rect_stroke(frame, 2, stroke, egui::StrokeKind::Middle);
+            for x in [-2.7, 2.7] {
+                painter.line_segment([egui::pos2(c.x + x, frame.top()), egui::pos2(c.x + x, frame.bottom())], stroke);
+            }
+        }
+        HeaderIcon::Inspector(open) => {
+            let frame = egui::Rect::from_center_size(c, egui::vec2(16.0, 12.0));
+            let split = c.x + 3.0;
+            if open {
+                painter.rect_filled(
+                    egui::Rect::from_min_max(egui::pos2(split, frame.top()), frame.max),
+                    egui::CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 },
+                    color.gamma_multiply(0.55),
+                );
+            }
+            painter.rect_stroke(frame, 2, stroke, egui::StrokeKind::Middle);
+            painter.line_segment([egui::pos2(split, frame.top()), egui::pos2(split, frame.bottom())], stroke);
+        }
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label)
+}
+
 fn themed_slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) -> egui::Response {
     let colors = theme::current(ui.ctx());
     ui.scope(|ui| {
@@ -1272,7 +1359,8 @@ impl App {
                     let tokens = self.store.chats[i].last_tokens.max(self.used);
                     section(ui, tr("Окно контекста"));
                     row(ui, tr("Использовано"), &format!("{} / {}", tokens, self.context));
-                    ui.add(egui::ProgressBar::new((tokens as f32 / self.context.max(1) as f32).clamp(0.0, 1.0)).fill(colors.accent).desired_height(6.0));
+                    let fraction=(tokens as f32 / self.context.max(1) as f32).clamp(0.0, 1.0);
+                    ui.add(egui::ProgressBar::new(fraction).fill(usage_color(fraction,&colors,ui.visuals().error_fg_color)).desired_height(6.0));
                     ui.add_space(8.0);
                     disclosure(ui, "context-details", tr("Включено в контекст"), |ui| {
                         row(ui,tr("История диалога"),&lformat!("{} сообщений","{} messages",self.store.chats[i].messages.len()));
@@ -1517,6 +1605,37 @@ impl App {
             }
         }
     }
+    /// Small context usage bar in the header; colour warns before the window fills up.
+    fn context_meter(&self, ui: &mut egui::Ui) {
+        let colors = self.store.settings.theme.palette();
+        let tokens = self.store.chats[self.index()].last_tokens.max(self.used);
+        if tokens == 0 || self.context == 0 {
+            return;
+        }
+        let fraction = (tokens as f32 / self.context as f32).clamp(0.0, 1.0);
+        let color = usage_color(fraction, &colors, ui.visuals().error_fg_color);
+        let response = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                ui.label(
+                    RichText::new(format!("{} / {}", compact_tokens(tokens), compact_tokens(self.context)))
+                        .size(13.0)
+                        .color(if fraction >= 0.7 { color } else { colors.muted }),
+                );
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(58.0, 5.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 3, colors.line);
+                let filled = egui::Rect::from_min_size(rect.min, egui::vec2((rect.width() * fraction).max(3.0), rect.height()));
+                ui.painter().rect_filled(filled, 3, color);
+            })
+            .response;
+        response.on_hover_text(lformat!(
+            "Контекст: {} из {} токенов ({:.0}%)",
+            "Context: {} of {} tokens ({:.0}%)",
+            tokens,
+            self.context,
+            fraction * 100.0
+        ));
+    }
     fn header(&mut self, ctx: &egui::Context) {
         let colors = self.store.settings.theme.palette();
         egui::TopBottomPanel::top("breadcrumb")
@@ -1541,18 +1660,13 @@ impl App {
                         .collect();
                     ui.label(RichText::new(title).size(15.0).color(colors.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(egui::Button::new(tr("Поиск")).frame(false))
-                            .on_hover_text(tr("Поиск в открытом чате · Ctrl+F"))
-                            .clicked()
-                        {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if header_icon(ui, HeaderIcon::Search, tr("Поиск в открытом чате · Ctrl+F")).clicked() {
                             self.find.open = true;
                             self.find.focus = true;
                         }
-                        egui::containers::menu::MenuButton::from_button(
-                            egui::Button::new(tr("Темы")).frame_when_inactive(false),
-                        )
-                        .ui(ui, |ui| {
+                        let themes = header_icon(ui, HeaderIcon::Theme, tr("Темы"));
+                        egui::Popup::menu(&themes).show(|ui| {
                             let current = self.store.settings.theme;
                             for t in theme::Theme::ALL {
                                 if ui.selectable_label(t == current, t.label()).clicked() {
@@ -1561,10 +1675,8 @@ impl App {
                                 }
                             }
                         });
-                        egui::containers::menu::MenuButton::from_button(
-                            egui::Button::new(tr("Панели")).frame_when_inactive(false),
-                        )
-                        .ui(ui, |ui| {
+                        let panels = header_icon(ui, HeaderIcon::Panels, tr("Панели"));
+                        egui::Popup::menu(&panels).show(|ui| {
                             self.dirty |= ui
                                 .checkbox(&mut self.store.layout.chats.visible, tr("Разговоры"))
                                 .changed();
@@ -1577,18 +1689,13 @@ impl App {
                                 ui.close();
                             }
                         });
-                        if ui
-                            .button(if self.store.layout.inspector.visible {
-                                tr("Скрыть панель")
-                            } else {
-                                tr("Параметры")
-                            })
-                            .clicked()
-                        {
-                            self.store.layout.inspector.visible =
-                                !self.store.layout.inspector.visible;
+                        let open = self.store.layout.inspector.visible;
+                        if header_icon(ui, HeaderIcon::Inspector(open), if open { tr("Скрыть панель") } else { tr("Параметры") }).clicked() {
+                            self.store.layout.inspector.visible = !open;
                             self.dirty = true;
                         }
+                        ui.add_space(10.0);
+                        self.context_meter(ui);
                         if self.connecting || self.busy {
                             ui.spinner();
                         }
@@ -1787,6 +1894,21 @@ impl App {
                                         && (!self.store.chats[i].draft.trim().is_empty() || !self.store.chats[i].draft_attachments.is_empty());
                                     let tip=if !self.selected_model_ready() {tr("Сначала загрузите выбранную модель")}else if self.store.chats[i].agent.enabled && self.store.chats[i].agent.project.is_empty() {tr("Выберите проект для работы агента")}else if has_images && !vision {tr("Для картинки выберите модель с поддержкой изображений")}else if self.attachments_loading>0 {tr("Дождитесь чтения вложений")}else{tr("Отправить сообщение · Enter")};
                                     if composer_button(ui,ComposerIcon::Send,if wide {Some(tr("Отправить"))}else{None},enabled,true).on_hover_text(tip).clicked() || enter {self.send(ctx);}
+                                }
+                                let chat=&self.store.chats[i];
+                                if !chat.draft.trim().is_empty() || !chat.draft_attachments.is_empty() {
+                                    let context=self.models.iter().find(|m|m.key==self.store.settings.selected_model).map(|m|m.context).unwrap_or(self.context);
+                                    let (_,budget)=crate::context::reply_budget(context,self.store.settings.max_tokens);
+                                    let system=if self.store.settings.system_prompt.trim().is_empty() {0} else {crate::context::draft_tokens(&self.store.settings.system_prompt,&[])};
+                                    let need=crate::context::scaled(crate::context::draft_tokens(&chat.draft,&chat.draft_attachments)+system,chat.token_scale);
+                                    let danger=ui.visuals().error_fg_color;
+                                    let color=if need>budget {danger} else if need*10>budget*7 {colors.accent} else {colors.muted};
+                                    ui.label(RichText::new(lformat!("~{} ток.","~{} tokens",compact_tokens(need))).size(12.0).color(color))
+                                        .on_hover_text(if need>budget {
+                                            lformat!("Сообщение не поместится в контекст модели: примерно {} из {} токенов. Сократите текст или вложения.","The message will not fit into the model context: about {} of {} tokens. Shorten the text or attachments.",need,budget)
+                                        } else {
+                                            lformat!("Примерная длина сообщения: {} из {} токенов, доступных для запроса.","Approximate message length: {} of {} tokens available for the request.",need,budget)
+                                        });
                                 }
                                 if wide && ui.available_width()>155.0 {ui.label(RichText::new(tr("Shift+Enter — перенос")).size(12.0).color(colors.muted));}
                             });
@@ -2252,7 +2374,9 @@ impl App {
                                 let area = ui.max_rect();
                                 let zone = egui::Rect::from_min_max(egui::pos2(area.left(), bubble.response.rect.top()), egui::pos2(area.right(), bubble.response.rect.bottom() + 44.0));
                                 let last = n + 1 == self.store.chats[i].messages.len();
-                                let reveal = crate::motion::toggle(ctx, ui.id().with("actions-reveal"), last || ui.rect_contains_pointer(zone), 0.15);
+                                let hovered = ui.rect_contains_pointer(zone);
+                                let reveal = crate::motion::toggle(ctx, ui.id().with("actions-reveal"), last || hovered, 0.15);
+                                let time_shown = crate::motion::toggle(ctx, ui.id().with("time-reveal"), hovered, 0.15);
                                 ui.allocate_ui_with_layout(egui::vec2(width,0.0),egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),|ui| {
                                     ui.multiply_opacity(0.45 + 0.55 * reveal);
                                     if !m.content.is_empty() && ui.add(egui::Button::new(RichText::new(tr("Копировать")).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted)).frame(false)).clicked() {ctx.copy_text(m.content.clone());}
@@ -2267,6 +2391,13 @@ impl App {
                                                 if ui.add_enabled(m.version_index+1<m.versions.len(),egui::Button::new(RichText::new("›").size(20.0)).frame(false)).clicked(){action=Some(Action::Version(n,m.version_index+1));}
                                             }
                                         }
+                                    }
+                                    // Always laid out (no jump on hover), visible only while hovered.
+                                    if m.time > 0 {
+                                        ui.scope(|ui| {
+                                            ui.multiply_opacity(time_shown);
+                                            ui.label(RichText::new(crate::clock::message_time(m.time)).size((self.store.settings.font_size-4.0).clamp(13.0,18.0)).color(colors.muted));
+                                        });
                                     }
                                 });
                             });
@@ -3325,5 +3456,22 @@ mod panel_tests {
         assert_eq!(app.store.layout, layout::Layout::default());
         assert_eq!(app.store.active, id);
         assert_eq!(app.store.chats[0].draft, "Черновик");
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+    #[test]
+    fn context_meter_shortens_numbers_and_warns_by_colour() {
+        assert_eq!(compact_tokens(697), "697");
+        assert_eq!(compact_tokens(2697), "2.7K");
+        assert_eq!(compact_tokens(32768), "32.8K");
+        assert_eq!(compact_tokens(262_144), "262K");
+        let colors = theme::Theme::Strata.palette();
+        let danger = Color32::RED;
+        assert_eq!(usage_color(0.1, &colors, danger), colors.green);
+        assert_eq!(usage_color(0.75, &colors, danger), colors.accent);
+        assert_eq!(usage_color(0.95, &colors, danger), danger);
     }
 }

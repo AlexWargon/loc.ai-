@@ -13,7 +13,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_FILE: usize = 128 * 1024;
+/// Largest file the agent may edit (the whole text is kept for review and undo).
+const MAX_EDIT: usize = 512 * 1024;
+/// Largest file `read_file` will page through by line ranges.
+const MAX_READ: usize = 8 * 1024 * 1024;
+/// Largest file `search_files` scans.
+const MAX_SEARCH: usize = 2 * 1024 * 1024;
 pub const MAX_RESULT: usize = 16_000;
 pub fn clipped(text: &str, limit: usize) -> String {
     let mut chars = text.chars();
@@ -69,6 +74,7 @@ impl Action {
         match self.tool.as_str() {
             "list_files" => "Смотрит структуру",
             "read_file" => "Читает файл",
+            "file_outline" => "Смотрит оглавление файла",
             "search_files" => "Ищет в проекте",
             "edit_file" => "Редактирует файл",
             "run_command" => "Запускает команду",
@@ -109,8 +115,14 @@ pub fn definitions(read_only: bool) -> Value {
         ),
         function(
             "read_file",
-            "Read a UTF-8 text file with line numbers. Up to 400 lines per call.",
+            "Read a UTF-8 text file with line numbers, up to 400 lines per call. Large files are fine: page through them with start_line/end_line; the reply states the total line count.",
             json!({"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1}}),
+            json!(["path"]),
+        ),
+        function(
+            "file_outline",
+            "List the declarations of a source file (functions, types, impls, classes, headings) with their line numbers. Use it on large files first, then read_file only the line ranges you need.",
+            json!({"path":{"type":"string"}}),
             json!(["path"]),
         ),
         function(
@@ -159,16 +171,22 @@ fn scoped(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(target)
 }
 fn text_file(path: &Path) -> Result<String, String> {
+    text_file_up_to(path, MAX_EDIT)
+}
+fn text_file_up_to(path: &Path, limit: usize) -> Result<String, String> {
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("Expected a text file".into());
     }
     let mut bytes = Vec::new();
-    file.take((MAX_FILE + 1) as u64)
+    file.take((limit + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_FILE {
-        return Err("File exceeds 128 KiB; use a narrower search or a reviewed command".into());
+    if bytes.len() > limit {
+        return Err(format!(
+            "File exceeds {} KiB; use search_files or a reviewed command",
+            limit / 1024
+        ));
     }
     let text = String::from_utf8(bytes).map_err(|_| "File is not UTF-8 text")?;
     if text.contains('\0') {
@@ -255,8 +273,8 @@ pub fn prepare(config: &Config, call: &Call, id: u64) -> Result<Action, String> 
                 }
                 edit.new_text
             });
-            if action.after.as_ref().unwrap().len() > MAX_FILE {
-                return Err("Edited file would exceed 128 KiB".into());
+            if action.after.as_ref().unwrap().len() > MAX_EDIT {
+                return Err("Edited file would exceed 512 KiB".into());
             }
         }
         "run_command" => {
@@ -267,6 +285,10 @@ pub fn prepare(config: &Config, call: &Call, id: u64) -> Result<Action, String> 
         }
         "read_file" => {
             let a: ReadFile = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            scoped(&root, &a.path)?;
+        }
+        "file_outline" => {
+            let a: List = serde_json::from_value(args).map_err(|e| e.to_string())?;
             scoped(&root, &a.path)?;
         }
         "list_files" => {
@@ -283,6 +305,49 @@ pub fn prepare(config: &Config, call: &Call, id: u64) -> Result<Action, String> 
         _ => return Err("Unknown tool name".into()),
     }
     Ok(action)
+}
+/// Declaration lines of a source file, language-agnostic: Rust, C/C++, C#,
+/// Java, Kotlin, Go, Python, JS/TS, shell functions and Markdown headings.
+/// Only shallow nesting is listed so local helpers don't drown the overview.
+fn outline(path: &str, text: &str) -> String {
+    const KEYWORDS: &[&str] = &[
+        "fn ", "struct ", "enum ", "impl ", "impl<", "trait ", "mod ", "type ", "union ",
+        "macro_rules!", "class ", "interface ", "namespace ", "def ", "function ", "func ",
+        "record ", "object ", "module ",
+    ];
+    const MODIFIERS: &[&str] = &[
+        "pub(crate) ", "pub(super) ", "pub ", "export default ", "export ", "async ", "unsafe ",
+        "const ", "extern \"C\" ", "static ", "public ", "private ", "protected ", "internal ",
+        "abstract ", "sealed ", "partial ", "override ", "virtual ", "final ", "default ",
+    ];
+    let markdown = path.ends_with(".md");
+    let mut entries = Vec::new();
+    let mut total = 0;
+    for (n, line) in text.lines().enumerate() {
+        total = n + 1;
+        let body = line.trim_start();
+        let indent = line.len() - body.len();
+        let hit = if markdown {
+            body.starts_with('#') && indent == 0
+        } else if indent > 8 {
+            false
+        } else {
+            let mut rest = body;
+            while let Some(m) = MODIFIERS.iter().find(|m| rest.starts_with(**m)) {
+                rest = &rest[m.len()..];
+            }
+            KEYWORDS.iter().any(|k| rest.starts_with(k))
+        };
+        if hit && entries.len() < 600 {
+            entries.push(format!("{}: {}", n + 1, clipped(line.trim_end().trim_end_matches('{').trim_end(), 160)));
+        }
+    }
+    format!(
+        "{path} ({total} lines total, {} declarations{})\n{}",
+        entries.len(),
+        if entries.len() >= 600 { ", first 600" } else { "" },
+        entries.join("\n")
+    )
 }
 fn walk(root: &Path, start: &Path, cancel: &AtomicBool) -> Result<Vec<PathBuf>, String> {
     let mut stack = vec![(start.to_path_buf(), 0)];
@@ -551,7 +616,7 @@ pub fn execute(action: &Action, cancel: &Arc<AtomicBool>) -> Result<String, Stri
         ),
         "read_file" => {
             let a: ReadFile = serde_json::from_value(value).map_err(|e| e.to_string())?;
-            let text = text_file(&scoped(&root, &a.path)?)?;
+            let text = text_file_up_to(&scoped(&root, &a.path)?, MAX_READ)?;
             let start = a.start_line.unwrap_or(1).max(1);
             let end = a
                 .end_line
@@ -573,6 +638,11 @@ pub fn execute(action: &Action, cancel: &Arc<AtomicBool>) -> Result<String, Stri
                 ),
                 MAX_RESULT,
             ))
+        }
+        "file_outline" => {
+            let a: List = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            let text = text_file_up_to(&scoped(&root, &a.path)?, MAX_READ)?;
+            Ok(clipped(&outline(&a.path, &text), MAX_RESULT))
         }
         "list_files" => {
             let a: List = serde_json::from_value(value).map_err(|e| e.to_string())?;
@@ -601,7 +671,7 @@ pub fn execute(action: &Action, cancel: &Arc<AtomicBool>) -> Result<String, Stri
                 if cancel.load(Ordering::Relaxed) {
                     return Err("Cancelled".into());
                 }
-                if let Ok(text) = text_file(&path) {
+                if let Ok(text) = text_file_up_to(&path, MAX_SEARCH) {
                     for (n, line) in text.lines().enumerate() {
                         if line.to_lowercase().contains(&query) {
                             hits.push(format!(
@@ -722,6 +792,58 @@ pub mod tests {
         }
     }
     #[test]
+    fn outline_lists_declarations_with_line_numbers() {
+        let rust = "use x;\npub struct App {\n    a: u8,\n}\nimpl App {\n    pub(crate) async fn run(&self) {\n        let f = |x| x;\n        fn local() {}\n    }\n}\n#[test]\nfn check() {}\n";
+        let out = outline("src/app.rs", rust);
+        assert!(out.starts_with("src/app.rs (12 lines total, 5 declarations)"), "{out}");
+        for line in ["2: pub struct App", "5: impl App", "6:     pub(crate) async fn run(&self)", "8:         fn local() {}", "12: fn check() {}"] {
+            assert!(out.contains(line), "{line} in {out}");
+        }
+        assert!(!out.contains("let f"));
+        let py = outline("a.py", "class A:\n    def go(self):\n        pass\nasync def main():\n    pass\n");
+        assert!(py.contains("1: class A:") && py.contains("2:     def go(self):") && py.contains("4: async def main():"));
+        let md = outline("README.md", "# Title\ntext\n## Build\n    # not a heading\n");
+        assert!(md.contains("1: # Title") && md.contains("3: ## Build") && !md.contains("not a heading"));
+    }
+    #[test]
+    fn large_source_files_can_be_paged_searched_and_edited() {
+        let f = Fixture::new();
+        let flag = Arc::new(AtomicBool::new(false));
+        // ≈ 200 KiB, larger than the old 128 KiB limit.
+        let text: String = (1..=4000)
+            .map(|n| format!("fn line_{n}() {{ let value = {n}; /* padding padding */ }}\n"))
+            .collect();
+        assert!(text.len() > 128 * 1024);
+        fs::write(f.file("big.rs"), &text).unwrap();
+        let read = |start: usize, end: usize| {
+            let action = prepare(
+                &f.config,
+                &call("read_file", json!({"path":"big.rs","start_line":start,"end_line":end})),
+                1,
+            )
+            .unwrap();
+            execute(&action, &flag).unwrap()
+        };
+        let page = read(3500, 3502);
+        assert!(page.contains("(4000 lines total)"));
+        assert!(page.contains("3501: fn line_3501()"));
+        assert!(!page.contains("3499:"));
+        let action = prepare(&f.config, &call("search_files", json!({"query":"line_3999("})), 2)
+            .unwrap();
+        assert!(execute(&action, &flag).unwrap().contains("big.rs:3999:"));
+        let edit = prepare(
+            &f.config,
+            &call(
+                "edit_file",
+                json!({"path":"big.rs","old_text":"let value = 3999;","new_text":"let value = 0;"}),
+            ),
+            3,
+        )
+        .unwrap();
+        execute(&edit, &flag).unwrap();
+        assert!(fs::read_to_string(f.file("big.rs")).unwrap().contains("let value = 0;"));
+    }
+    #[test]
     fn reviews_exact_edit_preserves_crlf_and_undo_checks_for_external_changes() {
         let f = Fixture::new();
         let flag = Arc::new(AtomicBool::new(false));
@@ -799,7 +921,7 @@ pub mod tests {
             )
             .is_err()
         );
-        assert_eq!(definitions(true).as_array().unwrap().len(), 3);
+        assert_eq!(definitions(true).as_array().unwrap().len(), 4);
     }
     #[test]
     fn commands_capture_output_and_cancellation_terminates_process() {

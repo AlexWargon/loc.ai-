@@ -43,46 +43,129 @@ pub fn turn_tokens(turn: &Value) -> u64 {
         }
 }
 
+/// Reply length actually requested and the token budget left for the input,
+/// for a model with `context` tokens and the user's maximum reply length.
+pub fn reply_budget(context: u64, max_tokens: u32) -> (u64, u64) {
+    let reply = (max_tokens as u64).min(context.saturating_sub(128).max(64));
+    (reply, context.saturating_sub(reply + RESERVE_TOKENS))
+}
+
+/// Estimated cost of one message (text plus attachments) as it will be sent.
+/// Mirrors `attachments::request_text`/`turns` without building the request,
+/// so the composer can show it every frame without copying images.
+pub fn draft_tokens(text: &str, files: &[crate::attachments::Attachment]) -> u64 {
+    TURN_TOKENS
+        + text_tokens(text)
+        + files
+            .iter()
+            .map(|file| {
+                // File name and the label around it in the request text.
+                10 + text_tokens(&file.name)
+                    + if file.image_data.is_some() {
+                        IMAGE_TOKENS
+                    } else {
+                        text_tokens(&file.text)
+                    }
+            })
+            .sum::<u64>()
+}
+
 pub struct Fitted {
     pub turns: Vec<Value>,
     /// History turns left out of the request.
     pub omitted: usize,
+    /// Message index where the sent history begins; remembered per chat so
+    /// the next request can keep the same prefix (and the engine's cache).
+    pub start: usize,
+    /// Unscaled estimate of everything sent, compared later with the real
+    /// prompt size reported by the server.
+    pub estimate: u64,
 }
 
-/// `system` turns are always sent; `history` is trimmed from the oldest end
-/// so that everything fits into `budget` estimated tokens.
-pub fn fit(system: Vec<Value>, history: Vec<Value>, budget: u64) -> Result<Fitted, String> {
-    let mut used: u64 = system.iter().map(turn_tokens).sum();
+/// Measured real/estimated token ratio is applied with this safety margin.
+const SCALE_MARGIN: f32 = 1.05;
+pub fn scaled(tokens: u64, scale: f32) -> u64 {
+    (tokens as f32 * scale.clamp(0.3, 2.0) * SCALE_MARGIN).ceil() as u64
+}
+/// Blends a new measurement into the stored ratio; ignores implausible ones
+/// (tiny prompts, or servers that report only the uncached part).
+pub fn calibrate(previous: f32, estimate: u64, actual: u64) -> f32 {
+    if estimate < 400 || actual == 0 {
+        return previous;
+    }
+    let measured = actual as f32 / estimate as f32;
+    if !(0.35..=1.6).contains(&measured) {
+        return previous;
+    }
+    (previous * 0.5 + measured * 0.5).clamp(0.35, 1.6)
+}
+
+/// `system` turns are always sent; `history` (message index, turn) is trimmed
+/// from the oldest end to fit `budget` tokens, after scaling estimates by the
+/// measured `scale`.
+///
+/// To keep the prompt prefix stable for the engine's cache, the window keeps
+/// starting at `previous_start` while that still fits. Only when it no longer
+/// does is it moved, and then far enough (to ~3/4 of the budget) that the
+/// next several turns fit without moving it again.
+pub fn fit(
+    system: Vec<Value>,
+    history: Vec<(usize, Value)>,
+    budget: u64,
+    previous_start: usize,
+    scale: f32,
+) -> Result<Fitted, String> {
+    let cost = |turn: &Value| scaled(turn_tokens(turn), scale);
+    let system_cost: u64 = system.iter().map(cost).sum();
+    let costs: Vec<u64> = history.iter().map(|(_, t)| cost(t)).collect();
     let total = history.len();
-    let mut keep = 0;
-    for turn in history.iter().rev() {
-        let cost = turn_tokens(turn);
-        if used + cost > budget {
-            break;
+    let fits = |from: usize| system_cost + costs[from..].iter().sum::<u64>() <= budget;
+    let mut first = 0;
+    if total > 0 && !fits(0) {
+        if system_cost + costs[total - 1] > budget {
+            let need = system.iter().map(turn_tokens).sum::<u64>() + turn_tokens(&history[total - 1].1);
+            return Err(crate::lformat!(
+                "Сообщение не помещается в контекст модели: примерно {} из {} токенов. Сократите текст или вложения, уменьшите «Макс. длину ответа» или выберите модель с большим контекстом.",
+                "The message does not fit into the model context: about {} of {} tokens. Shorten the text or attachments, lower the maximum reply length, or choose a model with a larger context.",
+                need,
+                budget
+            ));
         }
-        used += cost;
-        keep += 1;
+        let previous = history
+            .iter()
+            .position(|(index, _)| *index >= previous_start)
+            .filter(|&p| p > 0);
+        first = match previous {
+            Some(p) if fits(p) => p,
+            _ => {
+                let target = budget * 3 / 4;
+                let mut used = system_cost;
+                let mut from = total;
+                for i in (0..total).rev() {
+                    if from < total && used + costs[i] > target {
+                        break;
+                    }
+                    used += costs[i];
+                    from = i;
+                }
+                from
+            }
+        };
+        // Some chat templates reject a conversation that starts with the
+        // assistant; after trimming, begin with a user turn.
+        while first + 1 < total && history[first].1["role"] == "assistant" {
+            first += 1;
+        }
     }
-    if keep == 0 && total > 0 {
-        let need = system.iter().map(turn_tokens).sum::<u64>() + turn_tokens(&history[total - 1]);
-        return Err(crate::lformat!(
-            "Сообщение не помещается в контекст модели: примерно {} из {} токенов. Сократите текст или вложения, уменьшите «Макс. длину ответа» или выберите модель с большим контекстом.",
-            "The message does not fit into the model context: about {} of {} tokens. Shorten the text or attachments, lower the maximum reply length, or choose a model with a larger context.",
-            need,
-            budget
-        ));
-    }
-    let mut start = total - keep;
-    // Some chat templates reject a conversation that starts with the
-    // assistant; after trimming, begin with a user turn.
-    while start > 0 && start < total && history[start]["role"] == "assistant" {
-        start += 1;
-    }
+    let start = history.get(first).map_or(0, |(index, _)| *index);
     let mut turns = system;
-    turns.extend(history.into_iter().skip(start));
+    turns.extend(history.into_iter().skip(first).map(|(_, t)| t));
+    let estimate = turns.iter().map(turn_tokens).sum();
     Ok(Fitted {
         turns,
-        omitted: start,
+        omitted: first,
+        start,
+        estimate,
     })
 }
 
@@ -102,53 +185,90 @@ mod tests {
         assert_eq!(turn_tokens(&image), TURN_TOKENS + 1 + IMAGE_TOKENS);
     }
     #[test]
-    fn short_history_is_sent_unchanged() {
-        let history = vec![turn("user", "привет"), turn("assistant", "здравствуйте"), turn("user", "как дела?")];
-        let fitted = fit(vec![turn("system", "Будь краток")], history.clone(), 10_000).unwrap();
-        assert_eq!(fitted.omitted, 0);
-        assert_eq!(fitted.turns.len(), 4);
-        assert_eq!(fitted.turns[1..], history[..]);
+    fn composer_estimate_is_not_lower_than_the_request_estimate() {
+        use crate::attachments::Attachment;
+        let mut message = crate::model::Message::new("user", "Проверь файл".into());
+        message.attachments.push(Attachment {
+            name: "заметки.txt".into(),
+            size: 10,
+            text: "Содержимое файла ".repeat(50),
+            image_data: None,
+            truncated: false,
+            preview_png: None,
+        });
+        message.attachments.push(crate::attachments::from_rgba(1, 1, vec![0; 4]).unwrap());
+        let mut model = crate::backends::ModelChoice::strata();
+        model.vision = true;
+        let turn = &crate::attachments::turns(std::slice::from_ref(&message), &model).unwrap()[0];
+        let sent = turn_tokens(turn);
+        let shown = draft_tokens(&message.content, &message.attachments);
+        assert!(shown >= sent, "shown {shown} < sent {sent}");
+        assert!(shown <= sent + 40, "shown {shown} far above sent {sent}");
+        assert_eq!(reply_budget(32768, 2048), (2048, 32768 - 2048 - RESERVE_TOKENS));
+        assert_eq!(reply_budget(4096, 100_000).0, 4096 - 128);
+    }
+    fn indexed(turns: Vec<Value>) -> Vec<(usize, Value)> {
+        turns.into_iter().enumerate().collect()
     }
     #[test]
-    fn drops_oldest_turns_and_starts_with_user() {
-        let long = "слово ".repeat(200); // ≈ 600 tokens
-        let history = vec![
+    fn short_history_is_sent_unchanged() {
+        let history = vec![turn("user", "привет"), turn("assistant", "здравствуйте"), turn("user", "как дела?")];
+        let fitted = fit(vec![turn("system", "Будь краток")], indexed(history.clone()), 10_000, 0, 1.0).unwrap();
+        assert_eq!((fitted.omitted, fitted.start), (0, 0));
+        assert_eq!(fitted.turns.len(), 4);
+        assert_eq!(fitted.turns[1..], history[..]);
+        assert_eq!(fitted.estimate, fitted.turns.iter().map(turn_tokens).sum::<u64>());
+    }
+    #[test]
+    fn trimming_jumps_ahead_then_keeps_the_same_start_for_the_engine_cache() {
+        let long = "x".repeat(1000); // 308 estimated, 324 with the safety margin
+        let mut history = vec![
             turn("user", &long),
             turn("assistant", &long),
             turn("user", &long),
             turn("assistant", &long),
-            turn("user", "последний вопрос"),
+            turn("user", "q"),
         ];
-        // Room for the last three turns only: user, assistant, user.
-        let fitted = fit(vec![], history.clone(), 1300).unwrap();
-        assert_eq!(fitted.omitted, 2);
-        assert_eq!(fitted.turns[..], history[2..]);
-        // Room for two turns would start with the assistant: skip it.
-        let fitted = fit(vec![], history, 700).unwrap();
-        assert_eq!(fitted.omitted, 4);
-        assert_eq!(fitted.turns.len(), 1);
-        assert_eq!(fitted.turns[0]["content"], "последний вопрос");
+        let first = fit(vec![], indexed(history.clone()), 1000, 0, 1.0).unwrap();
+        assert_eq!((first.omitted, first.start), (2, 2));
+        assert_eq!(first.turns[0]["role"], "user");
+        // Two more messages: the old start still fits, so the prefix is unchanged.
+        history.extend([turn("assistant", &long), turn("user", "q")]);
+        let second = fit(vec![], indexed(history.clone()), 1000, first.start, 1.0).unwrap();
+        assert_eq!(second.start, 2);
+        assert_eq!(second.turns[..3], first.turns[..3]);
+        // Two more: now it has to move, and it moves well ahead in one step.
+        history.extend([turn("assistant", &long), turn("user", "q")]);
+        let third = fit(vec![], indexed(history), 1000, second.start, 1.0).unwrap();
+        assert_eq!(third.start, 4);
+        assert_eq!(third.turns[0]["content"], "q");
     }
     #[test]
     fn leading_assistant_turn_is_skipped_after_trimming() {
-        let long = "x".repeat(3000); // ≈ 900 tokens
-        let history = vec![
-            turn("user", &long),
-            turn("assistant", "короткий ответ"),
-            turn("user", "вопрос"),
-        ];
-        let fitted = fit(vec![], history, 500).unwrap();
-        assert_eq!(fitted.omitted, 2);
+        let history = vec![turn("user", &"x".repeat(1000)), turn("assistant", "ok"), turn("user", "q")];
+        let fitted = fit(vec![], indexed(history), 300, 0, 1.0).unwrap();
+        assert_eq!((fitted.omitted, fitted.start), (2, 2));
         assert_eq!(fitted.turns.len(), 1);
         assert_eq!(fitted.turns[0]["role"], "user");
     }
     #[test]
-    fn system_prompt_counts_and_oversized_newest_message_is_refused() {
-        let history = vec![turn("user", &"я".repeat(2000))]; // ≈ 1000 tokens
-        assert!(fit(vec![], history.clone(), 1100).is_ok());
-        let error = fit(vec![turn("system", &"a".repeat(1000))], history, 1100)
-            .err()
-            .unwrap();
-        assert!(error.contains("1100"));
+    fn oversized_newest_message_is_refused_and_scale_changes_the_fit() {
+        let big = vec![turn("user", &"x".repeat(4000))]; // 1208 estimated
+        let error = fit(vec![], indexed(big.clone()), 1000, 0, 1.0).err().unwrap();
+        assert!(error.contains("1000"));
+        // The server measured ~70% of our estimate: the same message now fits.
+        assert!(fit(vec![], indexed(big), 1000, 0, 0.7).is_ok());
+    }
+    #[test]
+    fn calibration_follows_real_counts_and_ignores_implausible_ones() {
+        assert!((calibrate(1.0, 1000, 800) - 0.9).abs() < 1e-6);
+        assert_eq!(calibrate(1.0, 100, 80), 1.0);
+        assert_eq!(calibrate(1.0, 1000, 100), 1.0);
+        assert_eq!(calibrate(0.8, 1000, 0), 0.8);
+        let mut scale = 1.0;
+        for _ in 0..12 {
+            scale = calibrate(scale, 10_000, 7_200);
+        }
+        assert!((scale - 0.72).abs() < 0.01);
     }
 }
