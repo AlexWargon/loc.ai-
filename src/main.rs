@@ -428,10 +428,10 @@ impl App {
         .into();
         self.persist();
     }
+    /// Sends the draft, or queues it while a reply is still running.
     fn send(&mut self, ctx: &egui::Context) {
         let i = self.index();
-        if self.busy
-            || self.connecting
+        if self.connecting
             || !self.selected_model_ready()
             || (self.store.chats[i].draft.trim().is_empty()
                 && self.store.chats[i].draft_attachments.is_empty())
@@ -439,45 +439,79 @@ impl App {
         {
             return;
         }
-        let choice = self
-            .active_model
-            .clone()
-            .unwrap_or_else(ModelChoice::strata);
-        if self.store.chats[i].agent.enabled {
-            if let Err(error) = agent_tools::project(&self.store.chats[i].agent.project) {
+        if !self.busy {
+            let attachments = self.store.chats[i].draft_attachments.clone();
+            if let Err(error) = self.check_reply(i, &attachments) {
                 self.error = Some(error);
                 return;
             }
         }
-        if !choice.vision
-            && (self.store.chats[i]
-                .draft_attachments
-                .iter()
-                .any(|a| a.image_data.is_some())
-                || self.store.chats[i]
-                    .messages
-                    .iter()
-                    .any(|m| m.attachments.iter().any(|a| a.image_data.is_some())))
-        {
-            self.error=Some("Для отправки картинки нужна модель с поддержкой изображений. Выберите vision-модель в LM Studio. У текущего профиля Strata изображения выключены.".into());
+        let chat = &mut self.store.chats[i];
+        let text = std::mem::take(&mut chat.draft).trim().to_string();
+        let mut message = Message::new("user", text);
+        message.attachments = std::mem::take(&mut chat.draft_attachments);
+        chat.queued.push(message);
+        if self.busy {
+            self.persist();
             return;
         }
-        let text = std::mem::take(&mut self.store.chats[i].draft)
-            .trim()
-            .to_string();
+        // Anything still queued goes out first, together with the draft.
+        let message = merge_queued(&std::mem::take(&mut chat.queued));
+        self.submit(message, ctx);
+    }
+    /// Problems that would make a reply in chat `i` fail before it starts.
+    fn check_reply(&self, i: usize, attachments: &[crate::attachments::Attachment]) -> Result<(), String> {
+        let chat = &self.store.chats[i];
+        if chat.agent.enabled {
+            agent_tools::project(&chat.agent.project)?;
+        }
+        let vision = self.active_model.as_ref().is_some_and(|m| m.vision);
+        if !vision
+            && (attachments.iter().any(|a| a.image_data.is_some())
+                || chat.messages.iter().any(|m| m.attachments.iter().any(|a| a.image_data.is_some())))
+        {
+            return Err("Для отправки картинки нужна модель с поддержкой изображений. Выберите vision-модель в LM Studio. У текущего профиля Strata изображения выключены.".into());
+        }
+        Ok(())
+    }
+    /// Once the reply is over, the queued messages go out as one message.
+    /// An error keeps them waiting until the user sends again.
+    fn flush_queue(&mut self, ctx: &egui::Context) {
+        let i = self.index();
+        if self.busy
+            || self.connecting
+            || self.error.is_some()
+            || !self.selected_model_ready()
+            || self.store.chats[i].queued.is_empty()
+        {
+            return;
+        }
+        let message = merge_queued(&self.store.chats[i].queued);
+        if let Err(error) = self.check_reply(i, &message.attachments) {
+            self.error = Some(error);
+            return;
+        }
+        self.store.chats[i].queued.clear();
+        self.submit(message, ctx);
+    }
+    fn submit(&mut self, message: Message, ctx: &egui::Context) {
+        let i = self.index();
+        let choice = self
+            .active_model
+            .clone()
+            .unwrap_or_else(ModelChoice::strata);
         let chat = &mut self.store.chats[i];
         if chat.messages.is_empty() {
-            chat.title = if text.is_empty() {
-                chat.draft_attachments
+            chat.title = if message.content.is_empty() {
+                message
+                    .attachments
                     .first()
                     .map(|a| a.name.clone())
                     .unwrap_or_else(|| "Файл".into())
             } else {
-                text.chars().take(42).collect()
+                message.content.chars().take(42).collect()
             };
         }
-        let mut message = Message::new("user", text);
-        message.attachments = std::mem::take(&mut chat.draft_attachments);
         chat.messages.push(message);
         chat.updated = model::now();
         let messages = chat.messages.clone();
@@ -1400,5 +1434,47 @@ mod app_tests {
         println!(
             "Real streaming send -> regenerate -> select old version -> edit fork -> reload: passed"
         );
+    }
+}
+/// Several messages queued during one reply are sent as one, in order.
+fn merge_queued(queued: &[Message]) -> Message {
+    let text = queued
+        .iter()
+        .map(|m| m.content.trim())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let mut message = Message::new("user", text);
+    message.attachments = queued.iter().flat_map(|m| m.attachments.clone()).collect();
+    message
+}
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+    #[test]
+    fn messages_sent_during_a_reply_wait_and_go_out_together() {
+        let mut app = crate::app_tests::app();
+        let ctx = crate::theme::test_context();
+        app.busy = true;
+        app.ready = true;
+        app.active_model = Some(ModelChoice::strata());
+        app.store.settings.selected_model = ModelChoice::strata().key;
+        for text in ["первое", "второе"] {
+            app.store.chats[0].draft = text.into();
+            app.send(&ctx);
+        }
+        let chat = &app.store.chats[0];
+        assert_eq!(chat.queued.len(), 2);
+        assert!(chat.messages.is_empty() && chat.draft.is_empty());
+        // Still busy: nothing leaves the queue.
+        app.flush_queue(&ctx);
+        assert_eq!(app.store.chats[0].queued.len(), 2);
+        let merged = merge_queued(&app.store.chats[0].queued);
+        assert_eq!(merged.content, "первое\n\nвторое");
+        // An error keeps the queue for the user.
+        app.busy = false;
+        app.error = Some("boom".into());
+        app.flush_queue(&ctx);
+        assert_eq!(app.store.chats[0].queued.len(), 2);
     }
 }

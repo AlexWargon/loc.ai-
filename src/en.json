@@ -653,5 +653,13 @@
   "Загружается в память": "Loading into memory",
   "Модель читается с диска в оперативную память и видеопамять. Это может занять несколько минут; ход загрузки видно по приборам ОЗУ и VRAM вверху.": "The model is read from disk into RAM and video memory. This can take a few minutes; watch the RAM and VRAM gauges at the top to follow it.",
   "Без подтверждений": "Don't ask",
-  "Агент правит файлы и запускает команды, не спрашивая каждый раз. Удаление файлов, сеть, изменения истории git и системы всё равно требуют подтверждения. Правки можно отменить, результат команд — нет.": "The agent edits files and runs commands without asking each time. Deleting files, network access, git history and system changes still ask. Edits can be undone; command effects cannot."
+  "Агент правит файлы и запускает команды, не спрашивая каждый раз. Удаление файлов, сеть, изменения истории git и системы всё равно требуют подтверждения. Правки можно отменить, результат команд — нет.": "The agent edits files and runs commands without asking each time. Deleting files, network access, git history and system changes still ask. Edits can be undone; command effects cannot.",
+  "Долгая работа (эксперимент)": "Long run (experimental)",
+  "Агент работает до 300 действий вместо 40. Когда контекст заполняется, он пишет себе сводку прогресса и продолжает с чистого листа. Подробности из начала работы при этом теряются. Остановить можно кнопкой «Стоп».": "The agent works for up to 300 actions instead of 40. When the context fills up, it writes itself a progress note and continues from a clean slate; details from earlier in the run are lost. Use Stop to end it.",
+  "В очередь": "Queue",
+  "Отправить, когда закончится текущий ответ · Enter": "Send when the current reply ends · Enter",
+  "В очереди": "Queued",
+  "Убрать из очереди": "Remove from queue",
+  "После ошибки очередь не отправляется сама.": "After an error the queue is not sent automatically.",
+  "Отправить сейчас": "Send now"
 }

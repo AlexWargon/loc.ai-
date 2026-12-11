@@ -37,6 +37,9 @@ pub struct Config {
     /// Run edits and ordinary commands without asking. Risky commands
     /// (deleting, network, git history, system changes) still ask.
     pub auto_approve: bool,
+    /// Experimental: work far past the usual limits, folding the context
+    /// into a progress note whenever it fills up.
+    pub long_run: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
@@ -798,6 +801,7 @@ pub mod tests {
                 project: root.join("project").to_string_lossy().into(),
                 read_only: false,
                 auto_approve: false,
+                long_run: false,
             };
             Self { root, config }
         }

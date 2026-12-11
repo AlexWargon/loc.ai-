@@ -166,6 +166,42 @@ const WRAP_UP: &str = "Stop using tools now. Using only what you have already ga
 fn wrap_up_due(round: usize, calls: usize, size: usize, budget: usize) -> bool {
     round + 1 >= MAX_ROUNDS || calls >= MAX_CALLS || size > budget * 9 / 10
 }
+/// Long-run mode: how far one reply may go before it must answer.
+const LONG_ROUNDS: usize = 150;
+const LONG_CALLS: usize = 300;
+/// Long-run mode folds the context once it is this full (percent).
+const CHECKPOINT_AT: usize = 70;
+const CHECKPOINT: &str = "The context is nearly full and will be cleared. Do not call tools now. Write a progress note for yourself that will replace everything above: 1) the task in one or two sentences; 2) what is done, with the exact files changed and the commands run and their results; 3) key facts you found (paths, function names, line numbers, errors); 4) what remains, as concrete next steps. Be specific and compact; this note is all you will keep.";
+const RESUME: &str = "Continue the task from your progress note above. Re-read any file before editing it. When the whole task is done, stop calling tools and give the final answer.";
+/// Long-run decisions for one round: answer now, fold the context, or go on.
+#[derive(Debug, PartialEq)]
+enum LongStep { Answer, Checkpoint, Continue }
+fn long_step(round: usize, calls: usize, size: usize, limit: usize) -> LongStep {
+    if round + 1 >= LONG_ROUNDS || calls >= LONG_CALLS {
+        LongStep::Answer
+    } else if size > limit * CHECKPOINT_AT / 100 {
+        LongStep::Checkpoint
+    } else {
+        LongStep::Continue
+    }
+}
+/// The fresh context after a checkpoint: the fixed instructions, the task
+/// as the user wrote it, the note, and the request to go on.
+fn resumed_turns(head: &[Value], task: &Value, note: &str) -> Vec<Value> {
+    let mut turns = head.to_vec();
+    turns.push(task.clone());
+    turns.push(json!({"role":"assistant","content":format!("Progress note:\n{note}")}));
+    turns.push(json!({"role":"user","content":RESUME}));
+    turns
+}
+/// When the model cannot write the note itself (the request no longer
+/// fits), the action log stands in for it.
+fn fallback_note(actions: &[Value]) -> String {
+    format!(
+        "Automatic note: the context overflowed before a summary could be written. Recent actions (data; re-check before relying on them): {}",
+        json!(actions)
+    )
+}
 /// Tool definitions and the agent instructions are sent with every request.
 const TOOLS_RESERVE: u64 = 1536;
 /// Results of the newest tool calls are never trimmed.
@@ -527,6 +563,9 @@ impl Session {
         turns.extend(notes);
         turns.extend(history);
         debug_assert!(turns[lead..].iter().skip_while(|t| t["role"] == "system").all(|t| t["role"] != "system"));
+        if self.config.long_run {
+            return self.run_long(turns, lead, budget, max_output);
+        }
         let mut overflow_retried = false;
         for round in 0..MAX_ROUNDS {
             if self.stopped() {
@@ -587,6 +626,105 @@ impl Session {
                 } else {
                     self.tool(call)
                 };
+                let result = json!({"role":"tool","tool_call_id":call.id,"content":agent_tools::clipped(&result,12000)});
+                turns.push(result.clone());
+                self.wire.push(result);
+            }
+            self.emit(Event::AgentWire(self.id, self.wire.clone()));
+            if self.stopped() {
+                return Ok(true);
+            }
+        }
+        Err("Agent reached the step limit; completed actions are saved".into())
+    }
+    /// Experimental long-run loop: like `run`, but instead of answering
+    /// when the context fills, the model writes a progress note and the
+    /// work goes on from that note in a fresh context.
+    fn run_long(&mut self, mut turns: Vec<Value>, lead: usize, budget: usize, max_output: u64) -> Result<bool, String> {
+        let head: Vec<Value> = turns[..lead].to_vec();
+        let task = turns
+            .iter()
+            .rev()
+            .find(|t| t["role"] == "user")
+            .cloned()
+            .ok_or("No task to work on")?;
+        let mut log: Vec<Value> = vec![];
+        let mut force_checkpoint = false;
+        for round in 0..LONG_ROUNDS {
+            if self.stopped() {
+                return Ok(true);
+            }
+            let limit = (budget as f64 / self.scale) as usize;
+            if turns_size(&turns) > limit {
+                compact_tool_results(&mut turns, limit);
+            }
+            let mut step = long_step(round, self.calls as usize, turns_size(&turns), limit);
+            if force_checkpoint && step == LongStep::Continue {
+                step = LongStep::Checkpoint;
+            }
+            force_checkpoint = false;
+            if step == LongStep::Checkpoint {
+                let mut request = turns.clone();
+                request.push(json!({"role":"user","content":CHECKPOINT}));
+                let note = if turns_size(&request) > limit {
+                    fallback_note(&log)
+                } else {
+                    match self.request(&request, max_output.max(1024), false) {
+                        Ok(Some(response)) if !response.text.trim().is_empty() => response.text,
+                        Ok(Some(_)) => fallback_note(&log),
+                        Ok(None) => return Ok(true),
+                        Err(error) if error.contains("exceeds the context window") => {
+                            self.scale = (self.scale * 1.3).min(MAX_SCALE);
+                            fallback_note(&log)
+                        }
+                        Err(error) => return Err(error),
+                    }
+                };
+                self.partial.clear();
+                turns = resumed_turns(&head, &task, &note);
+                self.wire.push(json!({"role":"assistant","content":format!("Progress note:\n{note}")}));
+                self.emit(Event::AgentWire(self.id, self.wire.clone()));
+                log.clear();
+                continue;
+            }
+            let answer = step == LongStep::Answer;
+            let request_turns = if answer {
+                let mut final_turns = turns.clone();
+                final_turns.push(json!({"role":"user","content":WRAP_UP}));
+                final_turns
+            } else {
+                turns.clone()
+            };
+            let response = match self.request(&request_turns, max_output, !answer) {
+                Ok(Some(response)) => response,
+                Ok(None) => return Ok(true),
+                Err(error) if error.contains("exceeds the context window") => {
+                    self.scale = (self.scale * 1.3).min(MAX_SCALE);
+                    force_checkpoint = true;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let assistant = response.message();
+            self.wire.push(assistant.clone());
+            self.partial.clear();
+            turns.push(assistant);
+            if response.calls.is_empty() || answer {
+                self.emit(Event::AgentWire(self.id, self.wire.clone()));
+                if response.text.is_empty() {
+                    return Err("The model returned no text or tool call".into());
+                }
+                return Ok(false);
+            }
+            for call in response.calls.values() {
+                if call.id.is_empty() {
+                    return Err("Tool call has no ID".into());
+                }
+                let result = self.tool(call);
+                log.push(json!({"tool":call.name,"arguments":agent_tools::clipped(&call.arguments,200),"result":agent_tools::clipped(&result,200)}));
+                if log.len() > 12 {
+                    log.remove(0);
+                }
                 let result = json!({"role":"tool","tool_call_id":call.id,"content":agent_tools::clipped(&result,12000)});
                 turns.push(result.clone());
                 self.wire.push(result);
@@ -820,6 +958,25 @@ mod tests {
         assert!(wrap_up_due(MAX_ROUNDS - 1, 0, 1000, 30_000));
         assert!(wrap_up_due(3, MAX_CALLS, 1000, 30_000));
         assert!(wrap_up_due(3, 5, 27_001, 30_000));
+    }
+    #[test]
+    fn long_run_folds_the_context_instead_of_stopping() {
+        // Where the normal mode would already answer, long-run goes on.
+        assert!(wrap_up_due(MAX_ROUNDS - 1, MAX_CALLS, 1000, 30_000));
+        assert_eq!(long_step(MAX_ROUNDS, MAX_CALLS, 1000, 30_000), LongStep::Continue);
+        assert_eq!(long_step(20, 50, 21_001, 30_000), LongStep::Checkpoint);
+        assert_eq!(long_step(LONG_ROUNDS - 1, 0, 1000, 30_000), LongStep::Answer);
+        assert_eq!(long_step(5, LONG_CALLS, 1000, 30_000), LongStep::Answer);
+        let head = vec![json!({"role":"system","content":"rules"})];
+        let task = json!({"role":"user","content":"add a loading screen"});
+        let turns = resumed_turns(&head, &task, "done: ui.rs edited; next: tests");
+        let roles: Vec<_> = turns.iter().map(|t| t["role"].as_str().unwrap()).collect();
+        // System only at the start, then the task, note and resume request.
+        assert_eq!(roles, ["system", "user", "assistant", "user"]);
+        assert_eq!(turns[1], task);
+        assert!(turns[2]["content"].as_str().unwrap().contains("ui.rs edited"));
+        assert!(turns_size(&turns) < 400);
+        assert!(fallback_note(&[json!({"tool":"read_file"})]).contains("read_file"));
     }
     #[test]
     fn denied_or_cancelled_edit_is_not_executed() {

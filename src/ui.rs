@@ -2045,6 +2045,48 @@ impl App {
                 });
             });
     }
+    /// Messages waiting for the current reply to end, each removable.
+    fn queued_messages(&mut self, ui: &mut egui::Ui, i: usize) {
+        if self.store.chats[i].queued.is_empty() {
+            return;
+        }
+        let colors = self.store.settings.theme.palette();
+        let mut remove = None;
+        for (n, message) in self.store.chats[i].queued.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("В очереди")).size(theme::size::CAPTION).color(colors.accent));
+                let mut text: String = message.content.lines().next().unwrap_or("").chars().take(90).collect();
+                if text.is_empty() {
+                    text = message.attachments.first().map(|a| a.name.clone()).unwrap_or_default();
+                } else if message.attachments.len() > 0 {
+                    text.push_str(&lformat!(" · файлов: {}", " · files: {}", message.attachments.len()));
+                }
+                ui.label(RichText::new(text).size(theme::size::SMALL).color(colors.muted));
+                if ui.small_button("✕").on_hover_text(tr("Убрать из очереди")).clicked() {
+                    remove = Some(n);
+                }
+            });
+        }
+        if !self.busy && self.error.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tr("После ошибки очередь не отправляется сама.")).size(theme::size::CAPTION).color(colors.muted));
+                if ui.small_button(tr("Отправить сейчас")).clicked() {
+                    // The queue goes out on the next frame once the error is gone.
+                    self.error = None;
+                }
+            });
+        }
+        if let Some(n) = remove {
+            let message = self.store.chats[i].queued.remove(n);
+            // Nothing typed is lost: a removed message returns to the draft if it is empty.
+            if self.store.chats[i].draft.trim().is_empty() && self.store.chats[i].draft_attachments.is_empty() {
+                self.store.chats[i].draft = message.content;
+                self.store.chats[i].draft_attachments = message.attachments;
+            }
+            self.persist();
+        }
+        ui.add_space(6.0);
+    }
     fn composer(&mut self, ctx: &egui::Context) {
         let colors = self.store.settings.theme.palette();
         egui::TopBottomPanel::bottom("input-area")
@@ -2083,6 +2125,7 @@ impl App {
                 }
                 let i = self.index();
                 let id = egui::Id::new("composer");
+                self.queued_messages(ui, i);
                 self.agent_controls(ui);
                 let enter = !self.image_viewer.is_open() && ui.memory(|m| m.has_focus(id))
                     && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
@@ -2154,6 +2197,10 @@ impl App {
                                 if self.busy {
                                     if composer_button(ui,ComposerIcon::Stop,if wide {Some(tr("Остановить"))}else{None},self.reply_state!=reply_state::ReplyState::Stopping,false).on_hover_text(tr("Остановить ответ")).clicked(){
                                         self.request_stop();
+                                    }
+                                    let has_draft=!self.store.chats[i].draft.trim().is_empty() || !self.store.chats[i].draft_attachments.is_empty();
+                                    if has_draft && self.attachments_loading==0 {
+                                        if composer_button(ui,ComposerIcon::Send,if wide {Some(tr("В очередь"))}else{None},true,false).on_hover_text(tr("Отправить, когда закончится текущий ответ · Enter")).clicked() || enter {self.send(ctx);}
                                     }
                                 } else {
                                     let has_images=self.store.chats[i].draft_attachments.iter().any(|a|a.image_data.is_some());
@@ -2777,6 +2824,7 @@ impl eframe::App for App {
             crate::motion::set_enabled(ctx, self.store.settings.animations);
         }
         self.poll(ctx);
+        self.flush_queue(ctx);
         let viewing_image = self.image_viewer.is_open();
         if viewing_image {
             self.image_viewer.show(ctx);

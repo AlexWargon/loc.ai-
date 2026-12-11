@@ -127,6 +127,9 @@ pub struct Chat {
     /// Real/estimated prompt token ratio measured from server replies.
     #[serde(default = "default_token_scale")]
     pub token_scale: f32,
+    /// Messages written while a reply was running; sent together when it ends.
+    #[serde(default)]
+    pub queued: Vec<Message>,
 }
 fn default_token_scale() -> f32 {
     1.0
@@ -145,6 +148,7 @@ impl Chat {
             agent: Default::default(),
             window_start: 0,
             token_scale: 1.0,
+            queued: vec![],
         }
     }
     pub fn matches(&self, query: &str) -> bool {
