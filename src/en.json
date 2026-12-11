@@ -633,5 +633,8 @@
   "Анимации интерфейса": "Interface animations",
   "Плавное появление сообщений, индикатор ответа и подсветка поля ввода.": "Smooth message appearance, reply indicator and message box highlight.",
   "Штраф за повтор уже встречавшихся слов. Высокие значения у Qwen вызывают переход на другой язык (например, вставки на китайском); попробуйте 0.5–1.0.": "Penalty for repeating words already used. High values make Qwen switch language (e.g. Chinese insertions); try 0.5–1.0.",
-  "Смотрит оглавление файла": "Reading file outline"
+  "Смотрит оглавление файла": "Reading file outline",
+  "Размер окна": "Window size",
+  "Перезапустить модель": "Restart model",
+  "Большое окно занимает больше видеопамяти: генерация может замедлиться, а длинный запрос дольше обрабатывается.": "A large window takes more video memory: generation may slow down and long prompts take longer to process."
 }

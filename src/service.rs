@@ -85,7 +85,7 @@ pub(crate) fn notify(tx: &Sender<Event>, ctx: &eframe::egui::Context, e: Event) 
         ctx.request_repaint();
     }
 }
-fn ready_context(h: &Value) -> Result<Option<u64>, String> {
+pub(crate) fn ready_context(h: &Value) -> Result<Option<u64>, String> {
     if h["model"].as_str().is_some_and(|name| name != MODEL) {
         return Err("Порт 8081 занят другой моделью".into());
     }

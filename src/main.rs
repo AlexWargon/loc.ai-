@@ -327,7 +327,7 @@ impl App {
         self.persist();
     }
     fn connect(&mut self, ctx: &egui::Context) {
-        let Some(choice) = self
+        let Some(mut choice) = self
             .models
             .iter()
             .find(|m| m.key == self.store.settings.selected_model)
@@ -337,6 +337,11 @@ impl App {
                 Some("Сначала обновите модели LM Studio, чтобы загрузить выбранную модель.".into());
             return;
         };
+        if choice.backend == backends::Backend::LmStudio {
+            if let Some(&n) = self.store.settings.context_sizes.get(&choice.key) {
+                choice.context = n;
+            }
+        }
         self.reply_state = reply_state::ReplyState::Idle;
         self.error = None;
         self.connecting = true;

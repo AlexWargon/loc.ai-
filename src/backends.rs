@@ -28,6 +28,9 @@ pub struct ModelChoice {
     pub context: u64,
     #[serde(default)]
     pub vision: bool,
+    /// Largest context the model supports, 0 when unknown.
+    #[serde(default)]
+    pub max_context: u64,
 }
 impl ModelChoice {
     pub fn strata() -> Self {
@@ -39,6 +42,7 @@ impl ModelChoice {
             load_key: String::new(),
             context: 32768,
             vision: false,
+            max_context: 0,
         }
     }
     pub fn url(&self) -> &str {
@@ -122,24 +126,74 @@ pub fn catalog_values(items: Vec<Value>) -> Vec<ModelChoice> {
             model_id: format!("strata-gui-{:x}", hash.finish()),
             load_key: key.into(),
             context: v["maxContextLength"].as_u64().unwrap_or(8192).min(8192),
+            max_context: v["maxContextLength"].as_u64().unwrap_or(0),
         });
     }
     result
 }
-pub fn configured_strata(root: &Path) -> ModelChoice {
-    let mut choice = ModelChoice::strata();
-    let read = |path: &Path| {
-        std::fs::read(path)
-            .ok()
-            .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
-    };
-    let profile = read(&root.join("runtime/profiles/launch-heretic-chat-8k.json"));
-    let source = profile
+fn read_json(path: &Path) -> Option<Value> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
+}
+/// The Strata launch config the runtime profile points at.
+fn strata_config_path(root: &Path) -> PathBuf {
+    read_json(&root.join("runtime/profiles/launch-heretic-chat-8k.json"))
         .as_ref()
         .and_then(|p| p["source_config"].as_str())
         .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("runtime/localappdata/Strata/launch/heretic-chat-8k.json"));
-    if let Some(config) = read(&source) {
+        .unwrap_or_else(|| root.join("runtime/localappdata/Strata/launch/heretic-chat-8k.json"))
+}
+/// Value following `--max-context` in the config's launch arguments.
+fn max_context_arg(config: &Value) -> Option<u64> {
+    let args = config["args"].as_array()?;
+    let at = args.iter().position(|a| a == "--max-context")?;
+    args.get(at + 1)?.as_str()?.parse().ok()
+}
+/// Rewrites every `--max-context N` in the Strata launch config (the runtime
+/// keeps copies of the arguments in several lists). A one-time backup of the
+/// original config is kept next to it.
+pub fn set_strata_context(root: &Path, context: u64) -> Result<(), String> {
+    fn rewrite(value: &mut Value, context: u64) {
+        match value {
+            Value::Array(items) => {
+                if let Some(at) = items.iter().position(|a| a == "--max-context") {
+                    if let Some(slot) = items.get_mut(at + 1) {
+                        *slot = Value::String(context.to_string());
+                    }
+                }
+                items.iter_mut().for_each(|v| rewrite(v, context));
+            }
+            Value::Object(fields) => fields.values_mut().for_each(|v| rewrite(v, context)),
+            _ => {}
+        }
+    }
+    let path = strata_config_path(root);
+    let mut config = read_json(&path).ok_or("Конфигурация Strata не найдена или повреждена")?;
+    if max_context_arg(&config).is_none() {
+        return Err("В конфигурации Strata нет параметра --max-context".into());
+    }
+    rewrite(&mut config, context);
+    if let Some(name) = config["display_name"].as_str() {
+        if let Some(cut) = name.rfind(" (").filter(|_| name.ends_with("K)")) {
+            config["display_name"] = serde_json::json!(format!("{} ({}K)", &name[..cut], context / 1024));
+        }
+    }
+    let backup = path.with_extension("json.before-context-setting.bak");
+    if !backup.exists() {
+        std::fs::copy(&path, &backup).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    std::fs::rename(tmp, path).map_err(|e| e.to_string())
+}
+pub fn configured_strata(root: &Path) -> ModelChoice {
+    let mut choice = ModelChoice::strata();
+    if let Some(config) = read_json(&strata_config_path(root)) {
+        if let Some(context) = max_context_arg(&config) {
+            choice.context = context;
+        }
         choice.vision = config["ui_vision_enabled"] != false
             && config["args"]
                 .as_array()
@@ -282,11 +336,21 @@ pub fn connect(
         );
         let result = (|| -> Result<u64, String> {
             if let Some(old) = previous.as_ref() {
-                if old.key != choice.key {
+                // A new context size needs the model reloaded.
+                if old.key != choice.key || old.context != choice.context {
                     stop_choice(&root, old)?;
                 }
             }
             if choice.backend == Backend::Strata {
+                // An engine already running with another context size (left by
+                // an earlier session, or before the setting changed) is restarted.
+                if let Ok(h) = service::health() {
+                    if let Ok(Some(running)) = service::ready_context(&h) {
+                        if running != choice.context {
+                            stop_choice(&root, &choice)?;
+                        }
+                    }
+                }
                 let context = service::ensure_strata(&root)?;
                 choice.vision = service::client(5)
                     .and_then(|client| {
@@ -383,6 +447,40 @@ mod tests {
         assert_eq!(fallback.len(), 1);
         assert_eq!(fallback[0].backend, Backend::Strata);
         assert_eq!(std::fs::read(cache_path(&root)).unwrap(), b"broken cache");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn context_size_is_rewritten_in_every_argument_list_and_read_back() {
+        let root = std::env::temp_dir().join(format!(
+            "loc-ai-context-size-{}-{}",
+            std::process::id(),
+            crate::model::now()
+        ));
+        let path = root.join("runtime/localappdata/Strata/launch/heretic-chat-8k.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let args = serde_json::json!(["--kv", "int8", "--max-context", "32768", "--vision"]);
+        let config = serde_json::json!({
+            "args": args, "args_written": args,
+            "ui_effort_base": {"args": args},
+            "display_name": "Heretic v2 IQ4_XS Chat (32K)", "port": 8081
+        });
+        std::fs::write(&path, config.to_string()).unwrap();
+        assert_eq!(configured_strata(&root).context, 32768);
+        set_strata_context(&root, 65536).unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for list in [&saved["args"], &saved["args_written"], &saved["ui_effort_base"]["args"]] {
+            assert_eq!(list, &serde_json::json!(["--kv", "int8", "--max-context", "65536", "--vision"]));
+        }
+        assert_eq!(saved["display_name"], "Heretic v2 IQ4_XS Chat (64K)");
+        assert_eq!(saved["port"], 8081);
+        assert_eq!(configured_strata(&root).context, 65536);
+        // The first original is kept as a backup and not overwritten later.
+        set_strata_context(&root, 16384).unwrap();
+        let backup = path.with_extension("json.before-context-setting.bak");
+        let original: Value = serde_json::from_slice(&std::fs::read(&backup).unwrap()).unwrap();
+        assert_eq!(original["args"][3], "32768");
+        std::fs::write(&path, r#"{"args":["--kv","int8"]}"#).unwrap();
+        assert!(set_strata_context(&root, 8192).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

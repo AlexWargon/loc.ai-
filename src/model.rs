@@ -186,6 +186,8 @@ pub struct Settings {
     pub animations: bool,
     /// Penalises tokens already present; Qwen's recommended 1.5 can make it switch language.
     pub presence_penalty: f32,
+    /// Context window chosen per LM Studio model key (Strata keeps it in its launch config).
+    pub context_sizes: std::collections::BTreeMap<String, u64>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -204,6 +206,7 @@ impl Default for Settings {
             language: crate::i18n::Language::default(),
             animations: true,
             presence_penalty: 1.5,
+            context_sizes: Default::default(),
         }
     }
 }

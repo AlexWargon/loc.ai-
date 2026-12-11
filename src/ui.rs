@@ -209,6 +209,7 @@ fn flat_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response 
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+const CONTEXT_SIZES: [u64; 9] = [4096, 8192, 16384, 24576, 32768, 49152, 65536, 98304, 131072];
 /// Green while there is room, accent when filling up, red when nearly full.
 fn usage_color(fraction: f32, colors: &theme::Palette, danger: Color32) -> Color32 {
     if fraction >= 0.9 {
@@ -296,14 +297,75 @@ fn header_icon(ui: &mut egui::Ui, icon: HeaderIcon, label: &str) -> egui::Respon
     response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label)
 }
 
-fn themed_slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) -> egui::Response {
+/// Thin themed slider: 4 px rail, accent fill, small handle that grows on
+/// hover/drag. Click or drag to set, arrow keys step when focused.
+fn num_slider<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    range: std::ops::RangeInclusive<T>,
+    step: f64,
+) -> egui::Response {
+    let (min, max) = (range.start().to_f64(), range.end().to_f64());
+    let mut current = value.to_f64();
+    let response = slim_slider(ui, &mut current, min, max, step);
+    if response.changed() {
+        *value = T::from_f64(current);
+    }
+    response
+}
+fn slim_slider(ui: &mut egui::Ui, value: &mut f64, min: f64, max: f64, step: f64) -> egui::Response {
     let colors = theme::current(ui.ctx());
-    ui.scope(|ui| {
-        ui.visuals_mut().selection.bg_fill = colors.accent;
-        ui.visuals_mut().selection.stroke = egui::Stroke::new(1.0, colors.bg);
-        ui.add(slider)
-    })
-    .inner
+    let (rect, mut response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width().max(60.0), 22.0),
+        egui::Sense::click_and_drag(),
+    );
+    let enabled = ui.is_enabled();
+    let shown = *value;
+    response.widget_info(|| egui::WidgetInfo::slider(enabled, shown, ""));
+    let rail = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width() - 16.0, 4.0));
+    let snap = |v: f64| (min + ((v - min) / step).round() * step).clamp(min, max);
+    let mut next = *value;
+    if let Some(pointer) = response.interact_pointer_pos() {
+        let t = ((pointer.x - rail.left()) / rail.width()).clamp(0.0, 1.0) as f64;
+        next = snap(min + t * (max - min));
+    }
+    if response.has_focus() {
+        let (up, down) = ui.input_mut(|i| {
+            let up = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
+                || i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+            let down = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
+                || i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+            (up, down)
+        });
+        if up {
+            next = snap(*value + step);
+        } else if down {
+            next = snap(*value - step);
+        }
+    }
+    if (next - *value).abs() > step * 1e-6 {
+        *value = next;
+        response.mark_changed();
+    }
+    let t = if max > min { ((*value - min) / (max - min)).clamp(0.0, 1.0) as f32 } else { 0.0 };
+    let x = rail.left() + rail.width() * t;
+    let active = response.hovered() || response.dragged() || response.has_focus();
+    let grow = crate::motion::toggle(ui.ctx(), response.id.with("grow"), active, 0.12);
+    let accent = if enabled { colors.accent } else { colors.muted };
+    let painter = ui.painter();
+    painter.rect_filled(rail, 2, colors.line);
+    painter.rect_filled(egui::Rect::from_min_max(rail.min, egui::pos2(x, rail.max.y)), 2, accent);
+    let center = egui::pos2(x, rail.center().y);
+    if grow > 0.0 {
+        painter.circle_filled(center, 6.0 + 5.0 * grow, accent.gamma_multiply(0.18 * grow));
+    }
+    painter.circle_filled(center, 6.0 + 1.0 * grow, accent);
+    painter.circle_stroke(center, 6.0 + 1.0 * grow, egui::Stroke::new(2.0, colors.panel));
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 #[derive(Clone, Copy)]
 enum ComposerIcon {
@@ -1340,18 +1402,18 @@ impl App {
                     section(ui,tr("Модель"));
                     self.model_picker(ui,ctx);
                     ui.add_space(15.0);row(ui,"Temperature",&format!("{:.2}",self.store.settings.temperature));
-                    changed|=themed_slider(ui,egui::Slider::new(&mut self.store.settings.temperature,0.0..=1.5).show_value(false).trailing_fill(true).handle_shape(egui::style::HandleShape::Circle)).changed();
+                    changed|=num_slider(ui,&mut self.store.settings.temperature,0.0..=1.5,0.01).changed();
                     ui.add_space(10.0);row(ui,tr("Максимальный ответ"),&format!("{}",self.store.settings.max_tokens));
-                    changed|=themed_slider(ui,egui::Slider::new(&mut self.store.settings.max_tokens,256..=8192).show_value(false).trailing_fill(true).handle_shape(egui::style::HandleShape::Circle)).changed();
+                    changed|=num_slider(ui,&mut self.store.settings.max_tokens,256..=8192,64.0).changed();
                     ui.add_space(16.0);
                     disclosure(ui, "system-instruction", tr("Системная инструкция"), |ui| {
                     changed|=ui.add(egui::TextEdit::multiline(&mut self.store.settings.system_prompt).font(egui::FontId::proportional(14.0)).margin(egui::vec2(10.0,9.0)).hint_text(tr("Например: отвечай по-русски, кратко и по делу.")).desired_rows(4).desired_width(f32::INFINITY)).changed();
                     });
                     disclosure(ui, "advanced-generation", tr("Дополнительные параметры"), |ui| {
                     ui.add_space(10.0);row(ui,"Top-p",&format!("{:.2}",self.store.settings.top_p));
-                    changed|=themed_slider(ui,egui::Slider::new(&mut self.store.settings.top_p,0.05..=1.0).show_value(false).trailing_fill(true).handle_shape(egui::style::HandleShape::Circle)).changed();
+                    changed|=num_slider(ui,&mut self.store.settings.top_p,0.05..=1.0,0.01).changed();
                     ui.add_space(10.0);row(ui,"Presence penalty",&format!("{:.2}",self.store.settings.presence_penalty));
-                    changed|=themed_slider(ui,egui::Slider::new(&mut self.store.settings.presence_penalty,0.0..=2.0).step_by(0.05).show_value(false).trailing_fill(true).handle_shape(egui::style::HandleShape::Circle)).changed();
+                    changed|=num_slider(ui,&mut self.store.settings.presence_penalty,0.0..=2.0,0.05).changed();
                     ui.add(egui::Label::new(RichText::new(tr("Штраф за повтор уже встречавшихся слов. Высокие значения у Qwen вызывают переход на другой язык (например, вставки на китайском); попробуйте 0.5–1.0.")).size(13.0).color(colors.muted)).wrap());
                     });
                     ui.add_space(8.0);
@@ -1361,6 +1423,8 @@ impl App {
                     row(ui, tr("Использовано"), &format!("{} / {}", tokens, self.context));
                     let fraction=(tokens as f32 / self.context.max(1) as f32).clamp(0.0, 1.0);
                     ui.add(egui::ProgressBar::new(fraction).fill(usage_color(fraction,&colors,ui.visuals().error_fg_color)).desired_height(6.0));
+                    ui.add_space(10.0);
+                    self.context_size_picker(ui,ctx);
                     ui.add_space(8.0);
                     disclosure(ui, "context-details", tr("Включено в контекст"), |ui| {
                         row(ui,tr("История диалога"),&lformat!("{} сообщений","{} messages",self.store.chats[i].messages.len()));
@@ -1386,7 +1450,7 @@ impl App {
                             self.store.settings.ui_scale=scale as f32/100.0;ctx.set_zoom_factor(self.store.settings.ui_scale);changed=true;
                         }
                         ui.add_space(10.0);row(ui,tr("Размер текста"),&format!("{:.0}",self.store.settings.font_size));
-                        changed|=themed_slider(ui,egui::Slider::new(&mut self.store.settings.font_size,14.0..=24.0).show_value(false)).changed();
+                        changed|=num_slider(ui,&mut self.store.settings.font_size,14.0..=24.0,1.0).changed();
                         section(ui, tr("Ширина транскрипта"));
                         let mut width = self.store.settings.transcript_width;
                         egui::ComboBox::from_id_salt("transcript-width")
@@ -1603,6 +1667,81 @@ impl App {
             } else {
                 self.connect(ctx);
             }
+        }
+    }
+    /// Context window size for the selected model. Strata keeps it in its
+    /// launch config, LM Studio per model in the settings; a loaded model is
+    /// reloaded with the new size on request.
+    fn context_size_picker(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let colors = self.store.settings.theme.palette();
+        let key = self.store.settings.selected_model.clone();
+        let Some(model) = self.models.iter().find(|m| m.key == key).cloned() else {
+            return;
+        };
+        let strata = model.backend == crate::backends::Backend::Strata;
+        let configured = if strata {
+            model.context
+        } else {
+            self.store.settings.context_sizes.get(&key).copied().unwrap_or(model.context)
+        };
+        let sizes: Vec<u64> = CONTEXT_SIZES
+            .iter()
+            .copied()
+            .filter(|&n| model.max_context == 0 || n <= model.max_context)
+            .collect();
+        let mut chosen = configured;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr("Размер окна")).size(13.0).color(colors.muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled_ui(!self.busy && !self.connecting, |ui| {
+                    egui::ComboBox::from_id_salt("context-size")
+                        .selected_text(lformat!("{}K токенов", "{}K tokens", configured / 1024))
+                        .width(130.0)
+                        .show_ui(ui, |ui| {
+                            for n in &sizes {
+                                ui.selectable_value(&mut chosen, *n, lformat!("{}K токенов", "{}K tokens", n / 1024));
+                            }
+                        });
+                });
+            });
+        });
+        if chosen != configured {
+            let saved = if strata {
+                crate::backends::set_strata_context(&self.root, chosen)
+            } else {
+                self.store.settings.context_sizes.insert(key.clone(), chosen);
+                self.persist();
+                Ok(())
+            };
+            match saved {
+                Ok(()) => {
+                    if let Some(entry) = self.models.iter_mut().find(|m| m.key == key) {
+                        if strata {
+                            entry.context = chosen;
+                        }
+                    }
+                }
+                Err(e) => self.error = Some(lformat!("Не удалось изменить размер контекста: {}", "Could not change the context size: {}", e)),
+            }
+        }
+        let loaded = self.active_model.as_ref().filter(|a| a.key == key).map(|a| a.context);
+        let wanted = if strata {
+            self.models.iter().find(|m| m.key == key).map_or(configured, |m| m.context)
+        } else {
+            self.store.settings.context_sizes.get(&key).copied().unwrap_or(model.context)
+        };
+        if let Some(current) = loaded.filter(|&c| c != wanted) {
+            ui.add(egui::Label::new(RichText::new(lformat!(
+                "Модель работает с окном {}K. Новый размер применится после перезапуска модели.",
+                "The model runs with a {}K window. The new size applies after the model restarts.",
+                current / 1024
+            )).size(13.0).color(colors.accent)).wrap());
+            if ui.add_enabled(!self.busy && !self.connecting, egui::Button::new(tr("Перезапустить модель"))).clicked() {
+                self.connect(ctx);
+            }
+        }
+        if wanted > 32768 {
+            ui.add(egui::Label::new(RichText::new(tr("Большое окно занимает больше видеопамяти: генерация может замедлиться, а длинный запрос дольше обрабатывается.")).size(13.0).color(colors.muted)).wrap());
         }
     }
     /// Small context usage bar in the header; colour warns before the window fills up.
