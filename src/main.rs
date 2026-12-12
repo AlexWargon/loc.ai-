@@ -14,6 +14,7 @@ mod context;
 mod emoji;
 mod find;
 mod history_layout;
+mod icons;
 mod i18n;
 mod image_viewer;
 mod layout;

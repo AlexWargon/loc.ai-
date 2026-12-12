@@ -207,6 +207,20 @@ pub struct Settings {
     pub context_sizes: std::collections::BTreeMap<String, u64>,
     /// Let the model think before answering (slower, often better on hard tasks).
     pub thinking: bool,
+    /// Which icon is drawn beside the model name in the chat.
+    #[serde(alias = "skull_style", deserialize_with = "model_icon_or_number")]
+    pub model_icon: crate::icons::ModelIcon,
+    /// Size of the icon beside the model name, in pixels.
+    #[serde(alias = "skull_size")]
+    pub model_icon_size: f32,
+}
+/// Reads the icon by name, or as the number an earlier build stored (0–3).
+fn model_icon_or_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::icons::ModelIcon, D::Error> {
+    use crate::icons::ModelIcon;
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Number(n) => *ModelIcon::ALL.get(n.as_u64().unwrap_or(0) as usize).unwrap_or(&ModelIcon::Skull),
+        other => serde_json::from_value(other).unwrap_or_default(),
+    })
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -227,6 +241,8 @@ impl Default for Settings {
             presence_penalty: 1.5,
             context_sizes: Default::default(),
             thinking: false,
+            model_icon: Default::default(),
+            model_icon_size: 22.0,
         }
     }
 }

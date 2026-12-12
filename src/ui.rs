@@ -1,22 +1,7 @@
 use super::*;
 use crate::i18n::tr;
+use crate::icons::{interface_wheel_scale, model_icon, star};
 
-fn star(ui: &mut egui::Ui, size: f32) {
-    let colors = theme::current(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    let c = rect.center();
-    for n in 0..10 {
-        let a = n as f32 * std::f32::consts::TAU / 10.0;
-        let d = egui::vec2(a.cos(), a.sin());
-        ui.painter().line_segment(
-            [c + d * size * 0.15, c + d * size * 0.43],
-            egui::Stroke::new(1.7, colors.accent),
-        );
-    }
-}
-fn interface_wheel_scale(current: f32, delta: i32) -> f32 {
-    (current + delta as f32 / 120.0 * 0.05).clamp(0.65, 1.5)
-}
 fn transcript_width(available: f32, preferred: f32) -> f32 {
     if preferred <= 0.0 || !preferred.is_finite() {
         available
@@ -1783,6 +1768,21 @@ impl App {
                             changed=true;
                         }
                         ui.add(egui::Label::new(RichText::new(tr("Плавное появление сообщений, индикатор ответа и подсветка поля ввода.")).size(theme::size::SMALL).color(colors.muted)).wrap());
+                        section(ui, tr("Значок модели в чате"));
+                        let before = self.store.settings.model_icon;
+                        egui::ComboBox::from_id_salt("model-icon")
+                            .selected_text(tr(before.label()))
+                            .width((ui.available_width() - 8.0).max(64.0))
+                            .show_ui(ui, |ui| {
+                                for icon in crate::icons::ModelIcon::ALL {
+                                    ui.selectable_value(&mut self.store.settings.model_icon, icon, tr(icon.label()));
+                                }
+                            });
+                        changed |= self.store.settings.model_icon != before;
+                        ui.add(egui::Label::new(RichText::new(tr("Маленький анимированный значок рядом с именем модели.")).size(theme::size::SMALL).color(colors.muted)).wrap());
+                        ui.add_space(10.0);
+                        row(ui,tr("Размер значка"),&format!("{:.0} px",self.store.settings.model_icon_size));
+                        changed|=num_slider(ui,&mut self.store.settings.model_icon_size,14.0..=48.0,1.0).changed();
                         ui.add_space(16.0);
                         disclosure(ui, "idle-settings", tr("Память и автовыгрузка"), |ui| {
                         let mut idle=self.store.settings.idle_unload_minutes;
@@ -1968,8 +1968,8 @@ impl App {
             tr("Дождитесь конца ответа, затем обновите.").to_string()
         } else {
             lformat!(
-                "Есть новая сборка loc.ai (собрана {} мин назад). Приложение перезапустится, чаты и загруженная модель сохранятся. Текущая версия уйдёт в папку desktop\\versions (хранятся 10 последних).",
-                "A new loc.ai build is ready (built {} min ago). The app restarts; chats and the loaded model are kept. The current version moves to desktop\\versions (the last 10 are kept).",
+                "Есть новая сборка loc.ai (собрана {} мин назад). Приложение перезапустится, чаты и загруженная модель сохранятся. Текущая версия уйдёт в папку desktop\\versions: закоммиченные версии хранятся всегда, промежуточные — 30 последних.",
+                "A new loc.ai build is ready (built {} min ago). The app restarts; chats and the loaded model are kept. The current version moves to desktop\\versions: committed versions are kept for good, work-in-progress ones the last 30.",
                 minutes
             )
         };
@@ -2987,6 +2987,8 @@ impl App {
                             // The plan button shows only on the last plan while plan-first is on.
                             (m.plan, self.store.chats[i].agent.plan_first && self.store.chats[i].agent.enabled).hash(&mut hash);
                             m.stats.as_ref().map(|s| stats_line(s,s.elapsed_s)).hash(&mut hash);
+                            // The icon beside the model name sets the header row's height.
+                            (self.store.settings.model_icon_size.to_bits(), self.store.settings.model_icon).hash(&mut hash);
                             hash.finish()
                         } else { 0 };
                         if cacheable && geometry.skip(ui, n, signature) { continue; }
@@ -3005,7 +3007,11 @@ impl App {
                                     ui.set_width((width-32.0).max(70.0));
                                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                                         ui.horizontal(|ui| {
-                                            if !user {star(ui,17.0);}
+                                            if !user {
+                                                // Moves only while this answer is being written.
+                                                let live = self.busy && n + 1 == self.store.chats[i].messages.len();
+                                                model_icon(ui,self.store.settings.model_icon_size,self.store.settings.model_icon,live);
+                                            }
                                             ui.add(egui::Label::new(RichText::new(if user {tr("Вы")} else if m.model_name.is_empty() {tr("Ассистент")} else {&m.model_name})
                                                 .size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(if user {colors.accent} else {colors.muted})).truncate());
                                         });
@@ -3359,7 +3365,7 @@ mod panel_tests {
         for _ in 0..4 {
             high_resolution = interface_wheel_scale(high_resolution, 30);
         }
-        assert!((high_resolution - 0.90).abs() < 0.0001);
+        assert!((high_resolution - 0.90f32).abs() < 0.0001);
         assert_eq!(interface_wheel_scale(1.50, 120), 1.50);
         assert_eq!(interface_wheel_scale(0.65, -120), 0.65);
         assert_eq!(interface_wheel_scale(1.0, i32::MAX), 1.50);
