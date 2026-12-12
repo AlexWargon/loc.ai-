@@ -34,15 +34,18 @@ pub enum ModelIcon {
     Robot,
     Cat,
     Cube,
+    #[serde(alias = "Heart")]
+    Chaos,
 }
 impl ModelIcon {
-    pub const ALL: [Self; 4] = [Self::Skull, Self::Robot, Self::Cat, Self::Cube];
+    pub const ALL: [Self; 5] = [Self::Skull, Self::Robot, Self::Cat, Self::Cube, Self::Chaos];
     pub fn label(self) -> &'static str {
         match self {
             Self::Skull => "Череп",
             Self::Robot => "Робот",
             Self::Cat => "Кот",
             Self::Cube => "Куб",
+            Self::Chaos => "Звезда хаоса",
         }
     }
 }
@@ -192,6 +195,35 @@ pub fn model_icon(ui: &mut egui::Ui, size: f32, icon: ModelIcon, live: bool) {
                 p.add(egui::Shape::convex_polygon(points.clone(), fill, egui::Stroke::NONE));
                 p.add(egui::Shape::closed_line(points, egui::Stroke::new(width * 0.85, ink)));
             }
+        }
+        ModelIcon::Chaos => {
+            // Chaos star: eight rays radiating from a central ring, each
+            // tipped with an arrowhead. Lines instead of a filled outline so
+            // the shape still reads at 18–24 px.
+            let pulse = if animated { 1.0 + (t * 3.0).sin() * 0.08 } else { 1.0 };
+            let s = 0.85 * u * pulse; // Scale factor.
+            let ray = egui::Stroke::new(width * 0.8, ink);
+            // Eight rays, each a line from the ring out to near the tip.
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::PI / 4.0;
+                let (ca, sa) = (a.cos(), a.sin());
+                p.line_segment([at(ca * 5.5 * s, sa * 5.5 * s), at(ca * 8.0 * s, sa * 8.0 * s)], ray);
+                // Arrowhead: filled triangle at the tip, pointing outward.
+                // One arrow extends and retracts at a time, in order around
+                // the star: arrow k moves during step k of an 8-step cycle.
+                let pos = (t * 2.0) % 8.0;
+                let e = if (pos as i32) == k { (pos.fract() * std::f32::consts::PI).sin() } else { 0.0 };
+                let tip = at(ca * (9.5 + e * 1.5) * s, sa * (9.5 + e * 1.5) * s);
+                let base = at(ca * (7.2 + e * 1.5) * s, sa * (7.2 + e * 1.5) * s);
+                let side1 = at(ca * (7.2 + e * 1.5) * s + (a + std::f32::consts::PI / 2.0).cos() * 1.0 * s,
+                              sa * (7.2 + e * 1.5) * s + (a + std::f32::consts::PI / 2.0).sin() * 1.0 * s);
+                let side2 = at(ca * (7.2 + e * 1.5) * s + (a - std::f32::consts::PI / 2.0).cos() * 1.0 * s,
+                              sa * (7.2 + e * 1.5) * s + (a - std::f32::consts::PI / 2.0).sin() * 1.0 * s);
+                p.add(egui::Shape::convex_polygon(vec![tip, side1, base, side2], ink, egui::Stroke::NONE));
+            }
+            // Central ring with a small dot, separated from the rays.
+            p.add(egui::Shape::circle_stroke(at(0.0, 0.0), 5.5 * u, stroke));
+            p.circle_filled(at(0.0, 0.0), 2.2 * u, ink);
         }
     }
 }
