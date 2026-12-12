@@ -3,6 +3,29 @@
 Rust 2024 + eframe/egui desktop chat client. Sources in `src/`, UI strings
 in Russian with English translations in `src/en.json`.
 
+## Where things are
+
+- `src/main.rs` — `App` state, startup, sending and receiving replies.
+- `src/ui/` — the window, one file per area (each has `impl App` with its
+  part of the drawing code):
+  - `mod.rs` — shared widgets (`section`, `row`, `disclosure`, sliders) and
+    the frame loop (`eframe::App::update`);
+  - `chrome.rs` — title bar, window resizing, dockable panels;
+  - `sidebar.rs` — left panel: chat list;
+  - `inspector.rs` — right panel: model, generation settings, context
+    breakdown, settings page;
+  - `header.rs` — top bar: instruments, header icons, update button, find;
+  - `composer.rs` — message box, attachments, queue;
+  - `conversation.rs` — messages, code/reasoning cards, reply status;
+  - `tests.rs` — tests of the window.
+- `src/agent.rs`, `src/agent_tools.rs`, `src/agent_ui.rs`,
+  `src/agent_changes.rs` — the coding agent: loop, tools, step cards, changes panel.
+- `src/code.rs` — code blocks and highlighting; `src/icons.rs` — drawn icons;
+  `src/context.rs` — token estimates; `src/theme.rs` — palettes and sizes.
+
+Find a function with `search_files` (`fn name`) instead of reading whole
+files. New items used from another `ui/` file need `pub(crate)`.
+
 ## Checking your edits
 
 Use the `check` tool, not `run_command`, to see whether the code compiles: it
