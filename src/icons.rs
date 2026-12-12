@@ -46,10 +46,69 @@ impl ModelIcon {
         }
     }
 }
+/// Points of an ellipse, for outlines and filled shapes.
+fn ellipse(c: egui::Pos2, rx: f32, ry: f32, n: usize) -> Vec<egui::Pos2> {
+    (0..n)
+        .map(|k| {
+            let a = k as f32 * std::f32::consts::TAU / n as f32;
+            c + egui::vec2(a.cos() * rx, a.sin() * ry)
+        })
+        .collect()
+}
+/// A filled eye that squashes to a line as `shut` goes to 1.
+fn eye(p: &egui::Painter, c: egui::Pos2, rx: f32, ry: f32, shut: f32, color: Color32, stroke: egui::Stroke) {
+    let ry = ry * (1.0 - shut);
+    if ry < 0.6 {
+        p.line_segment([c - egui::vec2(rx, 0.0), c + egui::vec2(rx, 0.0)], stroke);
+    } else {
+        p.add(egui::Shape::convex_polygon(ellipse(c, rx, ry, 20), color, egui::Stroke::NONE));
+    }
+}
+/// The cube's pose at time `t`: (yaw, pitch). At rest it shows three faces.
+fn cube_pose(t: f32) -> (f32, f32) {
+    (std::f32::consts::FRAC_PI_4 + t * 1.2, -0.62)
+}
+/// Visible faces of a unit cube at `pose`, back to front: four projected
+/// corners and a brightness (top lightest), back faces culled.
+fn cube_faces((yaw, pitch): (f32, f32)) -> Vec<([egui::Vec2; 4], f32)> {
+    const V: [[f32; 3]; 8] = [
+        [-1., -1., -1.], [1., -1., -1.], [1., 1., -1.], [-1., 1., -1.],
+        [-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.],
+    ];
+    // Faces wound counter-clockwise seen from outside; y points down on screen.
+    const F: [([usize; 4], f32); 6] = [
+        ([0, 1, 2, 3], 0.55), ([5, 4, 7, 6], 0.55), // z sides
+        ([4, 0, 3, 7], 0.75), ([1, 5, 6, 2], 0.75), // x sides
+        ([4, 5, 1, 0], 1.0), ([3, 2, 6, 7], 0.35),  // top (y = -1), bottom
+    ];
+    let (cy, sy, cp, sp) = (yaw.cos(), yaw.sin(), pitch.cos(), pitch.sin());
+    let r: Vec<[f32; 3]> = V
+        .iter()
+        .map(|v| {
+            let (x, z) = (v[0] * cy - v[2] * sy, v[0] * sy + v[2] * cy);
+            let (y, z) = (v[1] * cp - z * sp, v[1] * sp + z * cp);
+            [x, y, z]
+        })
+        .collect();
+    let mut faces: Vec<(f32, [egui::Vec2; 4], f32)> = F
+        .iter()
+        .filter_map(|(idx, light)| {
+            let q = idx.map(|k| egui::vec2(r[k][0], r[k][1]));
+            // Signed area on screen: negative = facing away.
+            let area: f32 = (0..4).map(|k| q[k].x * q[(k + 1) % 4].y - q[(k + 1) % 4].x * q[k].y).sum();
+            let depth = idx.iter().map(|&k| r[k][2]).sum::<f32>();
+            (area < -1e-3).then_some((depth, q, *light))
+        })
+        .collect();
+    faces.sort_by(|a, b| b.0.total_cmp(&a.0));
+    faces.into_iter().map(|(_, q, l)| (q, l)).collect()
+}
 /// The little icon beside the model name. It moves (bobbing at 12 frames
-/// per second, eyes blinking, the cat's tail wagging, the cube turning) only
-/// while `live` — the answer is being written — so an idle window does not
-/// repaint. Otherwise it is drawn still.
+/// per second, eyes blinking, the cat's ears twitching, the cube turning)
+/// only while `live` — the answer is being written — so an idle window does
+/// not repaint. Otherwise it is drawn still. One style for all four: line
+/// width follows the size, eyes are filled, few details, so it still reads
+/// at 18–24 px.
 pub fn model_icon(ui: &mut egui::Ui, size: f32, icon: ModelIcon, live: bool) {
     let ctx = ui.ctx().clone();
     let colors = theme::current(&ctx);
@@ -60,224 +119,78 @@ pub fn model_icon(ui: &mut egui::Ui, size: f32, icon: ModelIcon, live: bool) {
     }
     // Time quantised to 12 fps, so the motion steps instead of sliding.
     let t = if animated { (ctx.input(|i| i.time) as f32 * 12.0).floor() / 12.0 } else { 0.0 };
-    let bob = (t * 2.0).sin() * size * 0.06;
+    let bob = if animated { (t * 2.0).sin() * size * 0.04 } else { 0.0 };
     let c = rect.center() + egui::vec2(0.0, bob);
-    let stroke = egui::Stroke::new(1.7, colors.accent);
+    let ink = colors.accent;
+    let width = (size * 0.075).clamp(1.3, 3.5);
+    let stroke = egui::Stroke::new(width, ink);
     let p = ui.painter();
-    let shut = blink(t);
-    let eye_r = size * 0.075;
+    let shut = if animated { blink(t) } else { 0.0 };
+    let u = size / 24.0; // drawn on a 24-unit grid
+    let at = |x: f32, y: f32| c + egui::vec2(x * u, y * u);
     match icon {
+        ModelIcon::Skull => {
+            // Cranium: a wide dome, cheeks narrowing into the jaw.
+            let mut outline = vec![];
+            for k in 0..=14 {
+                let a = std::f32::consts::PI * (1.0 + k as f32 / 14.0);
+                outline.push(at(a.cos() * 8.5, -1.5 + a.sin() * 8.5));
+            }
+            outline.extend([at(8.5, 2.5), at(5.5, 5.5), at(5.5, 9.0), at(-5.5, 9.0), at(-5.5, 5.5), at(-8.5, 2.5)]);
+            p.add(egui::Shape::closed_line(outline, stroke));
+            // Sockets, nose, teeth.
+            for x in [-3.6, 3.6] {
+                eye(p, at(x, 0.5), 2.4 * u, 2.6 * u, shut, ink, stroke);
+            }
+            p.add(egui::Shape::convex_polygon(vec![at(0.0, 3.2), at(1.2, 5.4), at(-1.2, 5.4)], ink, egui::Stroke::NONE));
+            for x in [-1.8, 1.8] {
+                p.line_segment([at(x, 6.8), at(x, 9.0)], stroke);
+            }
+        }
         ModelIcon::Robot => {
-            // Robot head: rounded square, side bolts, a visor with eyes.
-            let half = size * 0.34;
-            let head = c + egui::vec2(0.0, size * 0.06);
-            let rect_head = egui::Rect::from_center_size(head, egui::vec2(half * 2.0, half * 1.8));
-            p.add(egui::Shape::rect_stroke(rect_head, size * 0.09, stroke, egui::StrokeKind::Middle));
-            // Antenna: stem from the top, ball on the end.
-            p.line_segment([head + egui::vec2(0.0, -half * 0.9), head + egui::vec2(0.0, -size * 0.44)], stroke);
-            p.circle(head + egui::vec2(0.0, -size * 0.48), size * 0.05, colors.accent, egui::Stroke::NONE);
-            // Side bolts.
-            for side in [-1.0f32, 1.0] {
-                p.line_segment([head + egui::vec2(side * half, 0.0), head + egui::vec2(side * (half + size * 0.08), 0.0)], stroke);
+            let head = egui::Rect::from_min_max(at(-8.5, -5.0), at(8.5, 8.5));
+            p.add(egui::Shape::rect_stroke(head, 3.0 * u, stroke, egui::StrokeKind::Middle));
+            // Antenna and ears.
+            p.line_segment([at(0.0, -5.0), at(0.0, -8.5)], stroke);
+            p.circle_filled(at(0.0, -9.5), 1.7 * u, ink);
+            for x in [-10.0, 10.0] {
+                p.line_segment([at(x, 0.0), at(x, 4.0)], stroke);
             }
-            // Visor: a horizontal band across the head.
-            let visor_y = head.y - half * 0.15;
-            p.line_segment([egui::pos2(rect_head.left() + size * 0.06, visor_y), egui::pos2(rect_head.right() - size * 0.06, visor_y)], stroke);
-            // Eyes: squares that squash into lines while blinking.
-            for x in [-size * 0.15, size * 0.15] {
-                let eye = head + egui::vec2(x, -half * 0.15);
-                let ry = eye_r * (1.0 - 0.85 * shut);
-                if ry < 0.5 {
-                    p.line_segment([eye + egui::vec2(-eye_r, 0.0), eye + egui::vec2(eye_r, 0.0)], stroke);
-                } else {
-                    let mut points = Vec::with_capacity(5);
-                    for k in 0..=4 {
-                        let a = k as f32 * std::f32::consts::TAU / 4.0 + std::f32::consts::FRAC_PI_4;
-                        points.push(eye + egui::vec2(a.cos() * eye_r, a.sin() * ry));
-                    }
-                    p.add(egui::Shape::closed_line(points, stroke));
-                }
+            // Eyes and a mouth that opens while answering.
+            for x in [-3.6, 3.6] {
+                eye(p, at(x, 0.5), 2.0 * u, 2.0 * u, shut, ink, stroke);
             }
-            // Mouth: a short grille of verticals under the visor.
-            let mouth_y = head.y + half * 0.45;
-            p.line_segment([head + egui::vec2(-size * 0.16, mouth_y), head + egui::vec2(size * 0.16, mouth_y)], stroke);
-            for x in [-size * 0.08, 0.0, size * 0.08] {
-                p.line_segment([head + egui::vec2(x, mouth_y), head + egui::vec2(x, mouth_y + size * 0.07)], stroke);
-            }
+            let talk = if animated { ((t * 6.0).sin() * 0.5 + 0.5) * 1.4 } else { 0.0 };
+            p.add(egui::Shape::rect_stroke(egui::Rect::from_min_max(at(-3.5, 4.6 - talk * 0.5), at(3.5, 5.4 + talk * 0.5)), u, stroke, egui::StrokeKind::Middle));
         }
         ModelIcon::Cat => {
-            // Cat: round head, big triangular ears, big eyes with pupils, whiskers, wagging tail.
-            let r = size * 0.32;
-            let head = c + egui::vec2(0.0, size * 0.10);
-            // Ears: two large triangles, tips pointing up and outward.
-            for side in [-1.0f32, 1.0] {
-                let base_l = head + egui::vec2(side * r * 0.65, -r * 0.75);
-                let base_r = head + egui::vec2(side * r * 1.05, -r * 0.55);
-                let tip = head + egui::vec2(side * r * 1.05, -r * 1.45);
-                p.line_segment([base_l, tip], stroke);
-                p.line_segment([base_r, tip], stroke);
-                p.line_segment([base_l, base_r], stroke);
-                // Inner ear: a short diagonal line for depth.
-                let inner = base_l.lerp(tip, 0.35);
-                let inner2 = base_r.lerp(tip, 0.35);
-                p.line_segment([inner, inner2], stroke);
+            // One outline: ears grow out of the head; the right ear twitches.
+            let twitch = if animated && (t * 0.7).sin() > 0.93 { 1.2 } else { 0.0 };
+            let mut outline = vec![at(-8.0, -1.0), at(-7.5, -9.5), at(-3.0, -5.5), at(3.0, -5.5), at(7.5 + twitch * 0.5, -9.5 + twitch), at(8.0, -1.0)];
+            for k in 0..=12 {
+                let a = std::f32::consts::PI * k as f32 / 12.0;
+                outline.push(at(a.cos() * 8.0, -1.0 + a.sin() * 8.5));
             }
-            // Head: round.
-            p.circle(head, r, Color32::TRANSPARENT, stroke);
-            // Eyes: large circles that squash into lines while blinking.
-            let eye_r = size * 0.10;
-            let pupil_dx = (t * 0.5).sin() * eye_r * 0.2;
-            for x in [-size * 0.13, size * 0.13] {
-                let eye = head + egui::vec2(x, -r * 0.15);
-                let ry = eye_r * (1.0 - 0.85 * shut);
-                if ry < 0.5 {
-                    p.line_segment([eye + egui::vec2(-eye_r, 0.0), eye + egui::vec2(eye_r, 0.0)], stroke);
-                } else {
-                    let mut points = Vec::with_capacity(17);
-                    for k in 0..=16 {
-                        let a = k as f32 * std::f32::consts::TAU / 16.0;
-                        points.push(eye + egui::vec2(a.cos() * eye_r, a.sin() * ry));
-                    }
-                    p.add(egui::Shape::closed_line(points, stroke));
-                    // Pupil: a small filled circle that drifts slightly.
-                    let pupil = eye + egui::vec2(pupil_dx, 0.0);
-                    p.circle(pupil, eye_r * 0.4, colors.accent, egui::Stroke::NONE);
+            p.add(egui::Shape::closed_line(outline, stroke));
+            // Tall eyes, a nose, two whiskers each side.
+            for x in [-3.4, 3.4] {
+                eye(p, at(x, 0.5), 1.5 * u, 2.4 * u, shut, ink, stroke);
+            }
+            p.add(egui::Shape::convex_polygon(vec![at(-1.2, 3.6), at(1.2, 3.6), at(0.0, 4.9)], ink, egui::Stroke::NONE));
+            let thin = egui::Stroke::new(width * 0.7, ink);
+            for side in [-1.0f32, 1.0] {
+                for dy in [-0.6f32, 1.0] {
+                    p.line_segment([at(side * 3.0, 4.4 + dy * 0.6), at(side * 10.5, 3.6 + dy * 1.6)], thin);
                 }
             }
-            // Nose: a small downward triangle between the eyes.
-            let nose = head + egui::vec2(0.0, r * 0.15);
-            p.line_segment([nose + egui::vec2(-size * 0.05, 0.0), nose + egui::vec2(size * 0.05, 0.0)], stroke);
-            p.line_segment([nose + egui::vec2(-size * 0.05, 0.0), nose + egui::vec2(0.0, size * 0.06)], stroke);
-            p.line_segment([nose + egui::vec2(size * 0.05, 0.0), nose + egui::vec2(0.0, size * 0.06)], stroke);
-            // Whiskers: three lines on each side, fanning outward and down.
-            for side in [-1.0f32, 1.0] {
-                let wx = head.x + side * r * 0.35;
-                for dy in [-0.04f32, 0.0, 0.04] {
-                    p.line_segment([egui::pos2(wx, nose.y + dy * size), egui::pos2(wx + side * size * 0.28, nose.y + (dy + 0.02) * size)], stroke);
-                }
-            }
-            // Mouth: two small arcs forming a "w" shape.
-            let mouth_y = nose.y + size * 0.08;
-            for side in [-1.0f32, 1.0] {
-                let mut points = Vec::with_capacity(5);
-                for k in 0..=4 {
-                    let a = k as f32 * std::f32::consts::PI / 4.0;
-                    points.push(egui::pos2(head.x + side * size * 0.06 * (k as f32 / 4.0 - 0.5) * 2.0, mouth_y + a.sin() * size * 0.04));
-                }
-                p.add(egui::Shape::closed_line(points, stroke));
-            }
-            // Tail: a curved line to the right, tip wagging.
-            let wag = (t * 3.0).sin() * 0.3;
-            let tail_base = head + egui::vec2(r * 0.85, r * 0.3);
-            let tail_mid = tail_base + egui::vec2(size * 0.15, -size * 0.1);
-            let tail_tip = tail_mid + egui::vec2(size * 0.12 * (wag.cos()), -size * 0.15 + size * 0.08 * wag.sin());
-            p.line_segment([tail_base, tail_mid], stroke);
-            p.line_segment([tail_mid, tail_tip], stroke);
-            // Second tail line for thickness.
-            let tail_base2 = tail_base + egui::vec2(0.0, size * 0.02);
-            let tail_mid2 = tail_mid + egui::vec2(0.0, size * 0.02);
-            p.line_segment([tail_base2, tail_mid2], stroke);
         }
         ModelIcon::Cube => {
-            // 3D cube: rotating around Y and Z axes with fixed X tilt, orthographic projection.
-            let angle = t * 1.5;
-            let half = size * 0.32;
-            // 8 vertices of the cube in 3D space.
-            let vertices = [
-                [-half, -half, -half], [half, -half, -half], [half, half, -half], [-half, half, -half],
-                [-half, -half, half], [half, -half, half], [half, half, half], [-half, half, half],
-            ];
-            // Rotate around Y axis, then Z axis, then apply fixed X tilt.
-            let cos_y = angle.cos();
-            let sin_y = angle.sin();
-            let cos_z = (angle * 0.7).cos();
-            let sin_z = (angle * 0.7).sin();
-            let tilt_x = 0.5_f32; // Fixed tilt to always see the top face.
-            let cos_x = tilt_x.cos();
-            let sin_x = tilt_x.sin();
-            let rotated: Vec<[f32; 3]> = vertices.iter().map(|v| {
-                // Rotate around Y.
-                let x1 = v[0] * cos_y - v[2] * sin_y;
-                let z1 = v[0] * sin_y + v[2] * cos_y;
-                // Rotate around Z.
-                let x2 = x1 * cos_z - v[1] * sin_z;
-                let y2 = x1 * sin_z + v[1] * cos_z;
-                // Apply fixed X tilt.
-                let y3 = y2 * cos_x - z1 * sin_x;
-                let z3 = y2 * sin_x + z1 * cos_x;
-                [x2, y3, z3]
-            }).collect();
-            // Orthographic projection: use x and y directly.
-            let projected: Vec<egui::Pos2> = rotated.iter().map(|v| {
-                c + egui::vec2(v[0], v[1])
-            }).collect();
-            // 6 faces of the cube: front, back, left, right, top, bottom.
-            let faces = [
-                (0, 1, 2, 3), // front
-                (4, 5, 6, 7), // back
-                (0, 1, 5, 4), // bottom
-                (2, 3, 7, 6), // top
-                (0, 3, 7, 4), // left
-                (1, 2, 6, 5), // right
-            ];
-            // Face colors with transparency for depth effect.
-            let face_colors = [
-                colors.accent.gamma_multiply(0.25),   // front
-                colors.muted.gamma_multiply(0.15),    // back
-                colors.line.gamma_multiply(0.20),     // bottom
-                colors.muted.gamma_multiply(0.18),    // top
-                colors.line.gamma_multiply(0.22),     // left
-                colors.accent.gamma_multiply(0.20),   // right
-            ];
-            // Draw faces as filled polygons.
-            for (i, &(a, b, c_idx, d)) in faces.iter().enumerate() {
-                let points = vec![projected[a], projected[b], projected[c_idx], projected[d]];
-                p.add(egui::Shape::convex_polygon(points, face_colors[i], egui::Stroke::NONE));
-            }
-            // 12 edges of the cube with constant thickness.
-            let edges = [
-                (0, 1), (1, 2), (2, 3), (3, 0), // front face
-                (4, 5), (5, 6), (6, 7), (7, 4), // back face
-                (0, 4), (1, 5), (2, 6), (3, 7), // connecting edges
-            ];
-            for &(a, b) in edges.iter() {
-                // Use average z to determine if edge is front or back.
-                let avg_z = (rotated[a][2] + rotated[b][2]) / 2.0;
-                let color = if avg_z > 0.0 { colors.accent } else { colors.muted };
-                p.line_segment([projected[a], projected[b]], egui::Stroke::new(1.7, color));
-            }
-        }
-        ModelIcon::Skull => {
-            // Skull: round head, flat jaw below.
-            let r = size * 0.30;
-            let head = c + egui::vec2(0.0, size * 0.08);
-            // Antenna: stem from the top of the skull, ball on the end.
-            p.line_segment([head + egui::vec2(0.0, -r), head + egui::vec2(0.0, -size * 0.42)], stroke);
-            p.circle(head + egui::vec2(0.0, -size * 0.46), size * 0.05, colors.accent, egui::Stroke::NONE);
-            p.circle(head, r, Color32::TRANSPARENT, stroke);
-            let jaw_w = size * 0.30;
-            p.line_segment([head + egui::vec2(-jaw_w, r * 0.75), head + egui::vec2(jaw_w, r * 0.75)], stroke);
-            p.line_segment([head + egui::vec2(-jaw_w, r * 0.75), head + egui::vec2(-jaw_w, size * 0.42)], stroke);
-            p.line_segment([head + egui::vec2(jaw_w, r * 0.75), head + egui::vec2(jaw_w, size * 0.42)], stroke);
-            p.line_segment([head + egui::vec2(-jaw_w, size * 0.42), head + egui::vec2(jaw_w, size * 0.42)], stroke);
-            // Teeth: two short verticals hanging from the jaw line.
-            for x in [-jaw_w / 2.0, jaw_w / 2.0] {
-                p.line_segment([head + egui::vec2(x, r * 0.75), head + egui::vec2(x, size * 0.42)], stroke);
-            }
-            // Eyes: circles that squash into lines while blinking.
-            for x in [-size * 0.13, size * 0.13] {
-                let eye = head + egui::vec2(x, -r * 0.15);
-                let ry = eye_r * (1.0 - 0.85 * shut);
-                if ry < 0.5 {
-                    p.line_segment([eye + egui::vec2(-eye_r, 0.0), eye + egui::vec2(eye_r, 0.0)], stroke);
-                } else {
-                    let mut points = Vec::with_capacity(17);
-                    for k in 0..=16 {
-                        let a = k as f32 * std::f32::consts::TAU / 16.0;
-                        points.push(eye + egui::vec2(a.cos() * eye_r, a.sin() * ry));
-                    }
-                    p.add(egui::Shape::closed_line(points, stroke));
-                }
+            let scale = 7.2 * u;
+            for (q, light) in cube_faces(cube_pose(t)) {
+                let points: Vec<egui::Pos2> = q.iter().map(|v| c + *v * scale).collect();
+                let fill = ink.gamma_multiply(0.12 + 0.38 * light);
+                p.add(egui::Shape::convex_polygon(points.clone(), fill, egui::Stroke::NONE));
+                p.add(egui::Shape::closed_line(points, egui::Stroke::new(width * 0.85, ink)));
             }
         }
     }
@@ -306,6 +219,17 @@ mod robot_skull_tests {
         let open = (0..120).filter(|&k| blink(k as f32 / 12.0) == 0.0).count();
         let shut = (0..120).filter(|&k| blink(k as f32 / 12.0) > 0.0).count();
         assert!(open > shut && shut > 0);
+    }
+    #[test]
+    fn cube_shows_three_faces_at_rest_and_never_more_than_three() {
+        let rest = cube_faces(cube_pose(0.0));
+        assert_eq!(rest.len(), 3);
+        // The lightest face (the top) is drawn at rest.
+        assert!(rest.iter().any(|(_, l)| *l == 1.0));
+        for k in 0..120 {
+            let faces = cube_faces(cube_pose(k as f32 / 12.0));
+            assert!((1..=3).contains(&faces.len()), "t={k}: {}", faces.len());
+        }
     }
     #[test]
     fn settings_from_the_numbered_build_keep_the_chosen_icon() {
