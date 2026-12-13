@@ -21,8 +21,8 @@ pub enum Event {
     AgentAction(u64, crate::agent_tools::Action),
     AgentWire(u64, Vec<Value>),
     AgentApproval(crate::agent::Pending),
-    /// Lessons learned from a checked solution: (about this project, text).
-    Lessons(u64, Vec<(bool, String)>),
+    /// What a checked solution taught: proposals or already saved items.
+    Learned(u64, Vec<crate::memory::Learned>),
     Status(String),
     Ready(ModelChoice, u64),
     Catalog(Vec<ModelChoice>),

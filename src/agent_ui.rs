@@ -59,7 +59,7 @@ fn code(ui: &mut egui::Ui, text: &str, id: impl std::hash::Hash) {
 }
 /// Tools that only look at the project; successful runs of them in a row
 /// are folded into one step.
-const READS: [&str; 4] = ["list_files", "read_file", "search_files", "file_outline"];
+const READS: [&str; 5] = ["list_files", "read_file", "search_files", "file_outline", "read_skill"];
 fn folds(action: &Action) -> bool {
     action.state == State::Done && READS.contains(&action.tool.as_str())
 }
@@ -75,6 +75,10 @@ pub fn subject(action: &Action) -> (String, String) {
             (short, command)
         }
         "check" => ("cargo check".into(), "cargo check --all-targets".into()),
+        "read_skill" => {
+            let name = args["name"].as_str().unwrap_or("").to_string();
+            (name.clone(), args["file"].as_str().unwrap_or(&name).to_string())
+        }
         "search_files" => {
             let query = args["query"].as_str().unwrap_or("");
             (format!("«{query}»"), format!("«{query}» in {}", args["path"].as_str().unwrap_or(".")))
@@ -219,6 +223,7 @@ fn details(ui: &mut egui::Ui, action: &Action, n: usize, busy: bool, undo: &mut 
                 "search_files" => tr("результаты поиска"),
                 "list_files" => tr("файлы"),
                 "file_outline" => tr("структура"),
+                "read_skill" => tr("навык"),
                 _ => tr("результат"),
             };
             let color = if action.state == State::Failed { colors.danger } else { colors.text };
@@ -484,6 +489,49 @@ impl App {
     }
     /// Reverts every applied edit of one answer, newest first. Stops at the
     /// first file changed since (by you or later work) and says which.
+    /// Saves, rejects or opens what the agent proposed to remember under
+    /// answer `n` of the active chat.
+    pub(super) fn learn_action(&mut self, n: usize, action: crate::agent_changes::LearnAction) {
+        use crate::agent_changes::LearnAction;
+        use crate::memory::Status;
+        let i = self.index();
+        let Some(data) = self.data_file.parent().map(std::path::Path::to_path_buf) else { return };
+        let Some(m) = self.store.chats[i].messages.get_mut(n) else { return };
+        let Some(project) = m.agent_actions.first().map(|a| std::path::PathBuf::from(&a.project)) else { return };
+        let places = crate::memory::Places { project, data };
+        let waiting: Vec<usize> = (0..m.learned.len()).filter(|&k| m.learned[k].status == Status::Proposed).collect();
+        let (targets, save) = match action {
+            LearnAction::Save(k) => (vec![k], true),
+            LearnAction::Reject(k) => (vec![k], false),
+            LearnAction::SaveAll => (waiting, true),
+            LearnAction::RejectAll => (waiting, false),
+            LearnAction::Open(k) => {
+                if let Some(item) = m.learned.get(k) {
+                    let file = crate::memory::file_of(&places, item);
+                    if file.exists() {
+                        let _ = std::process::Command::new("explorer.exe").arg(file).spawn();
+                    }
+                }
+                return;
+            }
+        };
+        let mut failed = None;
+        for k in targets {
+            let Some(item) = m.learned.get_mut(k) else { continue };
+            if !save {
+                item.status = Status::Rejected;
+            } else if let Err(error) = crate::memory::save(&places, item) {
+                failed = Some(error);
+                break;
+            } else {
+                item.status = Status::Saved;
+            }
+        }
+        if failed.is_some() {
+            self.error = failed;
+        }
+        self.persist();
+    }
     pub(super) fn undo_all_agent_edits(&mut self, message: usize) {
         let i = self.index();
         let Some(m) = self.store.chats[i].messages.get(message) else {
@@ -595,6 +643,30 @@ mod tests {
         assert!(app.error.as_deref().unwrap().contains("a.rs"));
         assert_eq!(std::fs::read_to_string(fixture.file("a.rs")).unwrap(), "edited by hand\n");
         assert_eq!(app.store.chats[0].messages[2].agent_actions[0].state, State::Done);
+    }
+    #[test]
+    fn learned_items_are_saved_or_rejected_from_the_answer() {
+        use crate::agent_changes::LearnAction;
+        use crate::memory::{Item, Learned, Status};
+        let fixture = Fixture::new();
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut action = agent_tools::prepare(&fixture.config, &call("create_file", json!({"path":"a.rs","content":"fn a() {}"})), 1).unwrap();
+        agent_tools::execute(&action, &flag).unwrap();
+        action.state = State::Done;
+        let mut app = crate::app_tests::app();
+        let mut answer = Message::new("assistant", "done".into());
+        answer.agent_actions = vec![action];
+        let lesson = |project, text: &str| Learned { project, item: Item::Lesson(text.into()), status: Status::Proposed, update: false };
+        answer.learned = vec![lesson(true, "Функции кладём в a.rs рядом с тестами"), lesson(false, "Проверяй сборку после каждой правки"), lesson(true, "Этот урок пользователь отклонит")];
+        app.store.chats[0].messages = vec![Message::new("user", "go".into()), answer];
+        app.learn_action(1, LearnAction::Reject(2));
+        app.learn_action(1, LearnAction::SaveAll);
+        let learned = &app.store.chats[0].messages[1].learned;
+        assert_eq!(learned.iter().map(|l| l.status).collect::<Vec<_>>(), vec![Status::Saved, Status::Saved, Status::Rejected]);
+        let project = std::fs::read_to_string(fixture.file(".agent/lessons.md")).unwrap();
+        assert!(project.contains("- Функции кладём в a.rs") && !project.contains("отклонит"));
+        let general = std::fs::read_to_string(app.data_file.parent().unwrap().join("lessons.md")).unwrap();
+        assert!(general.contains("- Проверяй сборку"));
     }
     #[test]
     fn approval_button_reviews_then_signals_worker_and_undo_survives_history_reload() {

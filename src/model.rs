@@ -40,9 +40,9 @@ pub struct Message {
     pub reasoning: String,
     /// An agent answer written in the planning step, awaiting approval.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub plan: bool,    /// Lessons the agent took from this answer: (about this project, text).
+    pub plan: bool,    /// What the agent learned from this answer, proposed or saved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub lessons: Vec<(bool, String)>,
+    pub learned: Vec<crate::memory::Learned>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AnswerVersion {
@@ -73,7 +73,7 @@ impl Message {
             time: now(),
             reasoning: String::new(),
             plan: false,
-            lessons: vec![],
+            learned: vec![],
         }
     }
     pub fn save_version(&mut self) {
@@ -218,6 +218,8 @@ pub struct Settings {
     /// Which icon is drawn beside the model name in the chat.
     #[serde(alias = "skull_style", deserialize_with = "model_icon_or_number")]
     pub model_icon: crate::icons::ModelIcon,
+    /// Whether the coding agent learns from checked solutions, and asks first.
+    pub learning: crate::memory::Mode,
     /// Size of the icon beside the model name, in pixels.
     #[serde(alias = "skull_size")]
     pub model_icon_size: f32,
@@ -285,6 +287,7 @@ impl Default for Settings {
             context_sizes: Default::default(),
             thinking: ThinkingLevel::default(),
             model_icon: Default::default(),
+            learning: Default::default(),
             model_icon_size: 22.0,
         }
     }

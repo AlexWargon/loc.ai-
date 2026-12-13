@@ -289,6 +289,18 @@ impl App {
                             changed=true;
                         }
                         ui.add(egui::Label::new(RichText::new(tr("Плавное появление сообщений, индикатор ответа и подсветка поля ввода.")).size(theme::size::SMALL).color(colors.muted)).wrap());
+                        section(ui, tr("Обучение агента"));
+                        let mut learning = self.store.settings.learning;
+                        egui::ComboBox::from_id_salt("agent-learning")
+                            .selected_text(tr(learning.label()))
+                            .width((ui.available_width() - 8.0).max(64.0))
+                            .show_ui(ui, |ui| {
+                                for mode in crate::memory::Mode::ALL {
+                                    ui.selectable_value(&mut learning, mode, tr(mode.label()));
+                                }
+                            });
+                        if learning != self.store.settings.learning { self.store.settings.learning = learning; changed = true; }
+                        ui.add(egui::Label::new(RichText::new(tr("После решения, прошедшего проверку, агент предлагает уроки и навыки. Они хранятся в .agent\\ проекта и в папке истории; их можно править и удалять.")).size(theme::size::SMALL).color(colors.muted)).wrap());
                         section(ui, tr("Значок модели в чате"));
                         let before = self.store.settings.model_icon;
                         egui::ComboBox::from_id_salt("model-icon")
@@ -596,7 +608,7 @@ impl App {
         if let Some(b) = ctx.data(|d| d.get_temp::<std::sync::Arc<crate::context::Breakdown>>(id)) {
             return (*b).clone();
         }
-        let tools = agent.then(|| crate::agent_tools::definitions(chat.agent.read_only).to_string());
+        let tools = agent.then(|| crate::agent_tools::definitions(chat.agent.read_only, false).to_string());
         let b = crate::context::breakdown(
             &self.store.settings.system_prompt,
             tools.as_deref(),

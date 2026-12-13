@@ -308,40 +308,117 @@ mod tests {
     }
 }
 
-/// Which lessons file the user asked to open.
+/// What the user did with the agent's proposals.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum LessonsFile {
-    Project,
-    General,
+pub enum LearnAction {
+    Save(usize),
+    Reject(usize),
+    SaveAll,
+    RejectAll,
+    Open(usize),
 }
 
-/// Lessons taken from this answer, folded under one line. Returns the file to
-/// open when the user clicks its link.
-pub fn lessons(ui: &mut egui::Ui, id: egui::Id, lessons: &[(bool, String)]) -> Option<LessonsFile> {
+/// What the agent proposes to remember from this answer, with buttons to
+/// save or reject each item; once nothing waits, a folded list of what was
+/// saved.
+pub fn learned(ui: &mut egui::Ui, id: egui::Id, items: &[crate::memory::Learned]) -> Option<LearnAction> {
+    use crate::memory::Status;
     let p = theme::current(ui.ctx());
-    let mut open = None;
-    ui.add_space(4.0);
-    let title = crate::lformat!("Запомнено из этого решения: {}", "Learned from this solution: {}", lessons.len());
-    egui::CollapsingHeader::new(RichText::new(title).size(theme::size::SMALL).color(p.muted))
-        .id_salt(id)
-        .default_open(false)
-        .show(ui, |ui| {
-            for (project, lesson) in lessons {
-                ui.horizontal_wrapped(|ui| {
-                    let tag = if *project { tr("проект") } else { tr("общее") };
-                    ui.label(RichText::new(tag).size(theme::size::SMALL).color(p.accent));
-                    ui.label(RichText::new(lesson).size(theme::size::SMALL).color(p.text));
+    let waiting = items.iter().filter(|l| l.status == Status::Proposed).count();
+    let saved = items.iter().filter(|l| l.status == Status::Saved).count();
+    let mut action = None;
+    ui.add_space(6.0);
+    if waiting > 0 {
+        egui::Frame::new()
+            .fill(p.panel.gamma_multiply(0.6))
+            .stroke(egui::Stroke::new(1.0, p.accent.gamma_multiply(0.45)))
+            .corner_radius(10)
+            .inner_margin(egui::Margin { left: 12, right: 10, top: 8, bottom: 8 })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width().min(760.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("Агент предлагает запомнить")).size(theme::size::SMALL).color(p.text));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if waiting > 1 {
+                            if small_button(ui, tr("Отклонить всё"), p.muted).clicked() {
+                                action = Some(LearnAction::RejectAll);
+                            }
+                            if small_button(ui, tr("Сохранить всё"), p.accent).clicked() {
+                                action = Some(LearnAction::SaveAll);
+                            }
+                        }
+                    });
                 });
-            }
-            ui.horizontal(|ui| {
-                for (file, label) in [(LessonsFile::Project, tr("Уроки проекта")), (LessonsFile::General, tr("Общие уроки"))] {
-                    if lessons.iter().any(|(project, _)| *project == (file == LessonsFile::Project))
-                        && ui.link(RichText::new(label).size(theme::size::SMALL)).on_hover_text(tr("Открыть файл: уроки можно править и удалять")).clicked()
-                    {
-                        open = Some(file);
+                if let Some(a) = learned_rows(ui, items, &p) {
+                    action = Some(a);
+                }
+            });
+    } else if saved > 0 {
+        let title = crate::lformat!("Запомнено из этого решения: {}", "Learned from this solution: {}", saved);
+        egui::CollapsingHeader::new(RichText::new(title).size(theme::size::SMALL).color(p.muted))
+            .id_salt(id)
+            .default_open(false)
+            .show(ui, |ui| {
+                if let Some(a) = learned_rows(ui, items, &p) {
+                    action = Some(a);
+                }
+            });
+    }
+    action
+}
+fn small_button(ui: &mut egui::Ui, label: &str, color: Color32) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).size(theme::size::SMALL).color(color))
+            .fill(Color32::TRANSPARENT)
+            .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.5)))
+            .corner_radius(7),
+    )
+}
+fn learned_rows(ui: &mut egui::Ui, items: &[crate::memory::Learned], p: &theme::Palette) -> Option<LearnAction> {
+    use crate::memory::{Item, Status};
+    let mut action = None;
+    for (n, item) in items.iter().enumerate().filter(|(_, l)| l.status != Status::Rejected) {
+        ui.add_space(4.0);
+        ui.separator();
+        let place = if item.project { tr("проект") } else { tr("общее") };
+        let kind = match (&item.item, item.update) {
+            (Item::Lesson(_), _) => tr("урок"),
+            (Item::Skill(_), false) => tr("навык"),
+            (Item::Skill(_), true) => tr("исправление навыка"),
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{place} · {kind}")).size(theme::size::SMALL).color(p.accent));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match item.status {
+                Status::Proposed => {
+                    if small_button(ui, tr("Отклонить"), p.muted).clicked() {
+                        action = Some(LearnAction::Reject(n));
                     }
+                    if small_button(ui, tr("Сохранить"), p.accent).clicked() {
+                        action = Some(LearnAction::Save(n));
+                    }
+                }
+                _ => {
+                    if ui.link(RichText::new(tr("Открыть")).size(theme::size::SMALL)).on_hover_text(tr("Открыть файл: его можно править и удалять")).clicked() {
+                        action = Some(LearnAction::Open(n));
+                    }
+                    ui.label(RichText::new(tr("сохранено")).size(theme::size::SMALL).color(p.muted));
                 }
             });
         });
-    open
+        match &item.item {
+            Item::Lesson(text) => {
+                ui.add(egui::Label::new(RichText::new(text).size(theme::size::SMALL).color(p.text)).wrap());
+            }
+            Item::Skill(skill) => {
+                ui.add(egui::Label::new(RichText::new(&skill.title).size(theme::size::SMALL).strong().color(p.text)).wrap());
+                if !skill.when.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(crate::lformat!("Когда: {}", "When: {}", skill.when)).size(theme::size::SMALL).color(p.muted)).wrap());
+                }
+                for (k, step) in skill.steps.iter().enumerate() {
+                    ui.add(egui::Label::new(RichText::new(format!("{}. {step}", k + 1)).size(theme::size::SMALL).color(p.text)).wrap());
+                }
+            }
+        }
+    }
+    action
 }

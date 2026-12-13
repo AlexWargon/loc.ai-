@@ -359,6 +359,7 @@ impl App {
             Version(usize, usize),
             ExecutePlan,
             UndoAllAgent(usize),
+            Learn(usize, crate::agent_changes::LearnAction),
         }
         // Discard only the old wheel momentum after an explicit jump. A new
         // wheel event or mouse press gives scrolling back to the user at once.
@@ -431,7 +432,7 @@ impl App {
                             let mut hash = std::collections::hash_map::DefaultHasher::new();
                             (&m.role, &m.content, &m.model_name, m.interrupted, m.versions.len(), m.version_index).hash(&mut hash);
                             // The plan button shows only on the last plan while plan-first is on.
-                            (m.plan, m.lessons.len(), self.store.chats[i].agent.plan_first && self.store.chats[i].agent.enabled).hash(&mut hash);
+                            (m.plan, m.learned.iter().map(|l| l.status as u8).collect::<Vec<_>>(), self.store.chats[i].agent.plan_first && self.store.chats[i].agent.enabled).hash(&mut hash);
                             m.stats.as_ref().map(|s| stats_line(s,s.elapsed_s)).hash(&mut hash);
                             // The icon beside the model name sets the header row's height.
                             (self.store.settings.model_icon_size.to_bits(), self.store.settings.model_icon).hash(&mut hash);
@@ -480,16 +481,8 @@ impl App {
                                         }
                                         if !m.agent_actions.is_empty() {if let Some(a)=crate::agent_ui::cards(ui,&m.agent_actions,self.busy){action=Some(Action::UndoAgent(n,a));}ui.add_space(5.0);}
                                         if !m.agent_actions.is_empty() && !streaming && crate::agent_changes::panel(ui, egui::Id::new(("agent-changes", self.store.active, n, m.version_index)), &m.agent_actions, self.busy) {action=Some(Action::UndoAllAgent(n));}
-                                        if !m.lessons.is_empty() && !streaming {
-                                            if let Some(file) = crate::agent_changes::lessons(ui, egui::Id::new(("agent-lessons", self.store.active, n, m.version_index)), &m.lessons) {
-                                                let path = match file {
-                                                    crate::agent_changes::LessonsFile::Project => m.agent_actions.first().map(|a| crate::memory::project_file(std::path::Path::new(&a.project))),
-                                                    crate::agent_changes::LessonsFile::General => self.data_file.parent().map(|d| d.join("lessons.md")),
-                                                };
-                                                if let Some(path) = path.filter(|p| p.exists()) {
-                                                    let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
-                                                }
-                                            }
+                                        if !m.learned.is_empty() && !streaming {
+                                            if let Some(a) = crate::agent_changes::learned(ui, egui::Id::new(("agent-learned", self.store.active, n, m.version_index)), &m.learned) {action=Some(Action::Learn(n,a));}
                                         }
                                         if m.content.is_empty() && m.attachments.is_empty() {
                                             ui.horizontal(|ui| {
@@ -604,6 +597,7 @@ impl App {
             Some(Action::Version(n, v)) => self.choose_version(n, v),
             Some(Action::ExecutePlan) => self.execute_plan(ctx),
             Some(Action::UndoAllAgent(n)) => self.undo_all_agent_edits(n),
+            Some(Action::Learn(n, a)) => self.learn_action(n, a),
             None => {}
         }
     }

@@ -386,6 +386,8 @@ struct Session {
     last_estimate: usize,
     /// Finished tool calls, to tell whether the run is worth learning from.
     steps: Vec<crate::memory::Step>,
+    /// Whether there are skills, so read_skill is offered.
+    skills: bool,
 }
 impl Session {
     fn emit(&self, event: Event) {
@@ -440,7 +442,7 @@ impl Session {
         self.phase(ReplyState::Processing);
         self.partial.clear();
         self.last_estimate = turns_size(turns) + TOOLS_RESERVE as usize;
-        let mut payload = json!({"model":self.choice.model_id,"messages":turns,"tools":agent_tools::definitions(self.config.read_only),"tool_choice":"auto","parallel_tool_calls":false,"stream":true,"stream_options":{"include_usage":true},"max_tokens":max_output,"temperature":self.settings.temperature.min(0.4),"top_p":self.settings.top_p,"presence_penalty":0.0});
+        let mut payload = json!({"model":self.choice.model_id,"messages":turns,"tools":agent_tools::definitions(self.config.read_only, self.skills),"tool_choice":"auto","parallel_tool_calls":false,"stream":true,"stream_options":{"include_usage":true},"max_tokens":max_output,"temperature":self.settings.temperature.min(0.4),"top_p":self.settings.top_p,"presence_penalty":0.0});
         if let Some(effort) = service::reasoning_effort(&self.choice.backend, self.settings.thinking) {
             payload["reasoning_effort"] = json!(effort);
         }
@@ -668,11 +670,13 @@ impl Session {
             agent_tools::Phase::Plan => format!("{instructions} {PLAN_STEP}"),
             agent_tools::Phase::Execute => format!("{instructions} {EXECUTE_STEP}"),
         };
-        // Lessons from earlier solutions that passed their checks.
-        let instructions = match &self.config.lessons {
-            Some(general) => {
+        // Lessons and skills from earlier solutions that passed their checks.
+        let places = self.config.places();
+        self.skills = places.as_ref().is_some_and(crate::memory::has_skills);
+        let instructions = match &places {
+            Some(places) => {
                 let task = messages.iter().rev().find(|m| m.role == "user").map(|m| m.content.as_str()).unwrap_or("");
-                let block = crate::memory::prompt_block(task, &crate::memory::read(&crate::memory::project_file(&root)), &crate::memory::read(general));
+                let block = crate::memory::prompt_block(task, places);
                 if block.is_empty() { instructions } else { format!("{instructions}\n\n{block}") }
             }
             None => instructions,
@@ -941,6 +945,7 @@ pub fn generate(
             scale: INITIAL_SCALE,
             last_estimate: 0,
             steps: vec![],
+            skills: false,
         };
         let task = messages.iter().rev().find(|m| m.role == "user").map(|m| m.content.clone()).unwrap_or_default();
         let result =
@@ -969,13 +974,27 @@ pub fn generate(
         }
         // Learn from a solution that passed its check, after the reply is
         // done, so the user does not wait for it.
-        if let (true, Some(general)) = (learn, session.config.lessons.clone()) {
+        if let (true, Some(places)) = (learn, session.config.places()) {
             let answer = session.wire.iter().rev().find(|t| t["role"] == "assistant").and_then(|t| t["content"].as_str()).unwrap_or("").to_string();
-            let digest = crate::memory::digest(&task, &session.steps, &answer);
-            let lessons = crate::memory::reflect(&session.choice, &session.settings, &digest, &session.cancel);
-            let added = crate::memory::store(std::path::Path::new(&session.config.project), &general, lessons);
-            if !added.is_empty() {
-                session.emit(Event::Lessons(id, added));
+            let used: Vec<crate::memory::Skill> = crate::memory::used_skills(&session.steps)
+                .iter()
+                .filter_map(|name| {
+                    let file = places.find_skill(name)?;
+                    crate::memory::Skill::parse(name, &std::fs::read_to_string(file).ok()?)
+                })
+                .collect();
+            let digest = crate::memory::digest(&task, &session.steps, &used, &answer);
+            let items = crate::memory::reflect(&session.choice, &session.settings, &digest, &session.cancel);
+            let mut learned = crate::memory::proposals(&places, items);
+            if session.config.learn_auto {
+                for item in &mut learned {
+                    if crate::memory::save(&places, item).is_ok() {
+                        item.status = crate::memory::Status::Saved;
+                    }
+                }
+            }
+            if !learned.is_empty() {
+                session.emit(Event::Learned(id, learned));
             }
         }
     });
@@ -1054,6 +1073,7 @@ mod tests {
                 scale: INITIAL_SCALE,
                 last_estimate: 0,
                 steps: vec![],
+                skills: false,
             },
             rx,
         )

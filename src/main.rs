@@ -622,7 +622,10 @@ impl App {
         self.reply_chat = self.store.chats[i].id;
         let mut config = self.store.chats[i].agent.clone();
         config.phase = reply_phase(&config, &messages);
-        config.lessons = self.data_file.parent().map(|data| data.join("lessons.md"));
+        if self.store.settings.learning != memory::Mode::Off {
+            config.memory = self.data_file.parent().map(std::path::Path::to_path_buf);
+            config.learn_auto = self.store.settings.learning == memory::Mode::Auto;
+        }
         if let Some(m) = self.store.chats[i].messages.last_mut() {
             if m.role == "assistant" {
                 m.plan = config.enabled && config.phase == agent_tools::Phase::Plan;
@@ -866,11 +869,11 @@ impl App {
                         }
                     }
                 }
-                Event::Lessons(id, lessons) => {
+                Event::Learned(id, learned) => {
                     if id == self.request_id {
                         let chat = self.store.chats.iter_mut().find(|c| c.id == self.reply_chat);
                         if let Some(m) = chat.and_then(|c| c.messages.last_mut()).filter(|m| m.role == "assistant") {
-                            m.lessons = lessons;
+                            m.learned = learned;
                             self.dirty = true;
                         }
                     }

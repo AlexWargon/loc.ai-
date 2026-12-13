@@ -710,7 +710,19 @@
   "Агент и инструменты": "Agent and tools",
   "проект": "project",
   "общее": "general",
-  "Уроки проекта": "Project lessons",
-  "Общие уроки": "General lessons",
-  "Открыть файл: уроки можно править и удалять": "Open the file: lessons can be edited and deleted"
+  "Обучение агента": "Agent learning",
+  "Выключено": "Off",
+  "Спрашивать перед записью": "Ask before saving",
+  "Записывать сразу": "Save at once",
+  "После решения, прошедшего проверку, агент предлагает уроки и навыки. Они хранятся в .agent\\ проекта и в папке истории; их можно править и удалять.": "After a solution passes its check, the agent proposes lessons and skills. They are kept in the project's .agent\\ folder and in the history folder; you can edit and delete them.",
+  "Агент предлагает запомнить": "The agent proposes to remember",
+  "Отклонить всё": "Reject all",
+  "Сохранить всё": "Save all",
+  "урок": "lesson",
+  "навык": "skill",
+  "исправление навыка": "skill fix",
+  "Открыть": "Open",
+  "сохранено": "saved",
+  "Открыть файл: его можно править и удалять": "Open the file: you can edit or delete it",
+  "Открывает навык": "Opening skill"
 }

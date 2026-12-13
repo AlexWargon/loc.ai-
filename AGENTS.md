@@ -20,8 +20,9 @@ in Russian with English translations in `src/en.json`.
   - `tests.rs` — tests of the window.
 - `src/agent.rs`, `src/agent_tools.rs`, `src/agent_ui.rs`,
   `src/agent_changes.rs` — the coding agent: loop, tools, step cards, changes panel.
-- `src/memory.rs` — lessons from solutions that passed their check
-  (`.agent/lessons.md` in the project, `lessons.md` in the data folder).
+- `src/memory.rs` — what the agent learns from solutions that passed their
+  check: lessons (`lessons.md`) and skills (`skills/*.md`, opened with the
+  `read_skill` tool), in `.agent/` of the project and in the data folder.
 - `src/code.rs` — code blocks and highlighting; `src/icons.rs` — drawn icons;
   `src/context.rs` — token estimates; `src/theme.rs` — palettes and sizes.
 

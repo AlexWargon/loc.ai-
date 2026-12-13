@@ -46,9 +46,20 @@ pub struct Config {
     /// What this request is for; set per request, never saved.
     #[serde(skip)]
     pub phase: Phase,
-    /// File of general lessons; None turns learning off (tests, old saves).
+    /// The app's data folder, where general lessons and skills live; None
+    /// turns memory off (tests, learning switched off).
     #[serde(skip)]
-    pub lessons: Option<std::path::PathBuf>,
+    pub memory: Option<std::path::PathBuf>,
+    /// Save what the run learned without asking.
+    #[serde(skip)]
+    pub learn_auto: bool,
+}
+impl Config {
+    /// Where this request's memory lives, when memory is on.
+    pub fn places(&self) -> Option<crate::memory::Places> {
+        let data = self.memory.clone()?;
+        Some(crate::memory::Places { project: std::path::PathBuf::from(&self.project), data })
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Phase {
@@ -106,6 +117,7 @@ impl Action {
             "list_files" => "Смотрит структуру",
             "read_file" => "Читает файл",
             "file_outline" => "Смотрит оглавление файла",
+            "read_skill" => "Открывает навык",
             "check" => "Проверяет сборку",
             "search_files" => "Ищет в проекте",
             "edit_file" => "Редактирует файл",
@@ -146,7 +158,7 @@ pub struct Call {
     pub arguments: String,
 }
 
-pub fn definitions(read_only: bool) -> Value {
+pub fn definitions(read_only: bool, skills: bool) -> Value {
     let function = |name: &str, description: &str, properties: Value, required: Value| json!({"type":"function","function":{"name":name,"description":description,"parameters":{"type":"object","properties":properties,"required":required,"additionalProperties":false}}});
     let mut tools = vec![
         function(
@@ -174,6 +186,14 @@ pub fn definitions(read_only: bool) -> Value {
             json!(["query"]),
         ),
     ];
+    if skills {
+        tools.push(function(
+            "read_skill",
+            "Open a skill from the Skills list: a step-by-step procedure that worked in an earlier task. Read it before starting a task it matches.",
+            json!({"name":{"type":"string","description":"The skill's name from the list"}}),
+            json!(["name"]),
+        ));
+    }
     if !read_only {
         tools.extend([
         function("edit_file","Change an EXISTING file: replace old_text, which must occur exactly once, with new_text. Read the lines first and copy old_text exactly. For a file that does not exist yet use create_file.",json!({"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}}),json!(["path","old_text","new_text"])),
@@ -361,6 +381,12 @@ pub fn prepare(config: &Config, call: &Call, id: u64) -> Result<Action, String> 
         "file_outline" => {
             let a: List = serde_json::from_value(args).map_err(|e| e.to_string())?;
             scoped(&root, &a.path)?;
+        }
+        "read_skill" => {
+            let name = args["name"].as_str().unwrap_or("").trim().to_string();
+            let places = crate::memory::Places { project: root.clone(), data: config.memory.clone().ok_or("Skills are off")? };
+            let file = places.find_skill(&name).ok_or_else(|| format!("No skill named «{name}». Use a name from the Skills list."))?;
+            action.arguments["file"] = json!(file.to_string_lossy());
         }
         "check" => {
             if !is_cargo_project(&root) {
@@ -767,6 +793,11 @@ pub fn execute(action: &Action, cancel: &Arc<AtomicBool>) -> Result<String, Stri
     let root = project(&action.project)?;
     let value = action.arguments.clone();
     match action.tool.as_str() {
+        "read_skill" => {
+            let file = value["file"].as_str().ok_or("No skill file")?;
+            let text = fs::read_to_string(file).map_err(|e| format!("Cannot read the skill: {e}"))?;
+            Ok(clipped(&text, MAX_RESULT))
+        }
         "edit_file" => {
             let a: Edit = serde_json::from_value(value).map_err(|e| e.to_string())?;
             replace_file(
@@ -919,7 +950,8 @@ pub mod tests {
                 long_run: false,
                 plan_first: false,
                 phase: Phase::Normal,
-                lessons: None,
+                memory: None,
+                learn_auto: false,
             };
             Self { root, config }
         }
@@ -1081,7 +1113,7 @@ pub mod tests {
         assert!(exists.contains("edit_file"), "{exists}");
         let wrong = prepare(&f.config, &call("edit_file", json!({"path":"a.txt","old_text":"zero","new_text":"y"})), 4).err().unwrap();
         assert!(wrong.contains("not found in a.txt"), "{wrong}");
-        assert!(definitions(true).to_string().find("create_file").is_none());
+        assert!(definitions(true, false).to_string().find("create_file").is_none());
     }
     #[test]
     fn creates_and_undoes_new_file_and_enforces_read_only_and_unique_match() {
@@ -1123,7 +1155,7 @@ pub mod tests {
             )
             .is_err()
         );
-        assert_eq!(definitions(true).as_array().unwrap().len(), 4);
+        assert_eq!(definitions(true, false).as_array().unwrap().len(), 4);
     }
     #[test]
     fn command_results_follow_the_program_not_stderr_noise() {
