@@ -195,6 +195,31 @@ fn call_in_text(text: &str) -> Option<(String, Value)> {
     }
     Some((name, Value::Object(arguments)))
 }
+/// Longest part of the project guide put into the instructions, in characters.
+const GUIDE_LIMIT: usize = 8000;
+/// The project's guide for coding agents (AGENTS.md, else CLAUDE.md) as an
+/// instruction block, cut at a line past `GUIDE_LIMIT`; None without one.
+fn project_guide(root: &std::path::Path) -> Option<String> {
+    let (name, text) = ["AGENTS.md", "CLAUDE.md"]
+        .iter()
+        .find_map(|name| std::fs::read_to_string(root.join(name)).ok().map(|text| (*name, text)))?;
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut body = String::new();
+    let mut cut = false;
+    for line in text.lines() {
+        if body.chars().count() + line.chars().count() > GUIDE_LIMIT {
+            cut = true;
+            break;
+        }
+        body.push_str(line);
+        body.push('\n');
+    }
+    let tail = if cut { format!("\n[The rest of {name} is cut here: read the file for it.]") } else { String::new() };
+    Some(format!("The project's guide, {name}. Follow its rules and conventions in this task unless the user asks otherwise:\n<project-guide>\n{}{tail}\n</project-guide>", body.trim_end()))
+}
 /// Checks run by themselves before an answer, at most, per task.
 const FINAL_CHECKS: usize = 2;
 const FINAL_CHECK: &str = "Before you finish: cargo check after your last edit fails. Fix these errors, check again, then answer.";
@@ -794,6 +819,12 @@ impl Session {
             agent_tools::Phase::Plan => format!("{instructions} {PLAN_STEP}"),
             agent_tools::Phase::Execute => format!("{instructions} {EXECUTE_STEP}"),
         };
+        // The project's own guide goes in whole: models rarely open it by
+        // themselves, and its rules matter for every task.
+        let instructions = match project_guide(&root) {
+            Some(guide) => format!("{instructions}\n\n{guide}"),
+            None => instructions,
+        };
         // Lessons and skills from earlier solutions that passed their checks.
         let places = self.config.places();
         self.skills = places.as_ref().is_some_and(crate::memory::has_skills);
@@ -1233,6 +1264,22 @@ mod tests {
         assert_eq!(session.final_checks, 2);
         session.steps.push(crate::memory::Step { tool: "edit_file".into(), target: "src/main.rs".into(), ok: true, error: String::new() });
         assert_eq!(session.check_before_answer(), None, "no more than two checks per task");
+    }
+    #[test]
+    fn the_project_guide_goes_into_the_instructions() {
+        let f = Fixture::new();
+        let root = std::path::PathBuf::from(&f.config.project);
+        assert_eq!(project_guide(&root), None);
+        std::fs::write(root.join("CLAUDE.md"), "Use tabs.\n").unwrap();
+        assert!(project_guide(&root).unwrap().contains("CLAUDE.md") && project_guide(&root).unwrap().contains("Use tabs."));
+        std::fs::write(root.join("AGENTS.md"), "# Rules\nReturn Result, never bool.\n").unwrap();
+        let guide = project_guide(&root).unwrap();
+        assert!(guide.contains("AGENTS.md") && guide.contains("Return Result, never bool.") && !guide.contains("Use tabs."));
+        let long: String = (0..2000).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(root.join("AGENTS.md"), &long).unwrap();
+        let guide = project_guide(&root).unwrap();
+        assert!(guide.chars().count() < GUIDE_LIMIT + 400 && guide.contains("line 0\n") && guide.contains("is cut here"));
+        assert!(!guide.contains("line 1999"));
     }
     #[test]
     fn a_tool_call_written_in_the_thinking_is_recovered() {
