@@ -59,7 +59,7 @@ fn code(ui: &mut egui::Ui, text: &str, id: impl std::hash::Hash) {
 }
 /// Tools that only look at the project; successful runs of them in a row
 /// are folded into one step.
-const READS: [&str; 5] = ["list_files", "read_file", "search_files", "file_outline", "read_skill"];
+const READS: [&str; 6] = ["read_files", "list_files", "read_file", "search_files", "file_outline", "read_skill"];
 fn folds(action: &Action) -> bool {
     action.state == State::Done && READS.contains(&action.tool.as_str())
 }
@@ -67,6 +67,11 @@ fn folds(action: &Action) -> bool {
 pub fn subject(action: &Action) -> (String, String) {
     let args = &action.arguments;
     match action.tool.as_str() {
+        "read_files" => {
+            let paths = args["files"].as_array().into_iter().flatten()
+                .filter_map(|file| file["path"].as_str()).collect::<Vec<_>>();
+            (paths.join(", "), paths.join("\n"))
+        }
         "run_command" => {
             let command = args["command"].as_str().unwrap_or("").trim().to_string();
             let first = command.lines().next().unwrap_or("");

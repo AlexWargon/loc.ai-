@@ -926,7 +926,7 @@ impl App {
                 }
                 Event::Status(s) => self.status = s,
                 Event::Ready(choice, n) => {
-                    if let Some(entry) = self.models.iter_mut().find(|m| m.key == choice.key) {
+                    if let Some(entry) = self.models.iter_mut().find(|m| m.key == choice.key && m.backend != backends::Backend::Strata) {
                         entry.vision = choice.vision;
                     }
                     self.reply_state = reply_state::ReplyState::Idle;
@@ -993,7 +993,9 @@ impl App {
                 Event::Catalog(mut models) => {
                     if let Some(active) = &self.active_model {
                         if let Some(model) = models.iter_mut().find(|m| m.key == active.key) {
-                            model.vision = active.vision;
+                            if model.backend != backends::Backend::Strata {
+                                model.vision = active.vision;
+                            }
                         }
                     }
                     self.models = models;

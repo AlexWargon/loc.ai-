@@ -218,6 +218,8 @@ pub struct Settings {
     /// How hard the model thinks before answering.
     #[serde(deserialize_with = "thinking_level_or_bool")]
     pub thinking: crate::model::ThinkingLevel,
+    #[serde(default)]
+    pub fast_navigation: bool,
     /// Keeps only the k most likely tokens at each step; higher keeps more variety.
     pub top_k: u32,
     /// Penalises tokens in proportion to how often they already appeared.
@@ -295,6 +297,7 @@ impl Default for Settings {
             frequency_penalty: 0.0,
             context_sizes: Default::default(),
             thinking: ThinkingLevel::default(),
+            fast_navigation: false,
             model_icon: Default::default(),
             learning: Default::default(),
             model_icon_size: 22.0,
@@ -349,6 +352,8 @@ impl ModelSettings {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GenerationStats {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub agent_steps: Vec<AgentTiming>,
     pub elapsed_s: f64,
     pub ttft_s: Option<f64>,
     pub output_tokens: Option<u64>,
@@ -365,8 +370,26 @@ pub struct GenerationStats {
     /// Unscaled token estimate of the request, for calibration.
     pub estimate: Option<u64>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AgentTiming {
+    pub name: String,
+    pub seconds: f64,
+    pub request: Option<RequestTiming>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RequestTiming {
+    pub effort: ThinkingLevel,
+    pub first_s: Option<f64>,
+    pub input: Option<u64>,
+    pub cached: Option<u64>,
+    pub output: Option<u64>,
+    pub rate: Option<f64>,
+}
 impl GenerationStats {
     pub fn merge(&mut self, other: &Self) {
+        if !other.agent_steps.is_empty() {
+            self.agent_steps.clone_from(&other.agent_steps);
+        }
         if other.omitted_messages.is_some() {
             self.omitted_messages = other.omitted_messages;
         }

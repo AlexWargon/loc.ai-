@@ -1,7 +1,7 @@
 use crate::{
     agent_tools::{self, Action, Call, Config, State},
     backends::ModelChoice,
-    model::{GenerationStats, Message, Settings},
+    model::{AgentTiming, GenerationStats, Message, RequestTiming, Settings, ThinkingLevel},
     reply_state::ReplyState,
     service::{self, Event},
 };
@@ -395,9 +395,10 @@ fn compact_tool_results(turns: &mut [Value], budget: usize) -> usize {
         .map(|(i, _)| i)
         .collect();
     let mut trimmed = 0;
+    let mut size = turns_size(turns);
     let target = budget * 85 / 100;
     for &i in tools.iter().take(tools.len().saturating_sub(KEEP_TOOL_RESULTS)) {
-        if turns_size(turns) <= target {
+        if size <= target {
             break;
         }
         let Some(content) = turns[i]["content"].as_str() else {
@@ -406,10 +407,16 @@ fn compact_tool_results(turns: &mut [Value], budget: usize) -> usize {
         if content.ends_with(TRIMMED_NOTE) {
             continue;
         }
-        turns[i]["content"] = json!(format!(
+        let shortened = json!(format!(
             "{}\n{TRIMMED_NOTE}",
             agent_tools::clipped(content, 300)
         ));
+        let saved = context_size(&turns[i]["content"]).saturating_sub(context_size(&shortened));
+        if saved == 0 {
+            continue;
+        }
+        size -= saved;
+        turns[i]["content"] = shortened;
         trimmed += 1;
     }
     trimmed
@@ -457,7 +464,32 @@ fn initial_turns(
     groups.reverse();
     Ok(groups.into_iter().flatten().collect())
 }
+struct Transport {
+    client: reqwest::Client,
+    runtime: tokio::runtime::Runtime,
+}
+impl Transport {
+    fn new() -> Result<Self, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let client = {
+            let _guard = runtime.enter();
+            reqwest::Client::builder()
+                .no_proxy()
+                .connect_timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(1800))
+                .build()
+                .map_err(|e| e.to_string())?
+        };
+        Ok(Self { client, runtime })
+    }
+}
+
 struct Session {
+    transport: Option<Arc<Transport>>,
+    after_navigation: bool,
     choice: ModelChoice,
     id: u64,
     settings: Settings,
@@ -508,23 +540,18 @@ impl Session {
     ) -> Result<(), String> {
         let text = result.event(event)?;
         let thought = std::mem::take(&mut result.reasoning);
+        if first.is_none() && (!thought.is_empty() || !text.is_empty() || !result.calls.is_empty()) {
+            *first = Some(start.elapsed().as_secs_f64());
+            self.stats.ttft_s.get_or_insert_with(|| self.started.elapsed().as_secs_f64());
+        }
         if !thought.is_empty() {
-            if self.stats.ttft_s.is_none() {
-                self.stats.ttft_s = Some(self.started.elapsed().as_secs_f64());
-            }
             self.emit(Event::Reasoning(thought));
         }
         if !text.is_empty() {
-            if first.is_none() {
-                *first = Some(start.elapsed().as_secs_f64());
-                if self.visible_text && !self.quiet {
-                    self.emit(Event::Chunk("\n\n".into()));
-                }
+            if self.partial.is_empty() && self.visible_text && !self.quiet {
+                self.emit(Event::Chunk("\n\n".into()));
             }
             self.visible_text |= !self.quiet;
-            if self.stats.ttft_s.is_none() {
-                self.stats.ttft_s = Some(self.started.elapsed().as_secs_f64());
-            }
             self.partial.push_str(&text);
             if !self.quiet {
                 self.emit(Event::Chunk(text));
@@ -559,15 +586,31 @@ impl Session {
         }
         Ok(Some(response))
     }
+    fn effort(&self, tools: bool) -> ThinkingLevel {
+        let level = self.settings.thinking;
+        if self.settings.fast_navigation && self.after_navigation && tools
+            && self.choice.backend == crate::backends::Backend::Strata
+            && level.enabled() && self.config.phase == agent_tools::Phase::Normal
+            && !self.config.read_only
+        {
+            ThinkingLevel::Low
+        } else {
+            level
+        }
+    }
+
     fn request_once(&mut self, turns: &[Value], max_output: u64, tools: bool) -> Result<Option<Response>, String> {
         if self.stopped() {
             return Ok(None);
         }
+        let start = Instant::now();
+        let effort = self.effort(tools);
+        self.after_navigation = false;
         self.phase(ReplyState::Processing);
         self.partial.clear();
         self.last_estimate = turns_size(turns) + TOOLS_RESERVE as usize;
         let mut payload = json!({"model":self.choice.model_id,"messages":turns,"tools":agent_tools::definitions(self.config.read_only, self.skills),"tool_choice":"auto","parallel_tool_calls":false,"stream":true,"stream_options":{"include_usage":true},"max_tokens":max_output,"temperature":self.settings.temperature.min(0.4),"top_p":self.settings.top_p,"presence_penalty":0.0});
-        if let Some(effort) = service::reasoning_effort(&self.choice.backend, self.settings.thinking) {
+        if let Some(effort) = service::reasoning_effort(&self.choice.backend, effort) {
             payload["reasoning_effort"] = json!(effort);
         }
         if !tools {
@@ -577,32 +620,27 @@ impl Session {
                 fields.remove(key);
             }
         }
-        self.last_request = Some(payload.clone());
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| e.to_string())?;
+        if self.transport.is_none() {
+            self.transport = Some(Arc::new(Transport::new()?));
+        }
+        let transport = Arc::clone(self.transport.as_ref().unwrap());
+        let runtime = &transport.runtime;
         let _runtime_context = runtime.enter();
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(1800))
-            .build()
-            .map_err(|e| e.to_string())?;
+        let request = transport.client
+            .post(format!("{}/v1/chat/completions", self.choice.url()))
+            .json(&payload);
+        self.last_request = self.config.memory.is_some().then_some(payload);
         let Some(response) = wait(
-            &runtime,
+            runtime,
             &self.cancel,
-            client
-                .post(format!("{}/v1/chat/completions", self.choice.url()))
-                .json(&payload)
-                .send(),
+            request.send(),
         ) else {
             return Ok(None);
         };
         let mut response = response.map_err(|e| format!("Agent request failed: {e}"))?;
         if !response.status().is_success() {
             let status = response.status();
-            let Some(body) = wait(&runtime, &self.cancel, response.text()) else {
+            let Some(body) = wait(runtime, &self.cancel, response.text()) else {
                 return Ok(None);
             };
             return Err(format!(
@@ -614,10 +652,9 @@ impl Session {
             service::telemetry(&self.choice, self.id, self.tx.clone(), self.ctx.clone());
         let mut result = Response::default();
         let mut decoder = Sse::default();
-        let start = Instant::now();
         let mut first = None;
         loop {
-            let Some(chunk) = wait(&runtime, &self.cancel, response.chunk()) else {
+            let Some(chunk) = wait(runtime, &self.cancel, response.chunk()) else {
                 return Ok(None);
             };
             let Some(chunk) = chunk.map_err(|e| e.to_string())? else {
@@ -640,7 +677,21 @@ impl Session {
                 result.stats.speed_source = "client".into();
             }
         }
+        self.stats.agent_steps.push(AgentTiming {
+            name: format!("{:?}", self.choice.backend),
+            seconds: start.elapsed().as_secs_f64(),
+            request: Some(RequestTiming {
+                effort,
+                first_s: first,
+                input: result.stats.prompt_tokens,
+                cached: result.stats.cached_tokens,
+                output: result.stats.output_tokens,
+                rate: result.stats.tokens_per_s,
+            }),
+        });
+        let task_first = self.stats.ttft_s;
         self.stats.merge(&result.stats);
+        self.stats.ttft_s = task_first.or(self.stats.ttft_s);
         if let Some(prompt) = result.stats.prompt_tokens {
             self.scale = measured_scale(self.scale, self.last_estimate, prompt);
         }
@@ -666,6 +717,7 @@ impl Session {
     }
     fn tool(&mut self, call: &Call) -> String {
         self.calls += 1;
+        self.after_navigation = false;
         let mut action = match agent_tools::prepare(&self.config, call, self.calls) {
             Ok(action) => action,
             Err(error) => {
@@ -726,7 +778,16 @@ impl Session {
                 action.state = State::Running;
                 self.phase(ReplyState::Working);
                 self.emit(Event::AgentAction(self.id, action.clone()));
-                match agent_tools::execute(&action, &self.cancel) {
+                let started = Instant::now();
+                let output = agent_tools::execute(&action, &self.cancel);
+                self.stats.agent_steps.push(AgentTiming {
+                    name: action.tool.clone(),
+                    seconds: started.elapsed().as_secs_f64(),
+                    request: None,
+                });
+                self.after_navigation = output.is_ok()
+                    && matches!(action.tool.as_str(), "list_files" | "search_files" | "file_outline");
+                match output {
                     Ok(output) => {
                         action.state = if self.stopped() {
                             State::Cancelled
@@ -869,10 +930,12 @@ impl Session {
             // Budget in estimate units: the estimate runs low on code, so it is
             // scaled by what the server reported for earlier requests.
             let limit = (budget as f64 / self.scale) as usize;
-            if turns_size(&turns) > limit {
+            let mut size = turns_size(&turns);
+            if size > limit {
                 compact_tool_results(&mut turns, limit);
+                size = turns_size(&turns);
             }
-            if turns_size(&turns) > limit {
+            if size > limit {
                 return Err(
                     "Agent context limit reached. Continue with a shorter task or a new chat."
                         .into(),
@@ -882,15 +945,16 @@ impl Session {
             // instead of ending with an error and an empty reply.
             let wrap_up = overflow_retried
                 || stuck
-                || wrap_up_due(round, self.calls as usize, turns_size(&turns), limit);
+                || wrap_up_due(round, self.calls as usize, size, limit);
+            let mut final_turns;
             let request_turns = if wrap_up {
-                let mut final_turns = turns.clone();
+                final_turns = turns.clone();
                 final_turns.push(json!({"role":"user","content":if stuck { STUCK } else { WRAP_UP }}));
-                final_turns
+                &final_turns
             } else {
-                turns.clone()
+                &turns
             };
-            let response = match self.request(&request_turns, max_output, !wrap_up) {
+            let response = match self.request(request_turns, max_output, !wrap_up) {
                 Ok(Some(response)) => response,
                 Ok(None) => return Ok(true),
                 // The server counted more tokens than estimated: assume a
@@ -931,7 +995,7 @@ impl Session {
                 let (note, now_stuck) = repeats.record(&call.name, &call.arguments, &result);
                 result.push_str(note.unwrap_or(""));
                 stuck |= now_stuck;
-                let result = json!({"role":"tool","tool_call_id":call.id,"content":agent_tools::clipped(&result,12000)});
+                let result = json!({"role":"tool","tool_call_id":call.id,"content":agent_tools::clipped(&result, agent_tools::WIRE_RESULT)});
                 turns.push(result.clone());
                 self.wire.push(result);
             }
@@ -964,10 +1028,12 @@ impl Session {
                 return Ok(true);
             }
             let limit = (budget as f64 / self.scale) as usize;
-            if turns_size(&turns) > limit {
+            let mut size = turns_size(&turns);
+            if size > limit {
                 compact_tool_results(&mut turns, limit);
+                size = turns_size(&turns);
             }
-            let mut step = long_step(round, self.calls as usize, turns_size(&turns), limit);
+            let mut step = long_step(round, self.calls as usize, size, limit);
             if stuck {
                 step = LongStep::Answer;
             }
@@ -1032,14 +1098,15 @@ impl Session {
                 continue;
             }
             let answer = step == LongStep::Answer;
+            let mut final_turns;
             let request_turns = if answer {
-                let mut final_turns = turns.clone();
+                final_turns = turns.clone();
                 final_turns.push(json!({"role":"user","content":if stuck { STUCK } else { WRAP_UP }}));
-                final_turns
+                &final_turns
             } else {
-                turns.clone()
+                &turns
             };
-            let response = match self.request(&request_turns, max_output, !answer) {
+            let response = match self.request(request_turns, max_output, !answer) {
                 Ok(Some(response)) => response,
                 Ok(None) => return Ok(true),
                 Err(error) if error.contains("exceeds the context window") => {
@@ -1081,7 +1148,7 @@ impl Session {
                 if log.len() > 12 {
                     log.remove(0);
                 }
-                let result = json!({"role":"tool","tool_call_id":call.id,"content":agent_tools::clipped(&result,12000)});
+                let result = json!({"role":"tool","tool_call_id":call.id,"content":agent_tools::clipped(&result, agent_tools::WIRE_RESULT)});
                 turns.push(result.clone());
                 self.wire.push(result);
             }
@@ -1127,6 +1194,8 @@ pub fn generate(
             skills: false,
             final_checks: 0,
             last_request: None,
+            transport: None,
+            after_navigation: false,
             quiet: false,
         };
         let task = messages.iter().rev().find(|m| m.role == "user").map(|m| m.content.clone()).unwrap_or_default();
@@ -1156,7 +1225,7 @@ pub fn generate(
         }
         // Learn from a solution that passed its check, after the reply is
         // done, so the user does not wait for it.
-        if let (true, Some(places), Some(last)) = (learn, session.config.places(), session.last_request.clone()) {
+        if let (true, Some(places), Some(last)) = (learn, session.config.places(), session.last_request.take()) {
             let answer = session.wire.iter().rev().find(|t| t["role"] == "assistant").and_then(|t| t["content"].as_str()).unwrap_or("").to_string();
             let used: Vec<crate::memory::Skill> = crate::memory::used_skills(&session.steps)
                 .iter()
@@ -1258,11 +1327,59 @@ mod tests {
                 skills: false,
                 final_checks: 0,
                 last_request: None,
-            quiet: false,
+                transport: None,
+                after_navigation: false,
+                quiet: false,
             },
             rx,
         )
     }
+    #[test]
+    fn navigation_only_reduces_the_next_normal_strata_step() {
+        let f = agent_tools::tests::Fixture::new();
+        let (mut s, _rx) = session(f.config.clone());
+        s.settings.thinking = ThinkingLevel::Max;
+        s.after_navigation = true;
+        assert_eq!(s.effort(true), ThinkingLevel::Max);
+        s.settings.fast_navigation = true;
+        assert_eq!(s.effort(true), ThinkingLevel::Low);
+        assert_eq!(s.effort(false), ThinkingLevel::Max);
+        s.settings.thinking = ThinkingLevel::Off;
+        assert_eq!(s.effort(true), ThinkingLevel::Off);
+        s.settings.thinking = ThinkingLevel::High;
+        s.config.read_only = true;
+        assert_eq!(s.effort(true), ThinkingLevel::High);
+        s.config.read_only = false;
+        s.after_navigation = false;
+        assert_eq!(s.effort(true), ThinkingLevel::High);
+    }
+
+    #[test]
+    fn timing_history_survives_save_and_partial_telemetry() {
+        let mut stats: GenerationStats = serde_json::from_str(r#"{"elapsed_s":2.0}"#).unwrap();
+        assert!(stats.agent_steps.is_empty());
+        stats.agent_steps.push(AgentTiming {
+            name: "check".into(),
+            seconds: 0.35,
+            request: None,
+        });
+        let mut restored: GenerationStats = serde_json::from_value(json!(stats)).unwrap();
+        restored.merge(&GenerationStats::default());
+        assert_eq!(restored.agent_steps[0].seconds, 0.35);
+        assert_eq!(restored.agent_steps.len(), 1);
+    }
+
+    #[test]
+    fn tool_only_stream_has_first_token_time() {
+        let f = agent_tools::tests::Fixture::new();
+        let (mut s, _rx) = session(f.config.clone());
+        let mut reply = Response::default();
+        let mut first = None;
+        let data = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"read_file"}}]}}]});
+        s.consume(&mut reply, &data.to_string(), Instant::now(), &mut first).unwrap();
+        assert!(first.is_some() && s.stats.ttft_s.is_some());
+    }
+
     #[test]
     fn an_unchecked_answer_waits_for_cargo_check_and_gets_its_errors() {
         let f = Fixture::new();
@@ -1356,6 +1473,14 @@ mod tests {
         assert!(compact[2]["content"].as_str().unwrap().contains("dropped to save context"));
         assert!(compact.iter().all(|v| v["role"] != "tool"));
     }
+    #[test]
+    fn compaction_never_expands_short_results() {
+        let mut turns = vec![json!({"role":"tool","content":"OK"}); KEEP_TOOL_RESULTS + 3];
+        let original = turns.clone();
+        assert_eq!(compact_tool_results(&mut turns, 1), 0);
+        assert_eq!(turns, original);
+    }
+
     #[test]
     fn old_tool_outputs_are_trimmed_before_giving_up_and_newest_are_kept() {
         let output = "fn code() {}\n".repeat(2000); // ≈ 7800 estimated tokens each

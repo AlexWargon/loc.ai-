@@ -522,6 +522,9 @@ pub fn run_task(task: &Task, dir: &Path, settings: &Settings, context: u64) -> O
     let seconds = start.elapsed().as_secs_f64();
     let verdict = judge(task, dir, &answer);
     let _ = std::fs::write(dir.join("ANSWER.md"), &answer);
+    if let Ok(data) = serde_json::to_vec_pretty(&stats) {
+        let _ = std::fs::write(dir.join("timings.json"), data);
+    }
     Outcome {
         task: task.name,
         level: task.level,
@@ -603,6 +606,7 @@ mod tests {
         let health = crate::service::health().expect("Strata is not running: load the model in loc.ai first");
         let context = crate::service::ready_context(&health).ok().flatten().expect("the model is not loaded in Strata");
         let mut settings = Settings::default();
+        settings.fast_navigation = std::env::var("LOCAI_EVAL_FAST_NAV").is_ok_and(|v| v == "1");
         settings.thinking = match std::env::var("LOCAI_EVAL_THINKING").unwrap_or_default().as_str() {
             "low" => ThinkingLevel::Low,
             "high" => ThinkingLevel::High,
@@ -625,7 +629,7 @@ mod tests {
                 outcomes.push(outcome);
             }
         }
-        let header = format!("{stamp} · сборка {} · размышления: {:?} · контекст {context}", env!("LOCAI_COMMIT"), settings.thinking);
+        let header = format!("{stamp} · сборка {} · размышления: {:?} · контекст {context} · ускорение навигации {}", env!("LOCAI_COMMIT"), settings.thinking, settings.fast_navigation);
         let text = report(&outcomes, &header);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("report.md"), &text).unwrap();

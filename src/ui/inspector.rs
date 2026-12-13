@@ -223,6 +223,10 @@ impl App {
                         self.store.settings.thinking=thinking;
                         changed=true;
                     }
+                    changed |= ui.checkbox(&mut self.store.settings.fast_navigation,
+                        tr("Ускорять навигацию агента в Strata"))
+                        .on_hover_text(tr("После поиска, списка файлов или оглавления агент снижает размышления до низкого уровня на один запрос. Выключенные размышления остаются выключенными."))
+                        .changed();
                     ui.add_space(16.0);
                     disclosure(ui, "system-instruction", tr("Системная инструкция"), |ui| {
                     changed|=ui.add(egui::TextEdit::multiline(&mut self.store.settings.system_prompt).font(egui::FontId::proportional(theme::size::UI)).margin(egui::vec2(10.0,9.0)).hint_text(tr("Например: отвечай по-русски, кратко и по делу.")).desired_rows(4).desired_width(f32::INFINITY)).changed();
@@ -570,18 +574,49 @@ impl App {
                 Err(e) => self.error = Some(lformat!("Не удалось изменить размер контекста: {}", "Could not change the context size: {}", e)),
             }
         }
-        let loaded = self.active_model.as_ref().filter(|a| a.key == key).map(|a| a.context);
+        if strata {
+            let (mut mtp, mut vision) = (model.mtp, model.vision);
+            ui.add_space(6.0);
+            ui.add_enabled_ui(!self.busy && !self.connecting, |ui| {
+                ui.checkbox(&mut mtp, tr("MTP · ускорение генерации"))
+                    .on_hover_text(tr("Ускоряет генерацию кода. На длинном входе ожидание первого токена может вырасти."));
+                ui.checkbox(&mut vision, tr("Vision · анализ изображений"))
+                    .on_hover_text(tr("Разрешает отправлять изображения в Strata. Требует дополнительной памяти."));
+            });
+            if (mtp, vision) != (model.mtp, model.vision) {
+                match crate::backends::set_strata_features(&self.root, mtp, vision) {
+                    Ok(saved) => {
+                        if let Some(entry) = self.models.iter_mut().find(|m| m.key == key) {
+                            *entry = saved;
+                        }
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+            }
+        }
+        let loaded = self.active_model.as_ref().filter(|a| a.key == key);
         let wanted = if strata {
             self.models.iter().find(|m| m.key == key).map_or(configured, |m| m.context)
         } else {
             self.store.settings.context_sizes.get(&key).copied().unwrap_or(model.context)
         };
-        if let Some(current) = loaded.filter(|&c| c != wanted) {
-            ui.add(egui::Label::new(RichText::new(lformat!(
-                "Модель работает с окном {}K. Новый размер применится после перезапуска модели.",
-                "The model runs with a {}K window. The new size applies after the model restarts.",
-                current / 1024
-            )).size(theme::size::SMALL).color(colors.accent)).wrap());
+        let pending = loaded.is_some_and(|active| {
+            active.context != wanted || (strata && self.models.iter().any(|m| m.key == key
+                && (active.mtp != m.mtp || active.vision != m.vision)))
+        });
+        if strata {
+            if let Some(active) = loaded {
+                let state = |on: bool| if on { tr("Вкл") } else { tr("Выкл") };
+                let status = format!("{}K · MTP {} · Vision {}", active.context / 1024,
+                    state(active.mtp), state(active.vision));
+                ui.small(format!("{}  {}", tr("Сейчас"), status));
+            } else if !self.connecting {
+                ui.small(tr("Настройки применятся при загрузке модели."));
+            }
+        }
+        if pending {
+            ui.add(egui::Label::new(RichText::new(tr("Изменения применятся после перезапуска модели."))
+                .size(theme::size::SMALL).color(colors.accent)).wrap());
             if ui.add_enabled(!self.busy && !self.connecting, egui::Button::new(tr("Перезапустить модель"))).clicked() {
                 self.connect(ctx);
             }
@@ -718,6 +753,24 @@ impl App {
                     .unwrap_or_else(|| "—".into())
             ),
         );
+        if !self.stats.agent_steps.is_empty() {
+            disclosure(ui, "agent-timings", tr("Шаги агента"), |ui| {
+                let count = |n: Option<u64>| n.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
+                for (i, step) in self.stats.agent_steps.iter().enumerate() {
+                    let title = format!("{}. {}", i + 1, step.name);
+                    let s = step.seconds;
+                    row(ui, &title, &lformat!("{s:.2} с", "{s:.2} s"));
+                    if let Some(r) = &step.request {
+                        let first = r.first_s.map(|v| format!("{v:.2}")).unwrap_or_else(|| "—".into());
+                        let rate = r.rate.map(|v| format!("{v:.1}")).unwrap_or_else(|| "—".into());
+                        ui.small(format!("{} · TTFT {} s · {} t/s", tr(r.effort.label()), first, rate));
+                        let (input, cached, output) = (count(r.input), count(r.cached), count(r.output));
+                        ui.small(lformat!("Вход {input} · кэш {cached} · выход {output}",
+                                          "Input {input} · cached {cached} · output {output}"));
+                    }
+                }
+            });
+        }
         if let Some(n) = self.stats.cached_tokens {
             row(ui, tr("Из кэша"), &lformat!("{n} ток.", "{n} tokens"));
         }

@@ -28,6 +28,8 @@ pub struct ModelChoice {
     pub context: u64,
     #[serde(default)]
     pub vision: bool,
+    #[serde(default)]
+    pub mtp: bool,
     /// Largest context the model supports, 0 when unknown.
     #[serde(default)]
     pub max_context: u64,
@@ -42,6 +44,7 @@ impl ModelChoice {
             load_key: String::new(),
             context: 32768,
             vision: false,
+            mtp: false,
             max_context: 0,
         }
     }
@@ -119,6 +122,7 @@ pub fn catalog_values(items: Vec<Value>) -> Vec<ModelChoice> {
             }
         );
         result.push(ModelChoice {
+            mtp: false,
             vision: v["vision"].as_bool().unwrap_or(false),
             key: format!("lms:{key}"),
             label,
@@ -179,7 +183,10 @@ pub fn set_strata_context(root: &Path, context: u64) -> Result<(), String> {
             config["display_name"] = serde_json::json!(format!("{} ({}K)", &name[..cut], context / 1024));
         }
     }
-    let backup = path.with_extension("json.before-context-setting.bak");
+    save_launch(&path, &config, "json.before-context-setting.bak")
+}
+fn save_launch(path: &Path, config: &Value, suffix: &str) -> Result<(), String> {
+    let backup = path.with_extension(suffix);
     if !backup.exists() {
         std::fs::copy(&path, &backup).map_err(|e| e.to_string())?;
     }
@@ -188,12 +195,63 @@ pub fn set_strata_context(root: &Path, context: u64) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     std::fs::rename(tmp, path).map_err(|e| e.to_string())
 }
+/// Keep the projector descriptor when disabled so Vision can be restored offline.
+pub fn set_strata_features(root: &Path, mtp: bool, vision: bool) -> Result<ModelChoice, String> {
+    let path = strata_config_path(root);
+    let mut config = read_json(&path).ok_or("Конфигурация Strata не найдена или повреждена")?;
+    let rt = root.join("Models/qwen4-35b-a3b/mtp-rt");
+    if mtp && !["dense.bin", "dense.txt", "experts.bin", "experts.txt"].iter()
+        .all(|name| rt.join(name).metadata().is_ok_and(|m| m.is_file() && m.len() > 0)) {
+        return Err(crate::i18n::tr("Не найден подготовленный слой MTP для Qwen4.").into());
+    }
+    if vision && !config["vision"]["mmproj"].as_str().is_some_and(|p| Path::new(p).is_file()) {
+        return Err(crate::i18n::tr("Не найден проектор Vision для Qwen4.").into());
+    }
+    if max_context_arg(&config).is_none() {
+        return Err("В конфигурации Strata нет параметра --max-context".into());
+    }
+    for key in ["args", "args_written", "args_derived"] {
+        let Some(args) = config[key].as_array_mut() else { continue };
+        args.retain(|v| v != "--vision");
+        for flag in ["--mtp", "--spec-min-p", "--spec"] {
+            while let Some(i) = args.iter().position(|v| v == flag) {
+                if args.get(i + 1).and_then(Value::as_str).is_none_or(|s| s.starts_with("--")) {
+                    return Err(format!("Strata: {flag}"));
+                }
+                args.drain(i..=i + 1);
+            }
+        }
+        args.extend([Value::from("--spec"), Value::from(if mtp { "3" } else { "2" })]);
+        if vision {
+            args.push("--vision".into());
+        }
+        if mtp {
+            args.extend(["--mtp", &rt.to_string_lossy(), "--spec-min-p", "0.5"].map(Value::from));
+        }
+    }
+    config["ui_vision_enabled"] = vision.into();
+    config["drafting"] = (if mtp { "mtp" } else { "off" }).into();
+    config["mtp"] = mtp.into();
+    config["qwen4_mtp_mode"] = (if mtp { "on" } else { "off" }).into();
+    if mtp {
+        config["qwen4_mtp"] = rt.to_string_lossy().as_ref().into();
+        config["qwen4_mtp_spec"] = 3.into();
+    } else if let Some(obj) = config.as_object_mut() {
+        obj.remove("qwen4_mtp");
+        obj.remove("qwen4_mtp_spec");
+    }
+    save_launch(&path, &config, "json.before-features.bak")?;
+    Ok(configured_strata(root))
+}
+
 pub fn configured_strata(root: &Path) -> ModelChoice {
     let mut choice = ModelChoice::strata();
     if let Some(config) = read_json(&strata_config_path(root)) {
         if let Some(context) = max_context_arg(&config) {
             choice.context = context;
         }
+        choice.mtp = config["drafting"] == "mtp" && config["mtp"] != false
+            && config["qwen4_mtp_mode"] != "off";
         choice.vision = config["ui_vision_enabled"] != false
             && config["args"]
                 .as_array()
@@ -338,6 +396,7 @@ fn running(mut choice: ModelChoice) -> Option<(ModelChoice, u64)> {
                 return None;
             }
             choice.vision = strata_vision(&choice);
+            choice.mtp = live_mtp(&choice).unwrap_or(false);
             Some((choice, context))
         }
         Backend::LmStudio => {
@@ -368,6 +427,11 @@ fn running(mut choice: ModelChoice) -> Option<(ModelChoice, u64)> {
 /// otherwise "Load model" restarts it as before.
 fn adoptable(running: Option<u64>, wanted: u64) -> bool {
     running == Some(wanted)
+}
+fn live_mtp(choice: &ModelChoice) -> Option<bool> {
+    let metrics: Value = service::client(3).ok()?
+        .get(format!("{}/metrics", choice.url())).send().ok()?.error_for_status().ok()?.json().ok()?;
+    Some(metrics["engine"]["drafting"].as_str()? == "mtp")
 }
 fn strata_vision(choice: &ModelChoice) -> bool {
     service::client(5)
@@ -400,7 +464,9 @@ pub fn connect(
         let result = (|| -> Result<u64, String> {
             if let Some(old) = previous.as_ref() {
                 // A new context size needs the model reloaded.
-                if old.key != choice.key || old.context != choice.context {
+                if old.key != choice.key || old.context != choice.context
+                    || (choice.backend == Backend::Strata && (old.mtp != choice.mtp || old.vision != choice.vision))
+                {
                     stop_choice(&root, old)?;
                 }
             }
@@ -409,13 +475,17 @@ pub fn connect(
                 // an earlier session, or before the setting changed) is restarted.
                 if let Ok(h) = service::health() {
                     if let Ok(Some(running)) = service::ready_context(&h) {
-                        if running != choice.context {
+                        if running != choice.context
+                            || h["images"].as_bool().is_some_and(|v| v != choice.vision)
+                            || live_mtp(&choice).is_some_and(|v| v != choice.mtp)
+                        {
                             stop_choice(&root, &choice)?;
                         }
                     }
                 }
                 let context = service::ensure_strata(&root)?;
                 choice.vision = strata_vision(&choice);
+                choice.mtp = live_mtp(&choice).unwrap_or(false);
                 return Ok(context);
             }
             // A Strata server from a previous GUI session also occupies this GPU.
@@ -507,6 +577,41 @@ mod tests {
         assert_eq!(std::fs::read(cache_path(&root)).unwrap(), b"broken cache");
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn strata_features_round_trip_without_losing_projector_or_context() {
+        let root = std::env::temp_dir().join(format!("loc-ai-features-{}-{}", std::process::id(), crate::model::now()));
+        let path = root.join("runtime/localappdata/Strata/launch/heretic-chat-8k.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let rt = root.join("Models/qwen4-35b-a3b/mtp-rt");
+        std::fs::create_dir_all(&rt).unwrap();
+        let args = serde_json::json!(["--max-context", "49152", "--spec", "2", "--vision"]);
+        let projector = root.join("vision.gguf");
+        let original = serde_json::json!({"args":args,"args_derived":args,"args_written":args,
+            "vision":{"mmproj":projector},"port":8081});
+        std::fs::write(&path, original.to_string()).unwrap();
+        assert!(set_strata_features(&root, true, false).is_err());
+        assert!(set_strata_features(&root, false, true).is_err());
+        assert_eq!(read_json(&path).unwrap(), original);
+        std::fs::write(&projector, "test").unwrap();
+        for file in ["dense.bin", "dense.txt", "experts.bin", "experts.txt"] {
+            std::fs::write(rt.join(file), "test").unwrap();
+        }
+        for (mtp, vision) in [(true, false), (true, true), (false, false), (false, true)] {
+            let model = set_strata_features(&root, mtp, vision).unwrap();
+            assert_eq!((model.mtp, model.vision, model.context), (mtp, vision, 49152));
+            let saved = read_json(&path).unwrap();
+            for key in ["args","args_written","args_derived"] {
+                let a = saved[key].as_array().unwrap();
+                for (flag, count) in [("--mtp", mtp as usize), ("--spec", 1), ("--vision", vision as usize)] {
+                    assert_eq!(a.iter().filter(|v| *v == flag).count(), count);
+                }
+            }
+            assert_eq!(saved["port"], 8081);
+        }
+        assert_eq!(read_json(&path.with_extension("json.before-features.bak")).unwrap(), original);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn context_size_is_rewritten_in_every_argument_list_and_read_back() {
         let root = std::env::temp_dir().join(format!(

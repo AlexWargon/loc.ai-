@@ -20,6 +20,8 @@ const MAX_READ: usize = 8 * 1024 * 1024;
 /// Largest file `search_files` scans.
 const MAX_SEARCH: usize = 2 * 1024 * 1024;
 pub const MAX_RESULT: usize = 16_000;
+/// Shared by both agent loops. Leave room for progress and retry hints.
+pub const WIRE_RESULT: usize = 12_000;
 pub fn clipped(text: &str, limit: usize) -> String {
     let mut chars = text.chars();
     let mut out: String = chars.by_ref().take(limit).collect();
@@ -116,6 +118,7 @@ impl Action {
         match self.tool.as_str() {
             "list_files" => "Смотрит структуру",
             "read_file" => "Читает файл",
+            "read_files" => "Читает файлы",
             "file_outline" => "Смотрит оглавление файла",
             "read_skill" => "Открывает навык",
             "check" => "Проверяет сборку",
@@ -172,6 +175,12 @@ pub fn definitions(read_only: bool, skills: bool) -> Value {
             "Read a UTF-8 text file with line numbers, up to 400 lines per call. Large files are fine: page through them with start_line/end_line; the reply states the total line count.",
             json!({"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1}}),
             json!(["path"]),
+        ),
+        function(
+            "read_files",
+            "Read 2 to 4 independent source ranges in one turn. Prefer this over consecutive read_file calls. The output budget is shared equally.",
+            json!({"files":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}}}),
+            json!(["files"]),
         ),
         function(
             "file_outline",
@@ -283,6 +292,18 @@ struct ReadFile {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ReadBatch {
+    files: Vec<ReadFile>,
+}
+fn read_batch(args: Value) -> Result<Vec<ReadFile>, String> {
+    let batch: ReadBatch = serde_json::from_value(args).map_err(|e| e.to_string())?;
+    if !(2..=4).contains(&batch.files.len()) {
+        return Err("Use read_files for 2–4 ranges".into());
+    }
+    Ok(batch.files)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Search {
     query: String,
     path: Option<String>,
@@ -379,6 +400,11 @@ pub fn prepare(config: &Config, call: &Call, id: u64) -> Result<Action, String> 
             let run: Run = serde_json::from_value(args).map_err(|e| e.to_string())?;
             if run.command.trim().is_empty() || run.command.len() > 8000 {
                 return Err("Command must contain 1–8000 bytes".into());
+            }
+        }
+        "read_files" => {
+            for file in read_batch(args)? {
+                scoped(&root, &file.path)?;
             }
         }
         "read_file" => {
@@ -828,6 +854,31 @@ fn command_script(command: &str) -> String {
          exit 0"
     )
 }
+fn read_range(root: &Path, a: ReadFile, limit: usize) -> Result<String, String> {
+    let text = text_file_up_to(&scoped(root, &a.path)?, MAX_READ)?;
+    let start = a.start_line.unwrap_or(1).max(1);
+    let end = a
+        .end_line
+        .unwrap_or(start.saturating_add(399))
+        .max(start)
+        .min(start.saturating_add(399));
+    Ok(clipped(
+        &format!(
+            "{} ({} lines total)\n{}",
+            a.path,
+            text.lines().count(),
+            text.lines()
+                .enumerate()
+                .skip(start - 1)
+                .take(end - start + 1)
+                .map(|(i, l)| format!("{}: {l}", i + 1))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+        limit,
+    ))
+}
+
 pub fn execute(action: &Action, cancel: &Arc<AtomicBool>) -> Result<String, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("Cancelled".into());
@@ -867,28 +918,19 @@ pub fn execute(action: &Action, cancel: &Arc<AtomicBool>) -> Result<String, Stri
         }
         "read_file" => {
             let a: ReadFile = serde_json::from_value(value).map_err(|e| e.to_string())?;
-            let text = text_file_up_to(&scoped(&root, &a.path)?, MAX_READ)?;
-            let start = a.start_line.unwrap_or(1).max(1);
-            let end = a
-                .end_line
-                .unwrap_or(start.saturating_add(399))
-                .max(start)
-                .min(start.saturating_add(399));
-            Ok(clipped(
-                &format!(
-                    "{} ({} lines total)\n{}",
-                    a.path,
-                    text.lines().count(),
-                    text.lines()
-                        .enumerate()
-                        .skip(start - 1)
-                        .take(end - start + 1)
-                        .map(|(i, l)| format!("{}: {l}", i + 1))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                ),
-                MAX_RESULT,
-            ))
+            read_range(&root, a, MAX_RESULT)
+        }
+        "read_files" => {
+            let files = read_batch(value)?;
+            let limit = (WIRE_RESULT - 512) / files.len() - 32;
+            let mut parts = Vec::new();
+            for file in files {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Cancelled".into());
+                }
+                parts.push(read_range(&root, file, limit)?);
+            }
+            Ok(parts.join("\n\n"))
         }
         "file_outline" => {
             let a: List = serde_json::from_value(value).map_err(|e| e.to_string())?;
@@ -1039,6 +1081,26 @@ pub mod tests {
         assert!(check_command(&project).ends_with("--offline"));
         let _ = std::fs::remove_dir_all(base);
     }
+    #[test]
+    fn batch_reads_respect_ranges_scope_and_shared_budget() {
+        let mut f = Fixture::new();
+        f.config.read_only = true;
+        fs::write(f.file("a.txt"), "x".repeat(MAX_RESULT)).unwrap();
+        fs::write(f.file("b.txt"), "skip\nwanted").unwrap();
+        fs::write(f.root.join("outside.txt"), "secret").unwrap();
+        let batch = |files| prepare(&f.config, &call("read_files", json!({"files":files})), 1);
+        let action = batch(json!([{"path":"a.txt"},{"path":"b.txt","start_line":2}])).unwrap();
+        let flag = Arc::new(AtomicBool::new(false));
+        let result = execute(&action, &flag).unwrap();
+        assert!(result.contains("2: wanted") && !result.contains("skip"));
+        assert!(result.chars().count() <= WIRE_RESULT - 512);
+        assert!(batch(json!([{"path":"a.txt"},{"path":"../outside.txt"}])).is_err());
+        assert!(batch(json!([{"path":"a.txt"}])).is_err());
+        assert!(batch(json!(vec![json!({"path":"a.txt"}); 5])).is_err());
+        flag.store(true, Ordering::Relaxed);
+        assert!(execute(&action, &flag).is_err());
+    }
+
     #[test]
     fn reads_searches_and_rejects_paths_outside_project() {
         let f = Fixture::new();
@@ -1223,7 +1285,7 @@ pub mod tests {
             )
             .is_err()
         );
-        assert_eq!(definitions(true, false).as_array().unwrap().len(), 4);
+        assert_eq!(definitions(true, false).as_array().unwrap().len(), 5);
     }
     #[test]
     fn command_results_follow_the_program_not_stderr_noise() {
