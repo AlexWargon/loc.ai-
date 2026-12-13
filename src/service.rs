@@ -19,7 +19,7 @@ pub const MODEL: &str = "qwen4-35b-a3b-custom-heretic-v2-iq4-xs-chat";
 pub enum Event {
     AgentPhase(u64, crate::reply_state::ReplyState),
     AgentAction(u64, crate::agent_tools::Action),
-    AgentWire(u64, Vec<Value>),
+    AgentWireAppend(u64, Vec<Value>),
     AgentApproval(crate::agent::Pending),
     /// A git snapshot of the project taken before the task.
     Checkpoint(u64, String),
@@ -83,7 +83,7 @@ pub(crate) fn runtime(root: &Path, action: &str) -> Command {
 pub(crate) fn notify(tx: &Sender<Event>, ctx: &eframe::egui::Context, e: Event) {
     // Coalesce streaming updates into one frame instead of repainting for
     // every token. Text and engine timings enter the queue immediately.
-    let streaming = matches!(&e, Event::Chunk(_) | Event::Stats(_, _, false));
+    let streaming = matches!(&e, Event::Chunk(_) | Event::Reasoning(_) | Event::Stats(_, _, false));
     let _ = tx.send(e);
     if streaming {
         ctx.request_repaint_after(Duration::from_millis(33));
@@ -248,6 +248,7 @@ pub(crate) fn telemetry(
     id: u64,
     tx: Sender<Event>,
     ctx: eframe::egui::Context,
+    agent: Option<(Instant, u64)>,
 ) -> TelemetryGuard {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
@@ -266,8 +267,10 @@ pub(crate) fn telemetry(
                     if live["generated"].is_number() && !flag.load(Ordering::Relaxed) {
                         let (current, mean) = live_speeds(live);
                         let stats = GenerationStats {
-                            elapsed_s: live["elapsed_s"].as_f64().unwrap_or(0.0),
-                            output_tokens: live["generated"].as_u64(),
+                            elapsed_s: agent.map_or_else(|| live["elapsed_s"].as_f64().unwrap_or(0.0),
+                                |(started, _)| started.elapsed().as_secs_f64()),
+                            output_tokens: live["generated"].as_u64()
+                                .map(|n| n.saturating_add(agent.map_or(0, |(_, previous)| previous))),
                             prompt_tokens: live["prompt_total"]
                                 .as_u64()
                                 .or_else(|| live["prompt_tokens"].as_u64()),
@@ -423,7 +426,7 @@ pub fn generate(
                 &payload,
                 &cancel,
                 choice.engine_name(),
-                || telemetry(&choice, request_id, tx.clone(), ctx.clone()),
+                || telemetry(&choice, request_id, tx.clone(), ctx.clone(), None),
                 |event| {
                     if event != "[DONE]" {
                         if let Ok(v) = serde_json::from_str::<Value>(event) {

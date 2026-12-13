@@ -905,11 +905,11 @@ impl App {
                         }
                     }
                 }
-                Event::AgentWire(id, wire) => {
+                Event::AgentWireAppend(id, wire) => {
                     if self.busy && id == self.request_id {
                         let i = self.index();
                         if let Some(message) = self.store.chats[i].messages.last_mut() {
-                            message.agent_wire = wire;
+                            message.agent_wire.extend(wire);
                             self.dirty = true;
                         }
                     }
@@ -1485,6 +1485,20 @@ mod app_tests {
         assert!(a.active_model.is_none());
         assert!(!a.selected_model_ready());
     }
+    #[test]
+    fn wire_updates_append_in_order_and_ignore_stale_requests() {
+        let mut a = app();
+        let ctx = crate::theme::test_context();
+        a.store.chats[0].messages.push(Message::new("assistant", String::new()));
+        a.start_reply_tracking();
+        for (id, n) in [(a.request_id, 1), (a.request_id + 1, 99), (a.request_id, 2)] {
+            a.tx.send(Event::AgentWireAppend(id, vec![serde_json::json!(n)])).unwrap();
+            a.poll(&ctx);
+        }
+        let message = a.store.chats[0].messages.last().unwrap();
+        assert_eq!(message.agent_wire, vec![serde_json::json!(1), serde_json::json!(2)]);
+    }
+
     #[test]
     fn reply_states_follow_text_stop_completion_and_failure() {
         use reply_state::ReplyState::*;

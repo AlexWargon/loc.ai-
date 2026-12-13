@@ -79,6 +79,7 @@ struct Response {
     calls: BTreeMap<u64, Call>,
     stats: GenerationStats,
     finished: bool,
+    stats_changed: bool,
     /// Thinking text received since the last drain.
     reasoning: String,
     /// All thinking text of this reply, to find a tool call written there.
@@ -95,7 +96,13 @@ impl Response {
         if let Some(error) = value.get("error") {
             return Err(error.to_string());
         }
-        self.stats.merge(&service::stats_from_value(&value));
+        if value.get("usage").is_some_and(Value::is_object)
+            || value.get("timings").is_some_and(Value::is_object)
+            || value.get("stats").is_some_and(Value::is_object)
+        {
+            self.stats.merge(&service::stats_from_value(&value));
+            self.stats_changed = true;
+        }
         let delta = &value["choices"][0]["delta"];
         if let Some(calls) = delta["tool_calls"].as_array() {
             for item in calls {
@@ -498,6 +505,7 @@ struct Session {
     tx: Sender<Event>,
     ctx: egui::Context,
     wire: Vec<Value>,
+    wire_sent: usize,
     stats: GenerationStats,
     started: Instant,
     calls: u64,
@@ -525,6 +533,14 @@ impl Session {
     fn emit(&self, event: Event) {
         service::notify(&self.tx, &self.ctx, event);
     }
+    // History is append-only for this request. Send each turn to the UI once.
+    fn publish_wire(&mut self) {
+        if self.wire_sent < self.wire.len() {
+            let additions = self.wire[self.wire_sent..].to_vec();
+            self.wire_sent = self.wire.len();
+            self.emit(Event::AgentWireAppend(self.id, additions));
+        }
+    }
     fn phase(&self, state: ReplyState) {
         self.emit(Event::AgentPhase(self.id, state));
     }
@@ -542,6 +558,7 @@ impl Session {
         let thought = std::mem::take(&mut result.reasoning);
         if first.is_none() && (!thought.is_empty() || !text.is_empty() || !result.calls.is_empty()) {
             *first = Some(start.elapsed().as_secs_f64());
+            result.stats_changed = true;
             self.stats.ttft_s.get_or_insert_with(|| self.started.elapsed().as_secs_f64());
         }
         if !thought.is_empty() {
@@ -556,6 +573,11 @@ impl Session {
             if !self.quiet {
                 self.emit(Event::Chunk(text));
             }
+        }
+        // Token-only chunks already update the text. Strata's live speed comes
+        // from telemetry; only forward TTFT and actual stream metrics here.
+        if !std::mem::take(&mut result.stats_changed) {
+            return Ok(());
         }
         let mut stats = result.stats.clone();
         stats.output_tokens = stats.output_tokens.map(|n| n + self.output_tokens);
@@ -649,7 +671,7 @@ impl Session {
             ));
         }
         let _telemetry =
-            service::telemetry(&self.choice, self.id, self.tx.clone(), self.ctx.clone());
+            service::telemetry(&self.choice, self.id, self.tx.clone(), self.ctx.clone(), Some((self.started, self.output_tokens)));
         let mut result = Response::default();
         let mut decoder = Sse::default();
         let mut first = None;
@@ -842,7 +864,7 @@ impl Session {
         let note = json!({"role":"user","content":note});
         turns.push(note.clone());
         self.wire.push(note);
-        self.emit(Event::AgentWire(self.id, self.wire.clone()));
+        self.publish_wire();
     }
     fn run(&mut self, messages: Vec<Message>) -> Result<bool, String> {
         let root = agent_tools::project(&self.config.project)?;
@@ -971,7 +993,7 @@ impl Session {
             self.partial.clear();
             turns.push(assistant);
             if response.calls.is_empty() || wrap_up {
-                self.emit(Event::AgentWire(self.id, self.wire.clone()));
+                self.publish_wire();
                 if response.text.is_empty() {
                     return Err("The model returned no text or tool call".into());
                 }
@@ -999,7 +1021,7 @@ impl Session {
                 turns.push(result.clone());
                 self.wire.push(result);
             }
-            self.emit(Event::AgentWire(self.id, self.wire.clone()));
+            self.publish_wire();
             if self.stopped() {
                 return Ok(true);
             }
@@ -1058,7 +1080,7 @@ impl Session {
                     let assistant = response.message();
                     self.wire.push(assistant);
                     self.partial.clear();
-                    self.emit(Event::AgentWire(self.id, self.wire.clone()));
+                    self.publish_wire();
                     if response.text.is_empty() {
                         return Err("The model returned no text or tool call".into());
                     }
@@ -1093,7 +1115,7 @@ impl Session {
                     }
                 }
                 self.wire.push(json!({"role":"assistant","content":format!("Progress note:\n{note}")}));
-                self.emit(Event::AgentWire(self.id, self.wire.clone()));
+                self.publish_wire();
                 log.clear();
                 continue;
             }
@@ -1121,7 +1143,7 @@ impl Session {
             self.partial.clear();
             turns.push(assistant);
             if response.calls.is_empty() || answer {
-                self.emit(Event::AgentWire(self.id, self.wire.clone()));
+                self.publish_wire();
                 if response.text.is_empty() {
                     return Err("The model returned no text or tool call".into());
                 }
@@ -1152,7 +1174,7 @@ impl Session {
                 turns.push(result.clone());
                 self.wire.push(result);
             }
-            self.emit(Event::AgentWire(self.id, self.wire.clone()));
+            self.publish_wire();
             if self.stopped() {
                 return Ok(true);
             }
@@ -1180,6 +1202,7 @@ pub fn generate(
             tx,
             ctx,
             wire: vec![],
+            wire_sent: 0,
             stats: Default::default(),
             started: Instant::now(),
             calls: 0,
@@ -1207,7 +1230,7 @@ pub fn generate(
             session
                 .wire
                 .push(json!({"role":"assistant","content":session.partial}));
-            session.emit(Event::AgentWire(id, session.wire.clone()));
+            session.publish_wire();
         }
         session.stats.elapsed_s = session.started.elapsed().as_secs_f64();
         if session.generation_seconds > 0.0 {
@@ -1313,6 +1336,7 @@ mod tests {
                 tx,
                 ctx: Default::default(),
                 wire: vec![],
+                wire_sent: 0,
                 stats: Default::default(),
                 started: Instant::now(),
                 calls: 0,
@@ -1352,6 +1376,52 @@ mod tests {
         s.config.read_only = false;
         s.after_navigation = false;
         assert_eq!(s.effort(true), ThinkingLevel::High);
+    }
+
+    #[test]
+    fn long_sessions_publish_each_wire_turn_only_once() {
+        let f = Fixture::new();
+        let (mut s, rx) = session(f.config.clone());
+        for i in 0..100 {
+            s.wire.push(json!({"role":"tool","content":i}));
+            s.publish_wire();
+            s.publish_wire();
+        }
+        let mut received = Vec::new();
+        for event in rx.try_iter() {
+            let Event::AgentWireAppend(1, turns) = event else { panic!("unexpected event") };
+            assert_eq!(turns.len(), 1);
+            received.extend(turns);
+        }
+        assert_eq!(received, s.wire);
+    }
+
+    #[test]
+    fn text_stream_preserves_chunks_and_only_reports_new_metrics() {
+        let f = Fixture::new();
+        let (mut s, rx) = session(f.config.clone());
+        s.output_tokens = 12;
+        let mut reply = Response::default();
+        let mut first = None;
+        let start = Instant::now();
+        for _ in 0..100 {
+            s.consume(&mut reply, r#"{"choices":[{"delta":{"content":"я"}}],"usage":null}"#, start, &mut first).unwrap();
+        }
+        s.consume(&mut reply, r#"{"usage":{"completion_tokens":100}}"#, start, &mut first).unwrap();
+        s.consume(&mut reply, "[DONE]", start, &mut first).unwrap();
+        let mut stats = Vec::new();
+        let mut text = String::new();
+        for event in rx.try_iter() {
+            match event {
+                Event::Stats(_, data, false) => stats.push(data),
+                Event::Chunk(chunk) => text.push_str(&chunk),
+                _ => {}
+            }
+        }
+        assert_eq!(text, "я".repeat(100));
+        assert_eq!(stats.len(), 2);
+        assert!(stats[0].ttft_s.is_some());
+        assert_eq!(stats[1].output_tokens, Some(112));
     }
 
     #[test]
