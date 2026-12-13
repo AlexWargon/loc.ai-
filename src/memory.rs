@@ -448,39 +448,50 @@ pub struct Learned {
     pub update: bool,
 }
 
+/// The reflection request as a continuation of the agent's last request:
+/// the same messages, tools and reasoning header, then the answer and the
+/// question. The engine keeps one conversation cache, so a separate short
+/// request would wipe it and the next message in the chat would read the
+/// whole conversation again; this one only adds its tail.
+pub fn reflection_request(last: &Value, answer: &str, digest: &str) -> Value {
+    let mut body = last.clone();
+    let mut messages = body["messages"].as_array().cloned().unwrap_or_default();
+    if !answer.is_empty() {
+        messages.push(json!({"role":"assistant","content":answer}));
+    }
+    messages.push(json!({"role":"user","content":format!("{REFLECT}\n\n{digest}")}));
+    body["messages"] = json!(messages);
+    // Thinking stays as it was (it is the first line of the prompt), so it
+    // needs room before the JSON.
+    let thinking = body.get("reasoning_effort").and_then(Value::as_str).is_some_and(|e| e != "off" && e != "none");
+    body["max_tokens"] = json!(if thinking { 4000 } else { 700 });
+    body["stream"] = json!(false);
+    if let Some(fields) = body.as_object_mut() {
+        fields.remove("stream_options");
+    }
+    body
+}
+
 /// Asks the model what to remember from a verified run; empty on any
-/// failure. Thinking is off and the reply is short, so the engine is busy
-/// only briefly.
+/// failure. `last` is the agent's last request (see `reflection_request`).
 pub fn reflect(
     choice: &crate::backends::ModelChoice,
-    settings: &crate::model::Settings,
+    last: &Value,
+    answer: &str,
     digest: &str,
     cancel: &Arc<AtomicBool>,
 ) -> Vec<(bool, Item)> {
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
         return vec![];
     };
+    let body = reflection_request(last, answer, digest);
     let text = runtime.block_on(async {
         let client = reqwest::Client::builder()
             .no_proxy()
             .connect_timeout(std::time::Duration::from_secs(3))
-            .timeout(std::time::Duration::from_secs(150))
+            .timeout(std::time::Duration::from_secs(300))
             .build()
             .ok()?;
-        let mut body = json!({
-            "model": choice.model_id,
-            "messages": [
-                {"role":"system","content":REFLECT},
-                {"role":"user","content":digest}
-            ],
-            "max_tokens": 700,
-            "temperature": 0.2,
-            "top_p": settings.top_p,
-            "stream": false
-        });
-        if let Some(effort) = crate::service::reasoning_effort(&choice.backend, crate::model::ThinkingLevel::Off) {
-            body["reasoning_effort"] = json!(effort);
-        }
         let reply: Value = client
             .post(format!("{}/v1/chat/completions", choice.url()))
             .json(&body)
@@ -684,6 +695,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn reflection_continues_the_agent_conversation() {
+        let last = json!({"model":"m","messages":[{"role":"system","content":"sys"},{"role":"user","content":"fix it"}],"tools":[{"type":"function"}],"tool_choice":"auto","stream":true,"stream_options":{"include_usage":true},"max_tokens":9000,"reasoning_effort":"off"});
+        let body = reflection_request(&last, "Fixed.", "Task: fix it");
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(&messages[..2], last["messages"].as_array().unwrap().as_slice(), "the cached prefix is kept");
+        assert_eq!(messages[2], json!({"role":"assistant","content":"Fixed."}));
+        assert!(messages[3]["content"].as_str().unwrap().ends_with("Task: fix it"));
+        assert_eq!(body["tools"], last["tools"]);
+        assert_eq!(body["reasoning_effort"], "off");
+        assert_eq!((body["stream"].clone(), body["max_tokens"].clone()), (json!(false), json!(700)));
+        assert!(body.get("stream_options").is_none());
+        let mut thinking = last.clone();
+        thinking["reasoning_effort"] = json!("high");
+        assert_eq!(reflection_request(&thinking, "", "d")["max_tokens"], 4000);
+        assert_eq!(reflection_request(&thinking, "", "d")["messages"].as_array().unwrap().len(), 3);
+    }
     #[test]
     fn reflection_reply_parses_lessons_and_a_skill() {
         let reply = r#"Вот: {"lessons":[{"scope":"project","lesson":"Иконки рисуются в src/icons.rs"},{"scope":"general","lesson":"Проверяй сборку после правки"}],"skill":{"scope":"project","name":"","title":"Новая иконка модели","when":"Когда просят новый значок","steps":["Добавь вариант в enum ModelIcon","Нарисуй его в model_icon","Запусти cargo test --offline"]}}"#;

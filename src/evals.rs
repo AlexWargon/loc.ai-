@@ -10,6 +10,7 @@
 //! ```
 //!
 //! Environment: `LOCAI_EVAL_TASKS=word-count,rename` (a subset),
+//! `LOCAI_EVAL_LEARN=1` (learning on),
 //! `LOCAI_EVAL_LEVEL=1` or `2` (small or hard tasks only),
 //! `LOCAI_EVAL_THINKING=off|low|high|max`, `LOCAI_EVAL_REPEAT=2`.
 //! Each run goes to `..\build-cache\evals\<time>\`: the project of every
@@ -479,8 +480,9 @@ pub fn run_task(task: &Task, dir: &Path, settings: &Settings, context: u64) -> O
         long_run: false,
         plan_first: false,
         phase: crate::agent_tools::Phase::Normal,
-        memory: None,
-        learn_auto: false,
+        // LOCAI_EVAL_LEARN=1: learning on, its notes kept in the task folder.
+        memory: std::env::var("LOCAI_EVAL_LEARN").is_ok_and(|v| v == "1").then(|| dir.join(".learned")),
+        learn_auto: true,
     };
     let (tx, rx) = std::sync::mpsc::channel();
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

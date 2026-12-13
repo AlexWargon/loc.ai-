@@ -484,6 +484,8 @@ struct Session {
     skills: bool,
     /// Checks already run by themselves before an answer.
     final_checks: usize,
+    /// The last request sent, for the reflection to continue it.
+    last_request: Option<Value>,
 }
 impl Session {
     fn emit(&self, event: Event) {
@@ -571,6 +573,7 @@ impl Session {
                 fields.remove(key);
             }
         }
+        self.last_request = Some(payload.clone());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1114,6 +1117,7 @@ pub fn generate(
             steps: vec![],
             skills: false,
             final_checks: 0,
+            last_request: None,
         };
         let task = messages.iter().rev().find(|m| m.role == "user").map(|m| m.content.clone()).unwrap_or_default();
         let result =
@@ -1142,7 +1146,7 @@ pub fn generate(
         }
         // Learn from a solution that passed its check, after the reply is
         // done, so the user does not wait for it.
-        if let (true, Some(places)) = (learn, session.config.places()) {
+        if let (true, Some(places), Some(last)) = (learn, session.config.places(), session.last_request.clone()) {
             let answer = session.wire.iter().rev().find(|t| t["role"] == "assistant").and_then(|t| t["content"].as_str()).unwrap_or("").to_string();
             let used: Vec<crate::memory::Skill> = crate::memory::used_skills(&session.steps)
                 .iter()
@@ -1152,7 +1156,7 @@ pub fn generate(
                 })
                 .collect();
             let digest = crate::memory::digest(&task, &session.steps, &used, &answer);
-            let items = crate::memory::reflect(&session.choice, &session.settings, &digest, &session.cancel);
+            let items = crate::memory::reflect(&session.choice, &last, &answer, &digest, &session.cancel);
             let mut learned = crate::memory::proposals(&places, items);
             if session.config.learn_auto {
                 for item in &mut learned {
@@ -1243,6 +1247,7 @@ mod tests {
                 steps: vec![],
                 skills: false,
                 final_checks: 0,
+                last_request: None,
             },
             rx,
         )
