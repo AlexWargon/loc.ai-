@@ -212,6 +212,17 @@ impl App {
                     changed|=num_slider(ui,&mut self.store.settings.temperature,0.0..=1.5,0.01).changed();
                     ui.add_space(10.0);row(ui,tr("Максимальный ответ"),&format!("{}",self.store.settings.max_tokens));
                     changed|=num_slider(ui,&mut self.store.settings.max_tokens,256..=8192,64.0).changed();
+                    ui.add_space(10.0);ui.label(RichText::new(tr("Размышления")).size(theme::size::UI).color(colors.muted));
+                    let mut thinking=self.store.settings.thinking;
+                    egui::ComboBox::from_id_salt("thinking-level").selected_text(tr(thinking.label())).width(ui.available_width()-8.0).show_ui(ui,|ui| {
+                        for level in crate::model::ThinkingLevel::ALL {
+                            ui.selectable_value(&mut thinking,level,tr(level.label()));
+                        }
+                    });
+                    if thinking!=self.store.settings.thinking {
+                        self.store.settings.thinking=thinking;
+                        changed=true;
+                    }
                     ui.add_space(16.0);
                     disclosure(ui, "system-instruction", tr("Системная инструкция"), |ui| {
                     changed|=ui.add(egui::TextEdit::multiline(&mut self.store.settings.system_prompt).font(egui::FontId::proportional(theme::size::UI)).margin(egui::vec2(10.0,9.0)).hint_text(tr("Например: отвечай по-русски, кратко и по делу.")).desired_rows(4).desired_width(f32::INFINITY)).changed();
@@ -222,6 +233,12 @@ impl App {
                     ui.add_space(10.0);row(ui,"Presence penalty",&format!("{:.2}",self.store.settings.presence_penalty));
                     changed|=num_slider(ui,&mut self.store.settings.presence_penalty,0.0..=2.0,0.05).changed();
                     ui.add(egui::Label::new(RichText::new(tr("Штраф за повтор уже встречавшихся слов. Высокие значения у Qwen вызывают переход на другой язык (например, вставки на китайском); попробуйте 0.5–1.0.")).size(theme::size::SMALL).color(colors.muted)).wrap());
+                    ui.add_space(10.0);row(ui,"Top-k",&format!("{}",self.store.settings.top_k));
+                    changed|=num_slider(ui,&mut self.store.settings.top_k,1..=200,1.0).changed();
+                    ui.add(egui::Label::new(RichText::new(tr("На каждом шаге остаются только k наиболее вероятных токенов. Больше — больше разнообразия, меньше — связнее.")).size(theme::size::SMALL).color(colors.muted)).wrap());
+                    ui.add_space(10.0);row(ui,"Frequency penalty",&format!("{:.2}",self.store.settings.frequency_penalty));
+                    changed|=num_slider(ui,&mut self.store.settings.frequency_penalty,0.0..=2.0,0.05).changed();
+                    ui.add(egui::Label::new(RichText::new(tr("Штраф за частоту: чем чаще токен встречался, тем сильнее он подавляется. Помогает в длинных ответах от повторов.")).size(theme::size::SMALL).color(colors.muted)).wrap());
                     });
                     ui.add_space(8.0);
                     let i = self.index();

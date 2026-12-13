@@ -21,6 +21,8 @@ pub enum Event {
     AgentAction(u64, crate::agent_tools::Action),
     AgentWire(u64, Vec<Value>),
     AgentApproval(crate::agent::Pending),
+    /// Lessons learned from a checked solution: (about this project, text).
+    Lessons(u64, Vec<(bool, String)>),
     Status(String),
     Ready(ModelChoice, u64),
     Catalog(Vec<ModelChoice>),
@@ -283,14 +285,22 @@ pub(crate) fn telemetry(
     TelemetryGuard(stop)
 }
 
-/// The request's thinking level. Strata takes off/high; LM Studio thinks
-/// at the model's own level when the field is left out.
-pub fn reasoning_effort(backend: &crate::backends::Backend, thinking: bool) -> Option<&'static str> {
-    match (backend, thinking) {
-        (crate::backends::Backend::Strata, true) => Some("high"),
-        (crate::backends::Backend::Strata, false) => Some("off"),
-        (_, true) => None,
-        (_, false) => Some("none"),
+/// The request's thinking level. Strata takes off/low/high/xhigh (it reads
+/// "medium" as high); LM Studio thinks at the model's own level when the
+/// field is left out.
+pub fn reasoning_effort(backend: &crate::backends::Backend, level: crate::model::ThinkingLevel) -> Option<&'static str> {
+    use crate::model::ThinkingLevel;
+    match backend {
+        crate::backends::Backend::Strata => Some(match level {
+            ThinkingLevel::Off => "off",
+            ThinkingLevel::Low => "low",
+            ThinkingLevel::High => "high",
+            ThinkingLevel::Max => "xhigh",
+        }),
+        _ => match level {
+            ThinkingLevel::Off => Some("none"),
+            _ => None,
+        },
     }
 }
 /// Thinking text in a stream event: `reasoning_content` (Strata, llama.cpp)
@@ -308,10 +318,13 @@ mod thinking_tests {
     use crate::backends::Backend;
     #[test]
     fn thinking_switch_maps_to_each_backends_request_field() {
-        assert_eq!(reasoning_effort(&Backend::Strata, true), Some("high"));
-        assert_eq!(reasoning_effort(&Backend::Strata, false), Some("off"));
-        assert_eq!(reasoning_effort(&Backend::LmStudio, true), None);
-        assert_eq!(reasoning_effort(&Backend::LmStudio, false), Some("none"));
+        use crate::model::ThinkingLevel;
+        assert_eq!(reasoning_effort(&Backend::Strata, ThinkingLevel::Max), Some("xhigh"));
+        assert_eq!(reasoning_effort(&Backend::Strata, ThinkingLevel::High), Some("high"));
+        assert_eq!(reasoning_effort(&Backend::Strata, ThinkingLevel::Low), Some("low"));
+        assert_eq!(reasoning_effort(&Backend::Strata, ThinkingLevel::Off), Some("off"));
+        assert_eq!(reasoning_effort(&Backend::LmStudio, ThinkingLevel::High), None);
+        assert_eq!(reasoning_effort(&Backend::LmStudio, ThinkingLevel::Off), Some("none"));
         let strata = json!({"choices":[{"delta":{"reasoning_content":"hmm"}}]});
         let lms = json!({"choices":[{"delta":{"reasoning":"so"}}]});
         let plain = json!({"choices":[{"delta":{"content":"hi"}}]});
@@ -384,7 +397,7 @@ pub fn generate(
             }
             notify(&tx, &ctx, Event::Stats(request_id, aggregate.clone(), false));
             let turns = fitted.turns;
-            let mut payload = json!({"model":choice.model_id,"messages":turns,"stream":true,"stream_options":{"include_usage":true},"max_tokens":max_tokens,"temperature":settings.temperature,"top_p":settings.top_p,"top_k":20,"presence_penalty":settings.presence_penalty.clamp(0.0,2.0)});
+            let mut payload = json!({"model":choice.model_id,"messages":turns,"stream":true,"stream_options":{"include_usage":true},"max_tokens":max_tokens,"temperature":settings.temperature,"top_p":settings.top_p,"top_k":settings.top_k,"presence_penalty":settings.presence_penalty.clamp(0.0,2.0),"frequency_penalty":settings.frequency_penalty.clamp(0.0,2.0)});
             if let Some(effort) = reasoning_effort(&choice.backend, settings.thinking) {
                 payload["reasoning_effort"] = json!(effort);
             }

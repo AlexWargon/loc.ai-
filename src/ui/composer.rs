@@ -8,10 +8,11 @@ pub(crate) enum ComposerIcon {
     Send,
     Stop,
 }
-/// Composer chip that turns the model's thinking on and off.
-pub(crate) fn thinking_toggle(ui: &mut egui::Ui, on: bool, wide: bool) -> egui::Response {
+/// Composer chip that opens a menu with the model's thinking level.
+pub(crate) fn thinking_toggle(ui: &mut egui::Ui, level: crate::model::ThinkingLevel, wide: bool) -> egui::Response {
     let colors = theme::current(ui.ctx());
-    let label = if wide { tr("Размышления") } else { tr("Мысли") };
+    let on = level.enabled();
+    let label = if on { tr(level.label()) } else if wide { tr("Размышления") } else { tr("Мысли") };
     let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(theme::size::SMALL), colors.text);
     let width = galley.size().x + 34.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 38.0), egui::Sense::click());
@@ -31,6 +32,19 @@ pub(crate) fn thinking_toggle(ui: &mut egui::Ui, on: bool, wide: bool) -> egui::
     let text_color = if on { colors.text } else { colors.muted };
     painter.text(egui::pos2(rect.left() + 25.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(theme::size::SMALL), text_color);
     response
+}
+/// Thinking-level menu opened by the composer chip: click the chip to open it.
+/// Returns true when the level changed.
+pub(crate) fn thinking_menu(ui: &mut egui::Ui, level: &mut crate::model::ThinkingLevel) -> bool {
+    let mut changed = false;
+    for candidate in crate::model::ThinkingLevel::ALL {
+        if ui.selectable_label(*level == candidate, tr(candidate.label())).clicked() {
+            changed = *level != candidate;
+            *level = candidate;
+            ui.close();
+        }
+    }
+    changed
 }
 pub(crate) fn composer_button(
     ui: &mut egui::Ui,
@@ -435,8 +449,11 @@ impl App {
                                 if ui.button(tr("Вставить картинку · Ctrl+V")).clicked(){ui.close();self.paste_image(ctx,true);}
                             });
                             let emoji = composer_button(ui,ComposerIcon::Emoji,None,true,false).on_hover_text(tr("Смайлики"));
-                            if thinking_toggle(ui,self.store.settings.thinking,wide).on_hover_text(tr("Размышления: модель сначала думает, потом отвечает. Медленнее, но лучше на сложных задачах. Размышления тратят токены из «Макс. токенов» ответа.")).clicked() {
-                                self.store.settings.thinking=!self.store.settings.thinking;
+                            let chip = thinking_toggle(ui,self.store.settings.thinking,wide).on_hover_text(tr("Размышления: модель сначала думает, потом отвечает. Медленнее, но лучше на сложных задачах. Размышления тратят токены из «Макс. токенов» ответа."));
+                            let picked = egui::Popup::menu(&chip).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                                thinking_menu(ui,&mut self.store.settings.thinking)
+                            }).is_some_and(|r| r.inner);
+                            if picked {
                                 self.persist();
                             }
                             egui::Popup::menu(&emoji).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {

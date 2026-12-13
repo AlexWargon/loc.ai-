@@ -384,6 +384,8 @@ struct Session {
     scale: f64,
     /// Estimate of the last request, paired with its real size for `scale`.
     last_estimate: usize,
+    /// Finished tool calls, to tell whether the run is worth learning from.
+    steps: Vec<crate::memory::Step>,
 }
 impl Session {
     fn emit(&self, event: Event) {
@@ -618,6 +620,7 @@ impl Session {
             }
         }
         self.emit(Event::AgentAction(self.id, action.clone()));
+        self.steps.extend(crate::memory::Step::of(&action));
         let check_due = auto_check_due(&action, &self.config.project);
         let mut result = action.result;
         if check_due && !self.stopped() {
@@ -640,7 +643,7 @@ impl Session {
         // Thinking spends output tokens before the tool call or answer.
         let max_output = (self.settings.max_tokens as u64)
             .min(self.choice.context / 4)
-            .clamp(if self.settings.thinking { 4096 } else { 256 }, if self.settings.thinking { 12288 } else { 4096 });
+            .clamp(if self.settings.thinking.enabled() { 4096 } else { 256 }, if self.settings.thinking.enabled() { 12288 } else { 4096 });
         let budget = self
             .choice
             .context
@@ -664,6 +667,15 @@ impl Session {
             agent_tools::Phase::Normal => instructions,
             agent_tools::Phase::Plan => format!("{instructions} {PLAN_STEP}"),
             agent_tools::Phase::Execute => format!("{instructions} {EXECUTE_STEP}"),
+        };
+        // Lessons from earlier solutions that passed their checks.
+        let instructions = match &self.config.lessons {
+            Some(general) => {
+                let task = messages.iter().rev().find(|m| m.role == "user").map(|m| m.content.as_str()).unwrap_or("");
+                let block = crate::memory::prompt_block(task, &crate::memory::read(&crate::memory::project_file(&root)), &crate::memory::read(general));
+                if block.is_empty() { instructions } else { format!("{instructions}\n\n{block}") }
+            }
+            None => instructions,
         };
         let mut turns = vec![json!({"role":"system","content":instructions})];
         if !self.settings.system_prompt.trim().is_empty() {
@@ -928,7 +940,9 @@ pub fn generate(
             visible_text: false,
             scale: INITIAL_SCALE,
             last_estimate: 0,
+            steps: vec![],
         };
+        let task = messages.iter().rev().find(|m| m.role == "user").map(|m| m.content.clone()).unwrap_or_default();
         let result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.run(messages)))
                 .unwrap_or_else(|_| Err("Agent worker stopped unexpectedly".into()));
@@ -946,9 +960,23 @@ pub fn generate(
             session.stats.mean_tokens_per_s = session.stats.tokens_per_s;
         }
         session.emit(Event::Stats(id, session.stats.clone(), true));
+        let learn = matches!(result, Ok(false))
+            && session.config.phase != agent_tools::Phase::Plan
+            && crate::memory::verified(&session.steps);
         match result {
             Ok(stopped) => session.emit(Event::Done(stopped)),
             Err(error) => session.emit(Event::Error(error)),
+        }
+        // Learn from a solution that passed its check, after the reply is
+        // done, so the user does not wait for it.
+        if let (true, Some(general)) = (learn, session.config.lessons.clone()) {
+            let answer = session.wire.iter().rev().find(|t| t["role"] == "assistant").and_then(|t| t["content"].as_str()).unwrap_or("").to_string();
+            let digest = crate::memory::digest(&task, &session.steps, &answer);
+            let lessons = crate::memory::reflect(&session.choice, &session.settings, &digest, &session.cancel);
+            let added = crate::memory::store(std::path::Path::new(&session.config.project), &general, lessons);
+            if !added.is_empty() {
+                session.emit(Event::Lessons(id, added));
+            }
         }
     });
 }
@@ -1025,6 +1053,7 @@ mod tests {
                 visible_text: false,
                 scale: INITIAL_SCALE,
                 last_estimate: 0,
+                steps: vec![],
             },
             rx,
         )

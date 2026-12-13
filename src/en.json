@@ -89,6 +89,10 @@
   "{n} ток.": "{n} tokens",
   "Обработка входа": "Prompt processing",
   "Максимальный ответ": "Max output tokens",
+  "Выкл": "Off",
+  "Низкий": "Low",
+  "Обычный": "Normal",
+  "Максимум": "Maximum",
   "Масштаб интерфейса": "Interface scale",
   "Левый Ctrl + колесо · шаг 5%": "Left Ctrl + scroll · 5% steps",
   "Ширина транскрипта": "Transcript width",
@@ -639,6 +643,8 @@
   "Анимации интерфейса": "Interface animations",
   "Плавное появление сообщений, индикатор ответа и подсветка поля ввода.": "Smooth message appearance, reply indicator and message box highlight.",
   "Штраф за повтор уже встречавшихся слов. Высокие значения у Qwen вызывают переход на другой язык (например, вставки на китайском); попробуйте 0.5–1.0.": "Penalty for repeating words already used. High values make Qwen switch language (e.g. Chinese insertions); try 0.5–1.0.",
+  "На каждом шаге остаются только k наиболее вероятных токенов. Больше — больше разнообразия, меньше — связнее.": "Only the k most likely tokens are kept at each step. Higher means more variety, lower means more coherence.",
+  "Штраф за частоту: чем чаще токен встречался, тем сильнее он подавляется. Помогает в длинных ответах от повторов.": "Frequency penalty: the more often a token appeared, the harder it is suppressed. Helps long answers avoid repetition.",
   "Смотрит оглавление файла": "Reading file outline",
   "Размер окна": "Window size",
   "Перезапустить модель": "Restart model",
@@ -701,5 +707,10 @@
   "Свободно": "Free",
   "Занято": "In use",
   "Оценка без токенизатора, подстроенная по ответам сервера.": "Estimated without a tokenizer, calibrated on the server's counts.",
-  "Агент и инструменты": "Agent and tools"
+  "Агент и инструменты": "Agent and tools",
+  "проект": "project",
+  "общее": "general",
+  "Уроки проекта": "Project lessons",
+  "Общие уроки": "General lessons",
+  "Открыть файл: уроки можно править и удалять": "Open the file: lessons can be edited and deleted"
 }

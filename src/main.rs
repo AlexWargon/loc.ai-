@@ -18,6 +18,7 @@ mod icons;
 mod i18n;
 mod image_viewer;
 mod layout;
+mod memory;
 mod model;
 mod motion;
 mod reply_state;
@@ -239,6 +240,8 @@ struct App {
     stats: GenerationStats,
     stats_final: bool,
     request_id: u64,
+    /// Chat of the latest reply, for lessons that arrive after it ends.
+    reply_chat: u64,
     request_started: Option<Instant>,
     scroll_follow_request: Option<u64>,
     find: find::Find,
@@ -372,6 +375,7 @@ impl App {
             stats: previous_stats,
             stats_final: false,
             request_id: 0,
+            reply_chat: 0,
             request_started: None,
             scroll_follow_request: None,
             find: find::Find::default(),
@@ -615,8 +619,10 @@ impl App {
         self.start_reply_tracking();
         self.persist();
         let i = self.index();
+        self.reply_chat = self.store.chats[i].id;
         let mut config = self.store.chats[i].agent.clone();
         config.phase = reply_phase(&config, &messages);
+        config.lessons = self.data_file.parent().map(|data| data.join("lessons.md"));
         if let Some(m) = self.store.chats[i].messages.last_mut() {
             if m.role == "assistant" {
                 m.plan = config.enabled && config.phase == agent_tools::Phase::Plan;
@@ -856,6 +862,15 @@ impl App {
                             } else {
                                 message.agent_actions.push(action);
                             }
+                            self.dirty = true;
+                        }
+                    }
+                }
+                Event::Lessons(id, lessons) => {
+                    if id == self.request_id {
+                        let chat = self.store.chats.iter_mut().find(|c| c.id == self.reply_chat);
+                        if let Some(m) = chat.and_then(|c| c.messages.last_mut()).filter(|m| m.role == "assistant") {
+                            m.lessons = lessons;
                             self.dirty = true;
                         }
                     }
@@ -1165,6 +1180,7 @@ mod app_tests {
             stats: GenerationStats::default(),
             stats_final: false,
             request_id: 0,
+            reply_chat: 0,
             request_started: None,
             scroll_follow_request: None,
             find: find::Find::default(),

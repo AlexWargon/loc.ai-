@@ -46,6 +46,9 @@ pub struct Config {
     /// What this request is for; set per request, never saved.
     #[serde(skip)]
     pub phase: Phase,
+    /// File of general lessons; None turns learning off (tests, old saves).
+    #[serde(skip)]
+    pub lessons: Option<std::path::PathBuf>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Phase {
@@ -916,6 +919,7 @@ pub mod tests {
                 long_run: false,
                 plan_first: false,
                 phase: Phase::Normal,
+                lessons: None,
             };
             Self { root, config }
         }

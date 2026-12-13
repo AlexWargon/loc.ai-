@@ -307,3 +307,41 @@ mod tests {
         assert!(changed_files(&back).is_empty());
     }
 }
+
+/// Which lessons file the user asked to open.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum LessonsFile {
+    Project,
+    General,
+}
+
+/// Lessons taken from this answer, folded under one line. Returns the file to
+/// open when the user clicks its link.
+pub fn lessons(ui: &mut egui::Ui, id: egui::Id, lessons: &[(bool, String)]) -> Option<LessonsFile> {
+    let p = theme::current(ui.ctx());
+    let mut open = None;
+    ui.add_space(4.0);
+    let title = crate::lformat!("Запомнено из этого решения: {}", "Learned from this solution: {}", lessons.len());
+    egui::CollapsingHeader::new(RichText::new(title).size(theme::size::SMALL).color(p.muted))
+        .id_salt(id)
+        .default_open(false)
+        .show(ui, |ui| {
+            for (project, lesson) in lessons {
+                ui.horizontal_wrapped(|ui| {
+                    let tag = if *project { tr("проект") } else { tr("общее") };
+                    ui.label(RichText::new(tag).size(theme::size::SMALL).color(p.accent));
+                    ui.label(RichText::new(lesson).size(theme::size::SMALL).color(p.text));
+                });
+            }
+            ui.horizontal(|ui| {
+                for (file, label) in [(LessonsFile::Project, tr("Уроки проекта")), (LessonsFile::General, tr("Общие уроки"))] {
+                    if lessons.iter().any(|(project, _)| *project == (file == LessonsFile::Project))
+                        && ui.link(RichText::new(label).size(theme::size::SMALL)).on_hover_text(tr("Открыть файл: уроки можно править и удалять")).clicked()
+                    {
+                        open = Some(file);
+                    }
+                }
+            });
+        });
+    open
+}

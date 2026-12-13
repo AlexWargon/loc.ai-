@@ -40,7 +40,9 @@ pub struct Message {
     pub reasoning: String,
     /// An agent answer written in the planning step, awaiting approval.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub plan: bool,
+    pub plan: bool,    /// Lessons the agent took from this answer: (about this project, text).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lessons: Vec<(bool, String)>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AnswerVersion {
@@ -71,6 +73,7 @@ impl Message {
             time: now(),
             reasoning: String::new(),
             plan: false,
+            lessons: vec![],
         }
     }
     pub fn save_version(&mut self) {
@@ -203,10 +206,15 @@ pub struct Settings {
     pub animations: bool,
     /// Penalises tokens already present; Qwen's recommended 1.5 can make it switch language.
     pub presence_penalty: f32,
+    /// How hard the model thinks before answering.
+    #[serde(deserialize_with = "thinking_level_or_bool")]
+    pub thinking: crate::model::ThinkingLevel,
+    /// Keeps only the k most likely tokens at each step; higher keeps more variety.
+    pub top_k: u32,
+    /// Penalises tokens in proportion to how often they already appeared.
+    pub frequency_penalty: f32,
     /// Context window chosen per LM Studio model key (Strata keeps it in its launch config).
     pub context_sizes: std::collections::BTreeMap<String, u64>,
-    /// Let the model think before answering (slower, often better on hard tasks).
-    pub thinking: bool,
     /// Which icon is drawn beside the model name in the chat.
     #[serde(alias = "skull_style", deserialize_with = "model_icon_or_number")]
     pub model_icon: crate::icons::ModelIcon,
@@ -219,6 +227,39 @@ fn model_icon_or_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate:
     use crate::icons::ModelIcon;
     Ok(match serde_json::Value::deserialize(d)? {
         serde_json::Value::Number(n) => *ModelIcon::ALL.get(n.as_u64().unwrap_or(0) as usize).unwrap_or(&ModelIcon::Skull),
+        other => serde_json::from_value(other).unwrap_or_default(),
+    })
+}
+/// How hard the model thinks before answering. Strata's Qwen4 levels:
+/// off, low, high (the model's own default) and xhigh.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ThinkingLevel {
+    #[default]
+    Off,
+    Low,
+    #[serde(alias = "Medium")]
+    High,
+    Max,
+}
+impl ThinkingLevel {
+    pub const ALL: [Self; 4] = [Self::Off, Self::Low, Self::High, Self::Max];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Выкл",
+            Self::Low => "Низкий",
+            Self::High => "Обычный",
+            Self::Max => "Максимум",
+        }
+    }
+    pub fn enabled(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+}
+/// Reads the thinking level as a name, or as the bool an earlier build stored.
+fn thinking_level_or_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ThinkingLevel, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Bool(true) => ThinkingLevel::High,
+        serde_json::Value::Bool(false) => ThinkingLevel::Off,
         other => serde_json::from_value(other).unwrap_or_default(),
     })
 }
@@ -239,8 +280,10 @@ impl Default for Settings {
             language: crate::i18n::Language::default(),
             animations: true,
             presence_penalty: 1.5,
+            top_k: 20,
+            frequency_penalty: 0.0,
             context_sizes: Default::default(),
-            thinking: false,
+            thinking: ThinkingLevel::default(),
             model_icon: Default::default(),
             model_icon_size: 22.0,
         }
@@ -254,9 +297,19 @@ pub struct ModelSettings {
     pub system_prompt: String,
     #[serde(default = "default_presence_penalty")]
     pub presence_penalty: f32,
+    #[serde(default = "default_top_k")]
+    pub top_k: u32,
+    #[serde(default = "default_frequency_penalty")]
+    pub frequency_penalty: f32,
 }
 fn default_presence_penalty() -> f32 {
     1.5
+}
+fn default_top_k() -> u32 {
+    20
+}
+fn default_frequency_penalty() -> f32 {
+    0.0
 }
 impl ModelSettings {
     pub fn capture(s: &Settings) -> Self {
@@ -266,6 +319,8 @@ impl ModelSettings {
             max_tokens: s.max_tokens,
             system_prompt: s.system_prompt.clone(),
             presence_penalty: s.presence_penalty,
+            top_k: s.top_k,
+            frequency_penalty: s.frequency_penalty,
         }
     }
     pub fn apply(&self, s: &mut Settings) {
@@ -274,6 +329,8 @@ impl ModelSettings {
         s.max_tokens = self.max_tokens;
         s.system_prompt = self.system_prompt.clone();
         s.presence_penalty = self.presence_penalty;
+        s.top_k = self.top_k;
+        s.frequency_penalty = self.frequency_penalty;
     }
 }
 
@@ -629,8 +686,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(old.presence_penalty, 1.5);
+        assert_eq!(old.top_k, 20);
+        assert_eq!(old.frequency_penalty, 0.0);
         let old: Settings = serde_json::from_str(r#"{"temperature":0.5}"#).unwrap();
         assert_eq!(old.presence_penalty, 1.5);
+        assert_eq!(old.top_k, 20);
+        assert_eq!(old.frequency_penalty, 0.0);
+        assert_eq!(old.thinking, ThinkingLevel::Off);
+        for (saved, level) in [("true", ThinkingLevel::High), ("false", ThinkingLevel::Off), ("\"Medium\"", ThinkingLevel::High), ("\"Max\"", ThinkingLevel::Max), ("\"Bogus\"", ThinkingLevel::Off)] {
+            let s: Settings = serde_json::from_str(&format!(r#"{{"thinking":{saved}}}"#)).unwrap();
+            assert_eq!(s.thinking, level, "{saved}");
+        }
         let mut store = Store::new();
         let first = store.settings.selected_model.clone();
         store.settings.presence_penalty = 0.6;
