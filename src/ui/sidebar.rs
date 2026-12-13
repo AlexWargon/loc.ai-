@@ -123,66 +123,61 @@ impl App {
             .max_height(ui.available_height().max(40.0))
             .show(ui, |ui| {
                 let busy = self.busy;
-                // One chat row; its width follows the space it is given, so
-                // rows inside a group never push the panel wider.
+                // Every row has the same width, measured once: measured per
+                // row, a row a few pixels too wide widened the space for the
+                // next one and the "⋯" buttons crept right down the list.
+                let row_width = ui.available_width();
                 let mut row = |ui: &mut egui::Ui, c: &crate::model::Chat| {
                     ui.push_id(c.id, |ui| {
-                        ui.horizontal(|ui| {
-                            let title = format!(
-                                "{}{}",
-                                if c.pinned {
-                                    "◆  "
-                                } else if c.id == active {
-                                    "•  "
-                                } else {
-                                    ""
-                                },
-                                c.title
-                            );
-                            let button_width = (ui.available_width() - 40.0).max(55.0);
-                            let r = ui
-                                .add_enabled_ui(!busy, |ui| {
-                                    ui.add_sized(
-                                        [button_width, 37.0],
-                                        egui::Button::new(
-                                            RichText::new(title).size(theme::size::UI).color(colors.text),
-                                        )
-                                        .fill(if c.id == active {
-                                            colors.selection
-                                        } else {
-                                            Color32::TRANSPARENT
-                                        })
+                        // A fixed box per row: the title button on the left,
+                        // the menu in a fixed slot on the right. Nothing in a
+                        // row can move the menu, whatever the title.
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(row_width, 37.0), egui::Sense::hover());
+                        let menu_width = 32.0;
+                        let title_rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - menu_width - 6.0, rect.bottom()));
+                        let menu_rect = egui::Rect::from_min_max(egui::pos2(rect.right() - menu_width, rect.top()), rect.max);
+                        let title = format!(
+                            "{}{}",
+                            if c.pinned {
+                                "◆  "
+                            } else if c.id == active {
+                                "•  "
+                            } else {
+                                ""
+                            },
+                            c.title
+                        );
+                        let r = ui
+                            .add_enabled_ui(!busy, |ui| {
+                                ui.put(
+                                    title_rect,
+                                    egui::Button::new(RichText::new(title).size(theme::size::UI).color(colors.text))
+                                        .fill(if c.id == active { colors.selection } else { Color32::TRANSPARENT })
                                         .stroke(egui::Stroke::NONE)
                                         .corner_radius(7)
                                         .right_text("")
                                         .truncate(),
-                                    )
-                                })
-                                .inner
-                                .on_hover_text(&c.title);
-                            if r.clicked() {
-                                chosen = Some(c.id);
-                            }
+                                )
+                            })
+                            .inner
+                            .on_hover_text(&c.title);
+                        if r.clicked() {
+                            chosen = Some(c.id);
+                        }
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(menu_rect), |ui| {
                             ui.add_enabled_ui(!busy, |ui| {
                                 egui::containers::menu::MenuButton::from_button(
-                                    egui::Button::new(
-                                        RichText::new("⋯").size(19.0).color(colors.muted),
-                                    )
-                                    .frame_when_inactive(false)
-                                    .min_size(egui::vec2(32.0, 37.0)),
+                                    egui::Button::new(RichText::new("⋯").size(19.0).color(colors.muted))
+                                        .frame_when_inactive(false)
+                                        .min_size(egui::vec2(menu_width, 37.0)),
                                 )
                                 .ui(ui, |ui| {
                                     if ui.button(tr("Переименовать")).clicked() {
-                                        chat_action =
-                                            Some(ChatAction::Rename(c.id, c.title.clone()));
+                                        chat_action = Some(ChatAction::Rename(c.id, c.title.clone()));
                                         ui.close();
                                     }
                                     if ui
-                                        .button(if c.pinned {
-                                            tr("Открепить")
-                                        } else {
-                                            tr("Закрепить")
-                                        })
+                                        .button(if c.pinned { tr("Открепить") } else { tr("Закрепить") })
                                         .clicked()
                                     {
                                         chat_action = Some(ChatAction::Pin(c.id));

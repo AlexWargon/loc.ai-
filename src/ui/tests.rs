@@ -529,7 +529,7 @@ mod panel_tests {
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 1600.0),
+                    egui::vec2(1200.0, 700.0),
                 )),
                 ..Default::default()
             },
@@ -1110,6 +1110,55 @@ mod sidebar_tests {
         assert_eq!(shape, vec![("D:/a", vec!["A pinned", "A2", "A1"]), ("D:/b", vec!["B1"]), ("", vec!["None"])]);
         let found = crate::ui::sidebar::chat_groups(&chats, "B1");
         assert_eq!(found.len(), 1, "groups without a match are hidden");
+    }
+
+    /// Every row's "⋯" button lines up, however long the list.
+    #[test]
+    fn chat_menu_buttons_line_up_down_the_list() {
+        let mut app = crate::app_tests::app();
+        for n in 0..30u64 {
+            let project = ["D:/a", "D:/b", ""][(n % 3) as usize];
+            app.store.insert_chat(chat(project, &format!("A rather long chat title number {n} that gets cut"), n, false));
+        }
+        let ctx = crate::theme::test_context();
+        ctx.enable_accesskit();
+        let mut xs = vec![];
+        for frame in 0..3 {
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0))),
+                    time: Some(frame as f64 / 60.0),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.panel_container(ctx, layout::PanelKind::Chats, App::sidebar_contents);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.label("Chat");
+                    });
+                },
+            );
+            xs = out
+                .platform_output
+                .accesskit_update
+                .map(|update| {
+                    update
+                        .nodes
+                        .iter()
+                        .filter(|(_, node)| node.label().is_some_and(|l| l.contains('⋯')))
+                        .filter_map(|(_, node)| node.bounds().map(|b| (b.y0, b.x1.round())))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            // The topmost "⋯" is the panel's own menu, not a chat row's.
+            xs.sort_by(|a: &(f64, f64), b| a.0.total_cmp(&b.0));
+            if !xs.is_empty() {
+                xs.remove(0);
+            }
+        }
+        let xs: Vec<f64> = xs.into_iter().map(|(_, x)| x).collect();
+        assert!(xs.len() >= 6, "menu buttons found: {xs:?}");
+        let (min, max) = xs.iter().fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+        assert!(max - min < 1.0, "the menu buttons drift: {xs:?}");
     }
 
     /// Grouped rows sit inside a header; they must not push the docked
