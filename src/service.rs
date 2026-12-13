@@ -21,6 +21,8 @@ pub enum Event {
     AgentAction(u64, crate::agent_tools::Action),
     AgentWire(u64, Vec<Value>),
     AgentApproval(crate::agent::Pending),
+    /// A git snapshot of the project taken before the task.
+    Checkpoint(u64, String),
     /// What a checked solution taught: proposals or already saved items.
     Learned(u64, Vec<crate::memory::Learned>),
     Status(String),

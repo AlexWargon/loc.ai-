@@ -40,7 +40,14 @@ pub struct Message {
     pub reasoning: String,
     /// An agent answer written in the planning step, awaiting approval.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub plan: bool,    /// What the agent learned from this answer, proposed or saved.
+    pub plan: bool,    /// Git snapshot of the project before this agent task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<String>,
+    /// After the project was put back to `checkpoint`: the snapshot of what
+    /// it was just before, to undo that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_from: Option<String>,
+    /// What the agent learned from this answer, proposed or saved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub learned: Vec<crate::memory::Learned>,
 }
@@ -74,6 +81,8 @@ impl Message {
             reasoning: String::new(),
             plan: false,
             learned: vec![],
+            checkpoint: None,
+            restored_from: None,
         }
     }
     pub fn save_version(&mut self) {

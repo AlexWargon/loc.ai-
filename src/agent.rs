@@ -195,6 +195,9 @@ fn call_in_text(text: &str) -> Option<(String, Value)> {
     }
     Some((name, Value::Object(arguments)))
 }
+/// Checks run by themselves before an answer, at most, per task.
+const FINAL_CHECKS: usize = 2;
+const FINAL_CHECK: &str = "Before you finish: cargo check after your last edit fails. Fix these errors, check again, then answer.";
 /// Sent once when a reply has neither text nor a tool call.
 const EMPTY_TURN: &str = "Your last reply had no text and no tool call: a tool call written inside your thinking is not executed. Call the tool now, or write your answer.";
 
@@ -454,6 +457,8 @@ struct Session {
     steps: Vec<crate::memory::Step>,
     /// Whether there are skills, so read_skill is offered.
     skills: bool,
+    /// Checks already run by themselves before an answer.
+    final_checks: usize,
 }
 impl Session {
     fn emit(&self, event: Event) {
@@ -722,6 +727,30 @@ impl Session {
         }
         result
     }
+    /// Before an answer that follows changes nobody has built since, run
+    /// cargo check. Returns the note for the model when it fails, so the
+    /// work goes on instead of ending broken.
+    fn check_before_answer(&mut self) -> Option<String> {
+        if self.config.read_only
+            || self.final_checks >= FINAL_CHECKS
+            || self.stopped()
+            || !crate::memory::needs_check(&self.steps)
+            || !agent_tools::is_cargo_project(std::path::Path::new(&self.config.project))
+        {
+            return None;
+        }
+        self.final_checks += 1;
+        let result = self.tool(&Call { id: String::new(), name: "check".into(), arguments: "{}".into() });
+        let passed = self.steps.last().is_some_and(|s| s.tool == "check" && s.ok);
+        (!passed && !self.stopped()).then(|| format!("{FINAL_CHECK}\n\n{result}"))
+    }
+    /// Adds the failed final check to the conversation; the loop goes on.
+    fn continue_after_check(&mut self, turns: &mut Vec<Value>, note: String) {
+        let note = json!({"role":"user","content":note});
+        turns.push(note.clone());
+        self.wire.push(note);
+        self.emit(Event::AgentWire(self.id, self.wire.clone()));
+    }
     fn run(&mut self, messages: Vec<Message>) -> Result<bool, String> {
         let root = agent_tools::project(&self.config.project)?;
         self.config.project = root.to_string_lossy().into();
@@ -729,6 +758,13 @@ impl Session {
             // Planning only reads; the work waits for the user's approval.
             self.config.read_only = true;
             self.config.long_run = false;
+        }
+        // A snapshot of the project before the task can change it, so the
+        // whole task can be undone (commands included). Not in git: none.
+        if !self.config.read_only {
+            if let Ok(Some(commit)) = crate::checkpoint::create(&root) {
+                self.emit(Event::Checkpoint(self.id, commit));
+            }
         }
         // Thinking spends output tokens before the tool call or answer.
         let max_output = (self.settings.max_tokens as u64)
@@ -836,6 +872,12 @@ impl Session {
                 self.emit(Event::AgentWire(self.id, self.wire.clone()));
                 if response.text.is_empty() {
                     return Err("The model returned no text or tool call".into());
+                }
+                if !wrap_up && round + 1 < MAX_ROUNDS {
+                    if let Some(note) = self.check_before_answer() {
+                        self.continue_after_check(&mut turns, note);
+                        continue;
+                    }
                 }
                 return Ok(false);
             }
@@ -973,6 +1015,12 @@ impl Session {
                 if response.text.is_empty() {
                     return Err("The model returned no text or tool call".into());
                 }
+                if !answer {
+                    if let Some(note) = self.check_before_answer() {
+                        self.continue_after_check(&mut turns, note);
+                        continue;
+                    }
+                }
                 return Ok(false);
             }
             for call in response.calls.values() {
@@ -1034,6 +1082,7 @@ pub fn generate(
             last_estimate: 0,
             steps: vec![],
             skills: false,
+            final_checks: 0,
         };
         let task = messages.iter().rev().find(|m| m.role == "user").map(|m| m.content.clone()).unwrap_or_default();
         let result =
@@ -1162,9 +1211,28 @@ mod tests {
                 last_estimate: 0,
                 steps: vec![],
                 skills: false,
+                final_checks: 0,
             },
             rx,
         )
+    }
+    #[test]
+    fn an_unchecked_answer_waits_for_cargo_check_and_gets_its_errors() {
+        let f = Fixture::new();
+        std::fs::write(f.file("Cargo.toml"), "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+        std::fs::create_dir_all(f.file("src")).unwrap();
+        std::fs::write(f.file("src/main.rs"), "fn main() { let x: u32 = \"text\"; }\n").unwrap();
+        let (mut session, _rx) = session(f.config.clone());
+        // Nothing changed yet: no check.
+        assert_eq!(session.check_before_answer(), None);
+        session.steps.push(crate::memory::Step { tool: "edit_file".into(), target: "src/main.rs".into(), ok: true, error: String::new() });
+        let note = session.check_before_answer().expect("the broken build is reported");
+        assert!(note.starts_with(FINAL_CHECK) && note.contains("main.rs"), "{note}");
+        std::fs::write(f.file("src/main.rs"), "fn main() {}\n").unwrap();
+        assert_eq!(session.check_before_answer(), None, "fixed: the answer goes out");
+        assert_eq!(session.final_checks, 2);
+        session.steps.push(crate::memory::Step { tool: "edit_file".into(), target: "src/main.rs".into(), ok: true, error: String::new() });
+        assert_eq!(session.check_before_answer(), None, "no more than two checks per task");
     }
     #[test]
     fn a_tool_call_written_in_the_thinking_is_recovered() {

@@ -382,6 +382,12 @@ pub fn verified(steps: &[Step]) -> bool {
         .is_some_and(|s| s.ok)
 }
 
+/// Files were changed, but no build or command has passed since the last
+/// change: the answer should wait for a check.
+pub fn needs_check(steps: &[Step]) -> bool {
+    steps.iter().any(Step::changes) && !verified(steps)
+}
+
 /// The skills the run opened, by name.
 pub fn used_skills(steps: &[Step]) -> Vec<String> {
     let mut names: Vec<String> = steps.iter().filter(|s| s.ok && s.tool == "read_skill").map(|s| slug(&s.target)).collect();
@@ -605,6 +611,8 @@ mod tests {
         assert!(verified(&[edit.clone(), step("check", false), step("edit_file", true), step("check", true)]), "fixed after a failure");
         assert!(!verified(&[edit.clone(), step("check", true), step("create_file", true)]), "changed after the check");
         assert!(!verified(&[step("edit_file", false), step("check", true)]), "the edit itself failed");
+        assert!(!needs_check(&[step("read_file", true)]) && !needs_check(&[edit.clone(), step("check", true)]));
+        assert!(needs_check(&[edit.clone()]) && needs_check(&[edit.clone(), step("check", false)]));
     }
 
     #[test]

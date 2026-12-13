@@ -724,5 +724,11 @@
   "Открыть": "Open",
   "сохранено": "saved",
   "Открыть файл: его можно править и удалять": "Open the file: you can edit or delete it",
-  "Открывает навык": "Opening skill"
+  "Открывает навык": "Opening skill",
+  "Проект возвращён к состоянию до задачи.": "The project is back as it was before the task.",
+  "Отменить возврат": "Undo the return",
+  "Точно вернуть?": "Put it back?",
+  "Вернуть проект как до задачи": "Put the project back as before the task",
+  "Всё в папке проекта станет как перед этой задачей: правки, новые файлы, результаты команд. Отменятся и более поздние изменения, ваши тоже; вернуть их можно кнопкой «Отменить возврат». Файлы из .gitignore не трогаются.": "Everything in the project folder becomes as it was before this task: edits, new files, what commands changed. Later changes are undone too, yours included; «Undo the return» brings them back. Files in .gitignore are left alone.",
+  "Отменятся и все более поздние изменения в папке проекта": "All later changes in the project folder are undone too"
 }

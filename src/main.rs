@@ -18,6 +18,7 @@ mod icons;
 mod i18n;
 mod image_viewer;
 mod layout;
+mod checkpoint;
 mod memory;
 mod model;
 mod motion;
@@ -884,6 +885,15 @@ impl App {
                         let chat = self.store.chats.iter_mut().find(|c| c.id == self.reply_chat);
                         if let Some(m) = chat.and_then(|c| c.messages.last_mut()).filter(|m| m.role == "assistant") {
                             m.learned = learned;
+                            self.dirty = true;
+                        }
+                    }
+                }
+                Event::Checkpoint(id, commit) => {
+                    if self.busy && id == self.request_id {
+                        let i = self.index();
+                        if let Some(message) = self.store.chats[i].messages.last_mut() {
+                            message.checkpoint = Some(commit);
                             self.dirty = true;
                         }
                     }

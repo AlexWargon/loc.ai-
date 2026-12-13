@@ -489,6 +489,33 @@ impl App {
     }
     /// Reverts every applied edit of one answer, newest first. Stops at the
     /// first file changed since (by you or later work) and says which.
+    /// Puts the project back as it was before the task of answer `n`, or
+    /// undoes that.
+    pub(super) fn snapshot_action(&mut self, n: usize, action: crate::agent_changes::SnapshotAction) {
+        use crate::agent_changes::SnapshotAction;
+        let i = self.index();
+        let Some(m) = self.store.chats[i].messages.get_mut(n) else { return };
+        let Some(project) = m.agent_actions.first().map(|a| std::path::PathBuf::from(&a.project)) else { return };
+        let target = match action {
+            SnapshotAction::Restore => m.checkpoint.clone(),
+            SnapshotAction::UndoRestore => m.restored_from.clone(),
+        };
+        let Some(target) = target else { return };
+        match crate::checkpoint::restore(&project, &target) {
+            Ok((count, backup)) => {
+                m.restored_from = match action {
+                    SnapshotAction::Restore => backup.or(m.restored_from.take()),
+                    SnapshotAction::UndoRestore => None,
+                };
+                self.status = match action {
+                    SnapshotAction::Restore => crate::lformat!("Проект возвращён к состоянию до задачи, файлов: {}", "Project put back as before the task, files: {}", count),
+                    SnapshotAction::UndoRestore => crate::lformat!("Возврат отменён, файлов: {}", "Return undone, files: {}", count),
+                };
+                self.persist();
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
     /// Saves, rejects or opens what the agent proposed to remember under
     /// answer `n` of the active chat.
     pub(super) fn learn_action(&mut self, n: usize, action: crate::agent_changes::LearnAction) {

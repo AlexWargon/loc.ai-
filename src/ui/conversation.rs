@@ -360,6 +360,7 @@ impl App {
             ExecutePlan,
             UndoAllAgent(usize),
             Learn(usize, crate::agent_changes::LearnAction),
+            Snapshot(usize, crate::agent_changes::SnapshotAction),
         }
         // Discard only the old wheel momentum after an explicit jump. A new
         // wheel event or mouse press gives scrolling back to the user at once.
@@ -432,7 +433,7 @@ impl App {
                             let mut hash = std::collections::hash_map::DefaultHasher::new();
                             (&m.role, &m.content, &m.model_name, m.interrupted, m.versions.len(), m.version_index).hash(&mut hash);
                             // The plan button shows only on the last plan while plan-first is on.
-                            (m.plan, m.learned.iter().map(|l| l.status as u8).collect::<Vec<_>>(), self.store.chats[i].agent.plan_first && self.store.chats[i].agent.enabled).hash(&mut hash);
+                            (m.plan, m.checkpoint.is_some(), m.restored_from.is_some(), m.learned.iter().map(|l| l.status as u8).collect::<Vec<_>>(), self.store.chats[i].agent.plan_first && self.store.chats[i].agent.enabled).hash(&mut hash);
                             m.stats.as_ref().map(|s| stats_line(s,s.elapsed_s)).hash(&mut hash);
                             // The icon beside the model name sets the header row's height.
                             (self.store.settings.model_icon_size.to_bits(), self.store.settings.model_icon).hash(&mut hash);
@@ -481,6 +482,10 @@ impl App {
                                         }
                                         if !m.agent_actions.is_empty() {if let Some(a)=crate::agent_ui::cards(ui,&m.agent_actions,self.busy){action=Some(Action::UndoAgent(n,a));}ui.add_space(5.0);}
                                         if !m.agent_actions.is_empty() && !streaming && crate::agent_changes::panel(ui, egui::Id::new(("agent-changes", self.store.active, n, m.version_index)), &m.agent_actions, self.busy) {action=Some(Action::UndoAllAgent(n));}
+                                        let task_changed = m.agent_actions.iter().any(|a| a.state != crate::agent_tools::State::Failed && matches!(a.tool.as_str(), "edit_file" | "create_file" | "run_command"));
+                                        if m.checkpoint.is_some() && task_changed && !streaming && !self.busy {
+                                            if let Some(a) = crate::agent_changes::snapshot_row(ui, egui::Id::new(("agent-snapshot", self.store.active, n, m.version_index)), m.restored_from.is_some()) {action=Some(Action::Snapshot(n,a));}
+                                        }
                                         if !m.learned.is_empty() && !streaming {
                                             if let Some(a) = crate::agent_changes::learned(ui, egui::Id::new(("agent-learned", self.store.active, n, m.version_index)), &m.learned) {action=Some(Action::Learn(n,a));}
                                         }
@@ -598,6 +603,7 @@ impl App {
             Some(Action::ExecutePlan) => self.execute_plan(ctx),
             Some(Action::UndoAllAgent(n)) => self.undo_all_agent_edits(n),
             Some(Action::Learn(n, a)) => self.learn_action(n, a),
+            Some(Action::Snapshot(n, a)) => self.snapshot_action(n, a),
             None => {}
         }
     }

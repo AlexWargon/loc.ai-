@@ -422,3 +422,46 @@ fn learned_rows(ui: &mut egui::Ui, items: &[crate::memory::Learned], p: &theme::
     }
     action
 }
+
+/// What the user asked of the project snapshot taken before the task.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SnapshotAction {
+    Restore,
+    UndoRestore,
+}
+
+/// A line under the answer: put the whole project folder back as it was
+/// before the task (asks once more first), or undo that return.
+pub fn snapshot_row(ui: &mut egui::Ui, id: egui::Id, restored: bool) -> Option<SnapshotAction> {
+    let p = theme::current(ui.ctx());
+    let mut action = None;
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        if restored {
+            ui.label(RichText::new(tr("Проект возвращён к состоянию до задачи.")).size(theme::size::SMALL).color(p.muted));
+            if small_button(ui, tr("Отменить возврат"), p.accent).clicked() {
+                action = Some(SnapshotAction::UndoRestore);
+            }
+            return;
+        }
+        let confirm_id = id.with("confirm-restore");
+        let now = ui.ctx().input(|i| i.time);
+        let armed = ui.ctx().data(|d| d.get_temp::<f64>(confirm_id)).is_some_and(|t| now - t < 5.0);
+        let label = if armed { tr("Точно вернуть?") } else { tr("Вернуть проект как до задачи") };
+        let button = small_button(ui, label, if armed { p.danger } else { p.muted })
+            .on_hover_text(tr("Всё в папке проекта станет как перед этой задачей: правки, новые файлы, результаты команд. Отменятся и более поздние изменения, ваши тоже; вернуть их можно кнопкой «Отменить возврат». Файлы из .gitignore не трогаются."));
+        if button.clicked() {
+            if armed {
+                ui.ctx().data_mut(|d| d.remove::<f64>(confirm_id));
+                action = Some(SnapshotAction::Restore);
+            } else {
+                ui.ctx().data_mut(|d| d.insert_temp(confirm_id, now));
+            }
+        }
+        if armed {
+            ui.label(RichText::new(tr("Отменятся и все более поздние изменения в папке проекта")).size(theme::size::SMALL).color(p.danger));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
+    });
+    action
+}
