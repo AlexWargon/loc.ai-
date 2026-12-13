@@ -81,6 +81,8 @@ struct Response {
     finished: bool,
     /// Thinking text received since the last drain.
     reasoning: String,
+    /// All thinking text of this reply, to find a tool call written there.
+    thought: String,
 }
 impl Response {
     fn event(&mut self, data: &str) -> Result<String, String> {
@@ -118,10 +120,28 @@ impl Response {
             }
         }
         self.finished |= value["choices"][0]["finish_reason"].is_string();
-        self.reasoning.push_str(service::reasoning_delta(&value));
+        let thinking = service::reasoning_delta(&value);
+        self.reasoning.push_str(thinking);
+        self.thought.push_str(thinking);
         let text = delta["content"].as_str().unwrap_or("");
         self.text.push_str(text);
         Ok(text.into())
+    }
+    /// Qwen sometimes writes its tool call inside the thinking block, so the
+    /// reply arrives with no text and no call. Take the last complete call
+    /// from the thinking text instead.
+    fn recover_call_from_thought(&mut self, id: u64) -> bool {
+        if !self.text.trim().is_empty() || !self.calls.is_empty() {
+            return false;
+        }
+        let Some((name, arguments)) = call_in_text(&self.thought) else {
+            return false;
+        };
+        self.calls.insert(0, Call { id: format!("call_thought_{id}"), name, arguments: arguments.to_string() });
+        true
+    }
+    fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.calls.is_empty()
     }
     fn message(&self) -> Value {
         let mut message = json!({"role":"assistant","content":self.text});
@@ -131,6 +151,52 @@ impl Response {
         message
     }
 }
+
+/// The last complete tool call written as text: Qwen's XML form
+/// `<tool_call><function=name><parameter=key>value</parameter></function></tool_call>`
+/// or the JSON form `<tool_call>{"name":..,"arguments":{..}}</tool_call>`.
+fn call_in_text(text: &str) -> Option<(String, Value)> {
+    let end = text.rfind("</tool_call>").or_else(|| text.rfind("</function>"))?;
+    let start = text[..end].rfind("<tool_call>").map(|i| i + "<tool_call>".len()).or_else(|| text[..end].rfind("<function="))?;
+    let block = text[start..end].trim();
+    if block.starts_with('{') {
+        let value: Value = serde_json::from_str(block).ok()?;
+        let name = value["name"].as_str()?.to_string();
+        let arguments = match &value["arguments"] {
+            Value::String(raw) => serde_json::from_str(raw).ok()?,
+            Value::Object(_) => value["arguments"].clone(),
+            _ => json!({}),
+        };
+        return Some((name, arguments));
+    }
+    let rest = &block[block.find("<function=")? + "<function=".len()..];
+    let close = rest.find('>')?;
+    let name = rest[..close].trim().to_string();
+    if name.is_empty() || name.contains(char::is_whitespace) {
+        return None;
+    }
+    let mut arguments = serde_json::Map::new();
+    let mut body = &rest[close + 1..];
+    while let Some(open) = body.find("<parameter=") {
+        let after = &body[open + "<parameter=".len()..];
+        let key_end = after.find('>')?;
+        let key = after[..key_end].trim().to_string();
+        let value_text = &after[key_end + 1..];
+        let value_end = value_text.find("</parameter>")?;
+        let raw = value_text[..value_end].strip_prefix('\n').unwrap_or(&value_text[..value_end]);
+        let raw = raw.strip_suffix('\n').unwrap_or(raw);
+        let numeric = key.ends_with("_line") || key.ends_with("_seconds");
+        let value = match raw.trim().parse::<i64>() {
+            Ok(n) if numeric => json!(n),
+            _ => json!(raw),
+        };
+        arguments.insert(key, value);
+        body = &value_text[value_end + "</parameter>".len()..];
+    }
+    Some((name, Value::Object(arguments)))
+}
+/// Sent once when a reply has neither text nor a tool call.
+const EMPTY_TURN: &str = "Your last reply had no text and no tool call: a tool call written inside your thinking is not executed. Call the tool now, or write your answer.";
 
 /// Estimated tokens of a request fragment (same estimate as the plain chat).
 fn context_size(value: &Value) -> usize {
@@ -435,7 +501,29 @@ impl Session {
         self.emit(Event::Stats(self.id, stats, false));
         Ok(())
     }
+    /// One model reply. A tool call hidden in the thinking is recovered; a
+    /// reply with nothing at all is asked for again once.
     fn request(&mut self, turns: &[Value], max_output: u64, tools: bool) -> Result<Option<Response>, String> {
+        let Some(mut response) = self.request_once(turns, max_output, tools)? else {
+            return Ok(None);
+        };
+        if tools && response.recover_call_from_thought(self.calls + 1) {
+            return Ok(Some(response));
+        }
+        if !response.is_empty() || self.stopped() {
+            return Ok(Some(response));
+        }
+        let mut again = turns.to_vec();
+        again.push(json!({"role":"user","content":EMPTY_TURN}));
+        let Some(mut response) = self.request_once(&again, max_output, tools)? else {
+            return Ok(None);
+        };
+        if tools {
+            response.recover_call_from_thought(self.calls + 1);
+        }
+        Ok(Some(response))
+    }
+    fn request_once(&mut self, turns: &[Value], max_output: u64, tools: bool) -> Result<Option<Response>, String> {
         if self.stopped() {
             return Ok(None);
         }
@@ -1077,6 +1165,25 @@ mod tests {
             },
             rx,
         )
+    }
+    #[test]
+    fn a_tool_call_written_in_the_thinking_is_recovered() {
+        let thought = "Let me check .gitignore.\n<tool_call>\n<function=read_file>\n<parameter=path>\n.gitignore\n</parameter>\n<parameter=start_line>\n1\n</parameter>\n</function>\n</tool_call>";
+        assert_eq!(call_in_text(thought), Some(("read_file".into(), json!({"path":".gitignore","start_line":1}))));
+        // The last complete call wins; text in a value keeps its newlines.
+        let two = format!("<tool_call><function=list_files><parameter=path>.</parameter></function></tool_call> then {}", "<tool_call>\n<function=create_file>\n<parameter=path>\na.rs\n</parameter>\n<parameter=content>\nfn a() {}\nfn b() {}\n</parameter>\n</function>\n</tool_call>");
+        assert_eq!(call_in_text(&two), Some(("create_file".into(), json!({"path":"a.rs","content":"fn a() {}\nfn b() {}"}))));
+        let json_form = r#"<tool_call>{"name":"search_files","arguments":{"query":"fn main"}}</tool_call>"#;
+        assert_eq!(call_in_text(json_form), Some(("search_files".into(), json!({"query":"fn main"}))));
+        // An unfinished call or plain thinking gives nothing.
+        assert_eq!(call_in_text("<tool_call>\n<function=read_file>\n<parameter=path>\nsrc"), None);
+        assert_eq!(call_in_text("I should read the file first."), None);
+        let mut reply = Response { thought: thought.into(), ..Default::default() };
+        assert!(reply.recover_call_from_thought(7));
+        assert_eq!((reply.calls[&0].id.as_str(), reply.calls[&0].name.as_str()), ("call_thought_7", "read_file"));
+        // A reply with its own text or call is left alone.
+        let mut answered = Response { thought: thought.into(), text: "Готово".into(), ..Default::default() };
+        assert!(!answered.recover_call_from_thought(8) && answered.calls.is_empty());
     }
     #[test]
     fn merges_streamed_tool_arguments_and_preserves_wire_history() {
