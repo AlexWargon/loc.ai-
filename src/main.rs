@@ -19,6 +19,8 @@ mod i18n;
 mod image_viewer;
 mod layout;
 mod checkpoint;
+#[cfg(test)]
+mod evals;
 mod memory;
 mod model;
 mod motion;
