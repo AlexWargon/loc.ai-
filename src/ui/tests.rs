@@ -1112,6 +1112,81 @@ mod sidebar_tests {
         assert_eq!(found.len(), 1, "groups without a match are hidden");
     }
 
+    /// The chat panel follows its size: a floating one does not spread over
+    /// the window, a docked one narrows when its stored width does.
+    #[test]
+    fn chat_panel_neither_spreads_when_floating_nor_refuses_to_narrow() {
+        let run = |app: &mut App, ctx: &egui::Context, frames: usize| {
+            for frame in 0..frames {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 850.0))),
+                        time: Some(frame as f64 / 60.0),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        app.panel_container(ctx, layout::PanelKind::Chats, App::sidebar_contents);
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            ui.label("Chat");
+                        });
+                    },
+                );
+            }
+        };
+        let mut app = crate::app_tests::app();
+        for n in 0..8u64 {
+            app.store.insert_chat(chat(["D:/a", ""][(n % 2) as usize], &format!("A long chat title number {n} that gets cut"), n, false));
+        }
+        app.store.layout.chats.dock = layout::Dock::Floating;
+        app.store.layout.chats.floating_size = [260.0, 600.0];
+        let ctx = crate::theme::test_context();
+        run(&mut app, &ctx, 30);
+        let floating = app.store.layout.chats.floating_size[0];
+        assert!(floating < 300.0, "the floating chat panel spread to {floating}");
+
+        let mut app = crate::app_tests::app();
+        for n in 0..8u64 {
+            app.store.insert_chat(chat(["D:/a", ""][(n % 2) as usize], &format!("A long chat title number {n} that gets cut"), n, false));
+        }
+        app.store.layout.chats.dock = layout::Dock::Left;
+        app.store.layout.chats.width = 400.0;
+        let ctx = crate::theme::test_context();
+        run(&mut app, &ctx, 5);
+        let edge = app.store.layout.chats.width;
+        // Drag the panel's edge 150 px to the left, as a user narrows it.
+        let mut time = 1.0;
+        let mut drag = |app: &mut App, events: Vec<egui::Event>| {
+            time += 1.0 / 60.0;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 850.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.panel_container(ctx, layout::PanelKind::Chats, App::sidebar_contents);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.label("Chat");
+                    });
+                },
+            );
+        };
+        let at = |x: f32| egui::pos2(x, 500.0);
+        let press = |x: f32, pressed: bool| egui::Event::PointerButton { pos: at(x), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        drag(&mut app, vec![egui::Event::PointerMoved(at(edge))]);
+        drag(&mut app, vec![press(edge, true)]);
+        for step in 1..=15 {
+            drag(&mut app, vec![egui::Event::PointerMoved(at(edge - step as f32 * 10.0))]);
+        }
+        drag(&mut app, vec![press(edge - 150.0, false)]);
+        for _ in 0..3 {
+            drag(&mut app, vec![]);
+        }
+        let docked = app.store.layout.chats.width;
+        assert!(docked < edge - 100.0, "the docked chat panel kept {docked} (from {edge})");
+    }
+
     /// Every row's "⋯" button lines up, however long the list.
     #[test]
     fn chat_menu_buttons_line_up_down_the_list() {

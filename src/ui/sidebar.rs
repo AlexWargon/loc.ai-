@@ -117,16 +117,18 @@ impl App {
         ui.add_space(8.0);
         let active = self.store.active;
         let mut chosen = None;
+        // Every row has one width, taken from the panel before the list and
+        // a little narrower than it. Measured per row, a row a few pixels too
+        // wide widened the space for the next one ("⋯" crept right); measured
+        // inside the list, or as wide as the panel, the rows held the panel
+        // at its width, so it would not narrow and a floating one spread.
+        let row_width = (ui.available_width() - 12.0).max(120.0);
         egui::ScrollArea::vertical()
             .id_salt("recent")
             .auto_shrink([false, false])
             .max_height(ui.available_height().max(40.0))
             .show(ui, |ui| {
                 let busy = self.busy;
-                // Every row has the same width, measured once: measured per
-                // row, a row a few pixels too wide widened the space for the
-                // next one and the "⋯" buttons crept right down the list.
-                let row_width = ui.available_width();
                 let mut row = |ui: &mut egui::Ui, c: &crate::model::Chat| {
                     ui.push_id(c.id, |ui| {
                         // A fixed box per row: the title button on the left,
