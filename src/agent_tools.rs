@@ -352,12 +352,19 @@ pub fn prepare(config: &Config, call: &Call, id: u64) -> Result<Action, String> 
                     (edit.old_text, edit.new_text)
                 };
                 if before.find(&old).is_none() {
-                    return Err(format!("old_text was not found in {}. Read the exact lines with read_file and copy them, including indentation.", edit.path));
+                    // Models often miscount the indentation after the
+                    // "N: " of read_file: match whole lines ignoring it.
+                    match reindented_replace(before, &old, &new) {
+                        Some(Ok(after)) => after,
+                        Some(Err(())) => return Err(format!("old_text occurs more than once in {} (ignoring indentation). Include a few neighbouring lines so it matches exactly once.", edit.path)),
+                        None => return Err(format!("old_text was not found in {}. Read the exact lines with read_file and copy them; the text after \"N: \" is the line as it is.", edit.path)),
+                    }
+                } else {
+                    if before.find(&old) != before.rfind(&old) {
+                        return Err(format!("old_text occurs more than once in {}. Include a few neighbouring lines so it matches exactly once.", edit.path));
+                    }
+                    before.replacen(&old, &new, 1)
                 }
-                if before.find(&old) != before.rfind(&old) {
-                    return Err(format!("old_text occurs more than once in {}. Include a few neighbouring lines so it matches exactly once.", edit.path));
-                }
-                before.replacen(&old, &new, 1)
             } else {
                 if !edit.old_text.is_empty() {
                     return Err(format!("{} does not exist, so there is nothing to replace. To make it, call create_file with the full content.", edit.path));
@@ -630,6 +637,7 @@ fn command(root: &Path, run: Run, cancel: &Arc<AtomicBool>) -> Result<String, St
             &command_script(&run.command),
         ])
         .current_dir(root)
+        .envs(cargo_env(root))
         .creation_flags(0x08000000)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -724,26 +732,60 @@ pub fn risky_command(command: &str) -> bool {
         || c.contains("pip install") || c.contains("winget") || c.contains("choco ")
         || c.contains("system32") || c.contains("hklm:") || c.contains("hkcu:")
 }
+/// Replaces whole lines that equal `old` except for leading whitespace, and
+/// shifts `new` by the same indentation difference. None: no such lines;
+/// Err: more than one place.
+fn reindented_replace(text: &str, old: &str, new: &str) -> Option<Result<String, ()>> {
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let old: Vec<&str> = old.split(eol).collect();
+    let old: &[&str] = match old.iter().rposition(|l| !l.trim().is_empty()) {
+        Some(last) => &old[..=last],
+        None => return None,
+    };
+    let lines: Vec<&str> = text.split(eol).collect();
+    let same = |a: &str, b: &str| a.trim() == b.trim();
+    let mut found = (0..lines.len().saturating_sub(old.len() - 1)).filter(|&i| old.iter().enumerate().all(|(k, o)| same(lines[i + k], o)));
+    let at = found.next()?;
+    if found.next().is_some() {
+        return Some(Err(()));
+    }
+    let first = old.iter().position(|l| !l.trim().is_empty())?;
+    let indent = |l: &str| l[..l.len() - l.trim_start().len()].to_string();
+    let (from, to) = (indent(old[first]), indent(lines[at + first]));
+    let shifted: Vec<String> = new
+        .split(eol)
+        .map(|l| match l.strip_prefix(from.as_str()) {
+            Some(rest) if !l.trim().is_empty() => format!("{to}{rest}"),
+            _ => l.to_string(),
+        })
+        .collect();
+    let mut out: Vec<String> = lines[..at].iter().map(|l| l.to_string()).collect();
+    out.extend(shifted);
+    out.extend(lines[at + old.len()..].iter().map(|l| l.to_string()));
+    Some(Ok(out.join(eol)))
+}
 pub fn is_cargo_project(root: &Path) -> bool {
     root.join("Cargo.toml").is_file()
 }
-/// `cargo check` with short messages. A shared build cache next to the
-/// project (as Strata2 keeps it) is used, so checks reuse compiled crates.
-fn check_command(root: &Path) -> String {
-    let quote = |p: &Path| format!("'{}'", p.to_string_lossy().replace('\'', "''"));
-    let mut script = String::new();
-    let mut offline = "";
-    if let Some(cache) = root.parent().map(|p| p.join("build-cache")) {
-        if cache.join("target").is_dir() {
-            script.push_str(&format!("$env:CARGO_TARGET_DIR={}; ", quote(&cache.join("target"))));
-            if cache.join("cargo").is_dir() {
-                script.push_str(&format!("$env:CARGO_HOME={}; ", quote(&cache.join("cargo"))));
-                offline = " --offline";
-            }
+/// The shared build cache next to the project (as Strata2 keeps it): its
+/// target folder and its own cargo home. Every command gets the same ones,
+/// so `check` and the agent's own `cargo test` reuse each other's compiled
+/// crates; with two cargo homes each switch rebuilt every dependency.
+fn cargo_env(root: &Path) -> Vec<(&'static str, PathBuf)> {
+    let Some(cache) = root.parent().map(|p| p.join("build-cache")) else { return vec![] };
+    let mut env = vec![];
+    if cache.join("target").is_dir() {
+        env.push(("CARGO_TARGET_DIR", cache.join("target")));
+        if cache.join("cargo").is_dir() {
+            env.push(("CARGO_HOME", cache.join("cargo")));
         }
     }
-    script.push_str(&format!("cargo check --all-targets --message-format=short --color never{offline}"));
-    script
+    env
+}
+/// `cargo check` with short messages, offline with the shared cargo home.
+fn check_command(root: &Path) -> String {
+    let offline = if cargo_env(root).iter().any(|(k, _)| *k == "CARGO_HOME") { " --offline" } else { "" };
+    format!("cargo check --all-targets --message-format=short --color never{offline}")
 }
 /// Errors as `file:line:col: error…` lines (at most 15), plus counts.
 pub fn summarize_check(output: &str, success: bool) -> String {
@@ -970,6 +1012,32 @@ pub mod tests {
             name: name.into(),
             arguments: args.to_string(),
         }
+    }
+    #[test]
+    fn edits_match_lines_whose_indentation_was_miscounted() {
+        let json = "{\n  \"a\": \"A\",\n  \"b\": \"B\"\n}\n";
+        // Three spaces instead of two, as a model counts after "302: ".
+        let after = reindented_replace(json, "   \"a\": \"A\",", "   \"a\": \"A\",\n   \"c\": \"C\",").unwrap().unwrap();
+        assert_eq!(after, "{\n  \"a\": \"A\",\n  \"c\": \"C\",\n  \"b\": \"B\"\n}\n");
+        let crlf = "fn a() {\r\n    x();\r\n}\r\n";
+        assert_eq!(reindented_replace(crlf, "  x();", "  y();\n  z();".replace('\n', "\r\n").as_str()).unwrap().unwrap(), "fn a() {\r\n    y();\r\n    z();\r\n}\r\n");
+        assert_eq!(reindented_replace("a\n b\na\n b\n", "a\nb", "c"), Some(Err(())));
+        assert_eq!(reindented_replace("a\n", "zzz", "c"), None);
+        assert_eq!(reindented_replace("a\n", "   \n", "c"), None);
+    }
+    #[test]
+    fn commands_and_checks_share_the_build_cache() {
+        let base = std::env::temp_dir().join(format!("locai-cargo-env-{}", std::process::id()));
+        let project = base.join("app");
+        std::fs::create_dir_all(&project).unwrap();
+        assert!(cargo_env(&project).is_empty());
+        assert!(!check_command(&project).contains("--offline"));
+        std::fs::create_dir_all(base.join("build-cache/target")).unwrap();
+        std::fs::create_dir_all(base.join("build-cache/cargo")).unwrap();
+        let env = cargo_env(&project);
+        assert_eq!(env.iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["CARGO_TARGET_DIR", "CARGO_HOME"]);
+        assert!(check_command(&project).ends_with("--offline"));
+        let _ = std::fs::remove_dir_all(base);
     }
     #[test]
     fn reads_searches_and_rejects_paths_outside_project() {

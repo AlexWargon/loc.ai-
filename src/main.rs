@@ -1626,17 +1626,20 @@ mod app_tests {
     }
 }
 /// With "plan first" on, a request is a planning step unless the user just
-/// approved the plan (also when that answer is retried).
+/// approved the plan (also when that answer is retried). Once a plan was
+/// carried out, follow-ups ("run the tests", "fix that") are ordinary work
+/// with all tools; only a reply to a plan still being discussed plans again.
 fn reply_phase(config: &agent_tools::Config, messages: &[Message]) -> agent_tools::Phase {
     if !config.enabled || !config.plan_first || config.read_only {
         return agent_tools::Phase::Normal;
     }
-    let approved = messages
-        .iter()
-        .rev()
-        .find(|m| m.role == "user")
-        .is_some_and(|m| agent_tools::approves_plan(&m.content));
-    if approved { agent_tools::Phase::Execute } else { agent_tools::Phase::Plan }
+    let mut users = messages.iter().rev().filter(|m| m.role == "user");
+    if users.next().is_some_and(|m| agent_tools::approves_plan(&m.content)) {
+        return agent_tools::Phase::Execute;
+    }
+    let carried_out = users.any(|m| agent_tools::approves_plan(&m.content));
+    let last_reply_is_plan = messages.iter().rev().find(|m| m.role == "assistant").is_some_and(|m| m.plan);
+    if carried_out && !last_reply_is_plan { agent_tools::Phase::Normal } else { agent_tools::Phase::Plan }
 }
 /// Several messages queued during one reply are sent as one, in order.
 fn merge_queued(queued: &[Message]) -> Message {
@@ -1662,10 +1665,17 @@ mod queue_tests {
         approve.push(Message::new("assistant", "1. ...".into()));
         approve.push(Message::new("user", agent_tools::PLAN_APPROVAL.into()));
         assert_eq!(reply_phase(&config, &approve), agent_tools::Phase::Execute);
-        // Asking for changes plans again.
+        // Feedback on a plan plans again.
+        let mut revise = ask.clone();
+        let mut plan = Message::new("assistant", "1. ...".into());
+        plan.plan = true;
+        revise.push(plan);
+        revise.push(Message::new("user", "поменяй шаг 2".into()));
+        assert_eq!(reply_phase(&config, &revise), agent_tools::Phase::Plan);
+        // After the plan was carried out, a follow-up is ordinary work.
         approve.push(Message::new("assistant", "done".into()));
-        approve.push(Message::new("user", "поменяй шаг 2".into()));
-        assert_eq!(reply_phase(&config, &approve), agent_tools::Phase::Plan);
+        approve.push(Message::new("user", "запусти тесты".into()));
+        assert_eq!(reply_phase(&config, &approve), agent_tools::Phase::Normal);
         config.plan_first = false;
         assert_eq!(reply_phase(&config, &ask), agent_tools::Phase::Normal);
         config.plan_first = true;

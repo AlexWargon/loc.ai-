@@ -486,6 +486,8 @@ struct Session {
     final_checks: usize,
     /// The last request sent, for the reflection to continue it.
     last_request: Option<Value>,
+    /// The reply is for the agent itself (a progress note): not shown.
+    quiet: bool,
 }
 impl Session {
     fn emit(&self, event: Event) {
@@ -515,16 +517,18 @@ impl Session {
         if !text.is_empty() {
             if first.is_none() {
                 *first = Some(start.elapsed().as_secs_f64());
-                if self.visible_text {
+                if self.visible_text && !self.quiet {
                     self.emit(Event::Chunk("\n\n".into()));
                 }
             }
-            self.visible_text = true;
+            self.visible_text |= !self.quiet;
             if self.stats.ttft_s.is_none() {
                 self.stats.ttft_s = Some(self.started.elapsed().as_secs_f64());
             }
             self.partial.push_str(&text);
-            self.emit(Event::Chunk(text));
+            if !self.quiet {
+                self.emit(Event::Chunk(text));
+            }
         }
         let mut stats = result.stats.clone();
         stats.output_tokens = stats.output_tokens.map(|n| n + self.output_tokens);
@@ -999,7 +1003,12 @@ impl Session {
                 let note = if turns_size(&request) > limit {
                     fallback_note(&log)
                 } else {
-                    match self.request(&request, max_output.max(1024), false) {
+                    // The note is for the agent: the user sees only that
+                    // the work goes on, not the note in the answer.
+                    self.quiet = true;
+                    let reply = self.request(&request, max_output.max(1024), false);
+                    self.quiet = false;
+                    match reply {
                         Ok(Some(response)) if !response.text.trim().is_empty() => response.text,
                         Ok(Some(_)) => fallback_note(&log),
                         Ok(None) => return Ok(true),
@@ -1118,6 +1127,7 @@ pub fn generate(
             skills: false,
             final_checks: 0,
             last_request: None,
+            quiet: false,
         };
         let task = messages.iter().rev().find(|m| m.role == "user").map(|m| m.content.clone()).unwrap_or_default();
         let result =
@@ -1248,6 +1258,7 @@ mod tests {
                 skills: false,
                 final_checks: 0,
                 last_request: None,
+            quiet: false,
             },
             rx,
         )
