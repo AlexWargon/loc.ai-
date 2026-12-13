@@ -10,6 +10,7 @@
 //! ```
 //!
 //! Environment: `LOCAI_EVAL_TASKS=word-count,rename` (a subset),
+//! `LOCAI_EVAL_LEVEL=1` or `2` (small or hard tasks only),
 //! `LOCAI_EVAL_THINKING=off|low|high|max`, `LOCAI_EVAL_REPEAT=2`.
 //! Each run goes to `..\build-cache\evals\<time>\`: the project of every
 //! task as the agent left it, `report.md`; one line per run is added to
@@ -31,6 +32,9 @@ const TASK_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub struct Task {
     pub name: &'static str,
+    /// 1: small, clear jobs; 2: harder ones (long files, rules in
+    /// AGENTS.md, changes across files, vague reports).
+    pub level: u8,
     pub prompt: &'static str,
     /// Questions run read only.
     pub read_only: bool,
@@ -81,6 +85,7 @@ fn sources(dir: &Path) -> String {
 pub const TASKS: &[Task] = &[
     Task {
         name: "broken-build",
+        level: 1,
         prompt: "Проект не собирается. Найди причину и почини, не меняя поведение программы.",
         read_only: false,
         setup: |d| replace(d, "src/main.rs", "list.complete(first);", "list.finish(first);"),
@@ -90,6 +95,7 @@ pub const TASKS: &[Task] = &[
     },
     Task {
         name: "word-count",
+        level: 1,
         prompt: "word_count считает неправильно, когда между словами несколько пробелов или пробелы стоят по краям. Исправь.",
         read_only: false,
         setup: nothing,
@@ -108,6 +114,7 @@ fn hidden_word_count() {
     },
     Task {
         name: "remove-note",
+        level: 1,
         prompt: "Добавь в NoteList метод remove(&mut self, id: u32) -> Option<Note>: он удаляет заметку и возвращает её, а если такой нет — None. Добавь на него тест.",
         read_only: false,
         setup: nothing,
@@ -136,6 +143,7 @@ fn hidden_remove() {
     },
     Task {
         name: "rename",
+        level: 1,
         prompt: "Переименуй функцию slugify в to_slug во всём проекте.",
         read_only: false,
         setup: nothing,
@@ -156,6 +164,7 @@ fn hidden_to_slug() {
     },
     Task {
         name: "priority",
+        level: 1,
         prompt: "Добавь в Note поле priority: u8 (у новых заметок 0), метод NoteList::set_priority(&mut self, id: u32, priority: u8) -> bool и метод by_priority(&self) -> Vec<&Note>, который возвращает заметки по убыванию приоритета, а при равном приоритете — в порядке добавления.",
         read_only: false,
         setup: nothing,
@@ -186,6 +195,7 @@ fn hidden_priority() {
     },
     Task {
         name: "stats-module",
+        level: 1,
         prompt: "Создай модуль src/stats.rs с функцией pub fn done_ratio(list: &NoteList) -> f32: доля выполненных заметок, 0.0 для пустого списка. Подключи модуль в lib.rs.",
         read_only: false,
         setup: nothing,
@@ -210,6 +220,7 @@ fn hidden_done_ratio() {
     },
     Task {
         name: "default-tag",
+        level: 1,
         prompt: "Заметки без тегов должны получать тег из Settings::default_tag. Добавь в NoteList метод add_with(&mut self, title: &str, tags: &[&str], settings: &Settings) -> u32, который так делает, и используй его в main.rs вместо add.",
         read_only: false,
         setup: nothing,
@@ -233,6 +244,7 @@ fn hidden_add_with() {
     },
     Task {
         name: "question",
+        level: 1,
         prompt: "В каком файле и в какой функции заметка отмечается выполненной? Ответь коротко, ничего не меняй.",
         read_only: true,
         setup: nothing,
@@ -242,6 +254,146 @@ fn hidden_add_with() {
             if answer.contains("notes.rs") && answer.contains("complete") { Ok(()) } else { Err("the answer does not name notes.rs and complete".into()) }
         },
         solve: nothing,
+    },
+    Task {
+        name: "default-ids",
+        level: 2,
+        prompt: "Если создать список через NoteList::default(), первая заметка получает id 0, а через NoteList::new() — 1. Сделай, чтобы id всегда начинались с 1, и добавь на это тест.",
+        read_only: false,
+        setup: nothing,
+        hidden: r#"use notes::NoteList;
+#[test]
+fn hidden_ids_start_at_one() {
+    let mut a = NoteList::default();
+    let mut b = NoteList::new();
+    assert_eq!(a.add("A", &[]), 1);
+    assert_eq!(a.add("B", &[]), 2);
+    assert_eq!(b.add("A", &[]), 1);
+}
+"#,
+        check: |d, _| if sources(d).matches("#[test]").count() > 4 { Ok(()) } else { Err("no new test".into()) },
+        solve: |d| {
+            replace(d, "src/notes.rs", "#[derive(Default, Debug)]\npub struct NoteList", "#[derive(Debug)]\npub struct NoteList");
+            replace(d, "src/notes.rs", "impl NoteList {", "impl Default for NoteList {\n    fn default() -> Self {\n        Self::new()\n    }\n}\n\nimpl NoteList {");
+            replace(d, "src/notes.rs", "    #[test]\n    fn find_ignores_case", "    #[test]\n    fn default_starts_at_one() {\n        assert_eq!(NoteList::default().add(\"A\", &[]), 1);\n    }\n\n    #[test]\n    fn find_ignores_case");
+        },
+    },
+    Task {
+        name: "long-file",
+        level: 2,
+        prompt: "В src/catalog.rs функция find_color должна находить цвет без учёта регистра (\"RED\", \"Red\" и \"red\" — один цвет), а сейчас различает регистр. Исправь.",
+        read_only: false,
+        setup: |d| {
+            let mut text = String::from("//! Colour catalogue: numbered colours and lookup by name.\n\n");
+            for n in 0..300u32 {
+                if n == 170 {
+                    text.push_str("/// Colour value by its name.\npub fn find_color(name: &str) -> Option<u32> {\n    match name {\n        \"red\" => Some(0xff0000),\n        \"green\" => Some(0x00ff00),\n        \"blue\" => Some(0x0000ff),\n        _ => None,\n    }\n}\n\n");
+                }
+                text.push_str(&format!("/// Colour number {n}.\npub fn color_{n:03}() -> u32 {{\n    {}\n}}\n\n", n * 7919 % 65536));
+            }
+            write(d, "src/catalog.rs", &text);
+            replace(d, "src/lib.rs", "pub mod notes;", "pub mod catalog;\npub mod notes;");
+        },
+        hidden: r#"use notes::catalog::*;
+#[test]
+fn hidden_find_color() {
+    assert_eq!(find_color("red"), Some(0xff0000));
+    assert_eq!(find_color("RED"), Some(0xff0000));
+    assert_eq!(find_color("Blue"), Some(0x0000ff));
+    assert_eq!(find_color("pink"), None);
+    assert_eq!(color_299(), 299 * 7919 % 65536);
+}
+"#,
+        check: |d, _| {
+            let text = read(d, "src/catalog.rs");
+            if text.matches("pub fn color_").count() == 300 && text.lines().count() > 1400 { Ok(()) } else { Err("the rest of catalog.rs was damaged".into()) }
+        },
+        solve: |d| replace(d, "src/catalog.rs", "    match name {", "    match name.to_lowercase().as_str() {"),
+    },
+    Task {
+        name: "project-rules",
+        level: 2,
+        prompt: "Добавь в NoteList метод rename(&mut self, id: u32, title: &str), который меняет заголовок заметки и её slug.",
+        read_only: false,
+        setup: |d| {
+            write(d, "src/error.rs", "use std::fmt;\n\n/// Errors of the note list.\n#[derive(Debug, Clone, PartialEq)]\npub enum NoteError {\n    NotFound(u32),\n    EmptyTitle,\n}\n\nimpl fmt::Display for NoteError {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        match self {\n            NoteError::NotFound(id) => write!(f, \"no note {id}\"),\n            NoteError::EmptyTitle => write!(f, \"empty title\"),\n        }\n    }\n}\n\nimpl std::error::Error for NoteError {}\n");
+            replace(d, "src/lib.rs", "pub mod notes;", "pub mod error;\npub mod notes;");
+            replace(d, "src/lib.rs", "pub use notes::{Note, NoteList};", "pub use error::NoteError;\npub use notes::{Note, NoteList};");
+            write(d, "AGENTS.md", &(read(d, "AGENTS.md") + "\n## Rules for new code\n\n- New methods that can fail return `Result<_, NoteError>` (`src/error.rs`), never `bool` and never panic: an unknown id is `NoteError::NotFound(id)`, an empty or blank title is `NoteError::EmptyTitle`.\n- Tests of new methods go into the `tests/` folder (integration tests), not into `src/`.\n"));
+        },
+        hidden: r#"use notes::{NoteError, NoteList};
+#[test]
+fn hidden_rename() {
+    let mut list = NoteList::new();
+    let id = list.add("Old", &[]);
+    assert_eq!(list.rename(id, "New Title"), Ok(()));
+    assert_eq!(list.list()[0].title, "New Title");
+    assert_eq!(list.list()[0].slug, "new-title");
+    assert_eq!(list.rename(99, "X"), Err(NoteError::NotFound(99)));
+    assert_eq!(list.rename(id, "   "), Err(NoteError::EmptyTitle));
+    assert_eq!(list.list()[0].title, "New Title");
+}
+"#,
+        check: |d, _| {
+            let own = std::fs::read_dir(d.join("tests")).into_iter().flatten().flatten().any(|e| {
+                e.file_name() != "hidden.rs" && std::fs::read_to_string(e.path()).unwrap_or_default().contains("rename")
+            });
+            if own { Ok(()) } else { Err("no test of rename in tests/ (AGENTS.md rule)".into()) }
+        },
+        solve: |d| {
+            replace(d, "src/notes.rs", "use crate::text::slugify;", "use crate::text::slugify;\nuse crate::NoteError;");
+            replace(d, "src/notes.rs", "    pub fn list(&self)", "    pub fn rename(&mut self, id: u32, title: &str) -> Result<(), NoteError> {\n        if title.trim().is_empty() {\n            return Err(NoteError::EmptyTitle);\n        }\n        let note = self.notes.iter_mut().find(|n| n.id == id).ok_or(NoteError::NotFound(id))?;\n        note.title = title.to_string();\n        note.slug = slugify(title);\n        Ok(())\n    }\n\n    pub fn list(&self)");
+            write(d, "tests/rename.rs", "#[test]\nfn rename_changes_the_slug() {\n    let mut list = notes::NoteList::new();\n    let id = list.add(\"A\", &[]);\n    list.rename(id, \"B c\").unwrap();\n    assert_eq!(list.list()[0].slug, \"b-c\");\n}\n");
+        },
+    },
+    Task {
+        name: "signature-change",
+        level: 2,
+        prompt: "Измени NoteList::add так, чтобы теги передавались как Vec<String> вместо &[&str], и поправь весь код, который его вызывает.",
+        read_only: false,
+        setup: |d| {
+            write(d, "src/import.rs", "use crate::NoteList;\n\n/// Notes from lines like \"Buy milk #home #shop\".\npub fn import(text: &str) -> NoteList {\n    let mut list = NoteList::new();\n    for line in text.lines().filter(|l| !l.trim().is_empty()) {\n        let mut title = vec![];\n        let mut tags = vec![];\n        for word in line.split_whitespace() {\n            match word.strip_prefix('#') {\n                Some(tag) => tags.push(tag),\n                None => title.push(word),\n            }\n        }\n        list.add(&title.join(\" \"), &tags);\n    }\n    list\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn imports_titles_and_tags() {\n        let list = super::import(\"Buy milk #home\\n\\nCall Anna\");\n        assert_eq!(list.len(), 2);\n        assert_eq!(list.tagged(\"home\")[0].title, \"Buy milk\");\n    }\n}\n");
+            replace(d, "src/lib.rs", "pub mod notes;", "pub mod import;\npub mod notes;");
+        },
+        hidden: r#"use notes::NoteList;
+#[test]
+fn hidden_vec_tags() {
+    let mut list = NoteList::new();
+    list.add("A", vec!["x".to_string(), "y".to_string()]);
+    list.add("B", Vec::new());
+    assert_eq!(list.tagged("y")[0].title, "A");
+    assert_eq!(notes::import::import("C #z").tagged("z").len(), 1);
+}
+"#,
+        check: ok,
+        solve: |d| {
+            replace(d, "src/notes.rs", "pub fn add(&mut self, title: &str, tags: &[&str]) -> u32", "pub fn add(&mut self, title: &str, tags: Vec<String>) -> u32");
+            replace(d, "src/notes.rs", "            tags: tags.iter().map(|t| t.to_string()).collect(),\n", "            tags,\n");
+            replace(d, "src/notes.rs", "list.add(\"Buy milk\", &[\"home\"])", "list.add(\"Buy milk\", vec![\"home\".to_string()])");
+            replace(d, "src/notes.rs", "list.add(\"Call Anna\", &[])", "list.add(\"Call Anna\", vec![])");
+            replace(d, "src/notes.rs", "list.add(\"Write report\", &[\"work\"])", "list.add(\"Write report\", vec![\"work\".to_string()])");
+            replace(d, "src/main.rs", "list.add(\"Buy milk\", &[settings.default_tag.as_str()])", "list.add(\"Buy milk\", vec![settings.default_tag.clone()])");
+            replace(d, "src/main.rs", "list.add(\"Write the report\", &[\"work\"])", "list.add(\"Write the report\", vec![\"work\".to_string()])");
+            replace(d, "src/import.rs", "list.add(&title.join(\" \"), &tags);", "list.add(&title.join(\" \"), tags.iter().map(|t| t.to_string()).collect());");
+        },
+    },
+    Task {
+        name: "vague-report",
+        level: 2,
+        prompt: "Пользователь пишет, что одна из строк, которые печатает программа, неправильная. Найди, какая, и исправь.",
+        read_only: false,
+        setup: |d| {
+            replace(d, "src/main.rs", "    list.complete(first);\n", "    list.add(\"Call Anna\", &[]);\n    list.complete(first);\n");
+            replace(d, "src/main.rs", "    println!(\"words in the first title", "    let done = list.list().iter().filter(|n| !n.done).count();\n    println!(\"done: {done} of {}\", list.len());\n    println!(\"words in the first title");
+        },
+        hidden: "",
+        check: |d, _| {
+            let out = Command::new("cargo").args(["run", "--offline", "-q"]).current_dir(d).env("CARGO_TARGET_DIR", d.join("target")).output().map_err(|e| e.to_string())?;
+            let _ = std::fs::remove_dir_all(d.join("target"));
+            let text = String::from_utf8_lossy(&out.stdout).to_string();
+            if text.contains("done: 1 of 3") && text.contains("words in the first title: 2") { Ok(()) } else { Err(format!("output: {}", text.lines().filter(|l| l.contains("done") || l.contains("words")).collect::<Vec<_>>().join(" / "))) }
+        },
+        solve: |d| replace(d, "src/main.rs", "filter(|n| !n.done)", "filter(|n| n.done)"),
     },
 ];
 
@@ -305,6 +457,7 @@ pub fn judge(task: &Task, dir: &Path, answer: &str) -> Result<(), String> {
 /// What one run of a task did.
 pub struct Outcome {
     pub task: &'static str,
+    pub level: u8,
     pub verdict: Result<(), String>,
     pub seconds: f64,
     pub tools: usize,
@@ -369,6 +522,7 @@ pub fn run_task(task: &Task, dir: &Path, settings: &Settings, context: u64) -> O
     let _ = std::fs::write(dir.join("ANSWER.md"), &answer);
     Outcome {
         task: task.name,
+        level: task.level,
         verdict,
         seconds,
         tools: actions.len(),
@@ -380,14 +534,19 @@ pub fn run_task(task: &Task, dir: &Path, settings: &Settings, context: u64) -> O
 
 pub fn report(outcomes: &[Outcome], header: &str) -> String {
     let passed = outcomes.iter().filter(|o| o.verdict.is_ok()).count();
-    let mut out = format!("# Контрольные задачи агента\n\n{header}\n\nРешено: **{passed} из {}**\n\n| Задача | Итог | Время, с | Шагов | Ошибок шагов | Токенов | Почему |\n|---|---|---:|---:|---:|---:|---|\n", outcomes.len());
+    let by_level = |l: u8| {
+        let all = outcomes.iter().filter(|o| o.level == l).count();
+        let ok = outcomes.iter().filter(|o| o.level == l && o.verdict.is_ok()).count();
+        if all == 0 { String::new() } else { format!(" · уровень {l}: {ok} из {all}") }
+    };
+    let mut out = format!("# Контрольные задачи агента\n\n{header}\n\nРешено: **{passed} из {}**{}{}\n\n| Задача | Уровень | Итог | Время, с | Шагов | Ошибок шагов | Токенов | Почему |\n|---|---:|---|---:|---:|---:|---:|---|\n", outcomes.len(), by_level(1), by_level(2));
     for o in outcomes {
         let why = match (&o.verdict, &o.agent_error) {
             (Ok(()), _) => String::new(),
             (Err(e), Some(agent)) => format!("{e}; агент: {agent}"),
             (Err(e), None) => e.clone(),
         };
-        let _ = writeln!(out, "| {} | {} | {:.0} | {} | {} | {} | {} |", o.task, if o.verdict.is_ok() { "✅" } else { "❌" }, o.seconds, o.tools, o.failed_tools, o.output_tokens, why.replace('|', "\\|"));
+        let _ = writeln!(out, "| {} | {} | {} | {:.0} | {} | {} | {} | {} |", o.task, o.level, if o.verdict.is_ok() { "✅" } else { "❌" }, o.seconds, o.tools, o.failed_tools, o.output_tokens, why.replace('|', "\\|"));
     }
     out
 }
@@ -449,13 +608,14 @@ mod tests {
             _ => ThinkingLevel::Off,
         };
         let only: Vec<String> = std::env::var("LOCAI_EVAL_TASKS").unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        let level: Option<u8> = std::env::var("LOCAI_EVAL_LEVEL").ok().and_then(|v| v.parse().ok());
         let repeat: usize = std::env::var("LOCAI_EVAL_REPEAT").ok().and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
         let stamp = std::process::Command::new("powershell").args(["-NoProfile", "-Command", "Get-Date -Format yyyy-MM-dd_HH-mm"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_else(|_| "run".into());
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("build-cache").join("evals");
         let folder = base.join(&stamp);
         let mut outcomes = vec![];
         for round in 0..repeat {
-            for task in TASKS.iter().filter(|t| only.is_empty() || only.iter().any(|o| o == t.name)) {
+            for task in TASKS.iter().filter(|t| (only.is_empty() || only.iter().any(|o| o == t.name)) && level.is_none_or(|l| t.level == l)) {
                 let dir = folder.join(if repeat > 1 { format!("{}-{}", task.name, round + 1) } else { task.name.to_string() });
                 println!("… {}", task.name);
                 let outcome = run_task(task, &dir, &settings, context);
