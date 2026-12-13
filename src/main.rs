@@ -88,6 +88,15 @@ fn main() {
         message_box(&e);
     }
 }
+/// The window and taskbar icon, built into the exe (assets/app-icon.svg
+/// rendered at 256 px).
+fn window_icon() -> egui::IconData {
+    let image = image::load_from_memory(include_bytes!("../assets/app-icon-256.png"))
+        .map(|image| image.to_rgba8())
+        .unwrap_or_else(|_| image::RgbaImage::new(1, 1));
+    let (width, height) = image.dimensions();
+    egui::IconData { rgba: image.into_raw(), width, height }
+}
 fn run() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let root = strata_root(&exe).ok_or(
@@ -125,7 +134,8 @@ fn run() -> Result<(), String> {
             .with_title(window_title(None))
             .with_decorations(false)
             .with_inner_size([1180.0, 820.0])
-            .with_min_inner_size([800.0, 560.0]),
+            .with_min_inner_size([800.0, 560.0])
+            .with_icon(window_icon()),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
@@ -1198,6 +1208,12 @@ mod app_tests {
             agent_pending: None,
             connect_started: None,
         }
+    }
+    #[test]
+    fn window_icon_is_the_256_px_app_icon() {
+        let icon = super::window_icon();
+        assert_eq!((icon.width, icon.height, icon.rgba.len()), (256, 256, 256 * 256 * 4));
+        assert_eq!(icon.rgba[3], 0, "transparent corner");
     }
     #[test]
     fn clipboard_image_keeps_question_and_suppresses_alternate_text_format() {

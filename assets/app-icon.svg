@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- loc.ai app icon: the skull of the chat's model icon on a dark rounded
+     plate, with a spark for what the agent learns. Colours from the Strata
+     theme (theme.rs): plate #1a1a20 → #111115, frame #302e37, accent #e59978.
+     The skull follows ModelIcon::Skull in src/icons.rs: 24-unit grid,
+     unit = 16 px, (x, y) → (256 + 16x, 264 + 16y).
+     The exe and window icons are made from this file:
+     assets/app.ico and assets/app-icon-256.png. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d1d24"/>
+      <stop offset="1" stop-color="#111115"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="url(#bg)" stroke="#302e37" stroke-width="10"/>
+  <g stroke="#e59978" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <!-- Dome (radius 8.5 around (0, -1.5)), cheeks narrowing into the jaw. -->
+    <path d="M 120 240 A 136 136 0 0 1 392 240 L 392 304 L 344 352 L 344 408 L 168 408 L 168 352 L 120 304 Z"/>
+    <!-- Teeth. -->
+    <line x1="227" y1="375" x2="227" y2="408"/>
+    <line x1="285" y1="375" x2="285" y2="408"/>
+  </g>
+  <g fill="#e59978">
+    <ellipse cx="198" cy="272" rx="38" ry="42"/>
+    <ellipse cx="314" cy="272" rx="38" ry="42"/>
+    <path d="M 256 315 L 277 350 L 235 350 Z" stroke="#e59978" stroke-width="8" stroke-linejoin="round"/>
+  </g>
+  <!-- Spark by the temple. -->
+  <g stroke="#e59978" stroke-width="14" stroke-linecap="round">
+    <line x1="420" y1="72" x2="420" y2="128"/>
+    <line x1="392" y1="100" x2="448" y2="100"/>
+    <line x1="400" y1="80" x2="440" y2="120"/>
+    <line x1="440" y1="80" x2="400" y2="120"/>
+  </g>
+</svg>

@@ -23,6 +23,9 @@ in Russian with English translations in `src/en.json`.
 - `src/memory.rs` — what the agent learns from solutions that passed their
   check: lessons (`lessons.md`) and skills (`skills/*.md`, opened with the
   `read_skill` tool), in `.agent/` of the project and in the data folder.
+- `assets/` — the app icon: `app-icon.svg` is the source; `app.ico` (put
+  into the exe by `build.rs`) and `app-icon-256.png` (the window icon) are
+  rendered from it. Change all three together.
 - `src/code.rs` — code blocks and highlighting; `src/icons.rs` — drawn icons;
   `src/context.rs` — token estimates; `src/theme.rs` — palettes and sizes.
 
