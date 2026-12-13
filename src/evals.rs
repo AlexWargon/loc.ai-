@@ -259,7 +259,9 @@ fn copy_dir(from: &Path, to: &Path) {
         if path.is_dir() {
             copy_dir(&path, &to.join(entry.file_name()));
         } else {
-            std::fs::copy(&path, to.join(entry.file_name())).unwrap();
+            // Line endings as written, whatever git did on checkout.
+            let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+            std::fs::write(to.join(entry.file_name()), text).unwrap();
         }
     }
 }
@@ -405,6 +407,16 @@ mod tests {
         let mut names: Vec<&str> = TASKS.iter().map(|t| t.name).collect();
         names.dedup();
         assert_eq!(names.len(), TASKS.len(), "task names are unique");
+        // A checkout with Windows line endings must not change the result.
+        let crlf = scratch("crlf");
+        copy_dir(&template(), &crlf);
+        write(&crlf, "src/text.rs", &read(&crlf, "src/text.rs").replace('\n', "\r\n"));
+        let mut copy = crlf.clone();
+        copy.set_extension("copy");
+        copy_dir(&crlf, &copy);
+        assert!(!read(&copy, "src/text.rs").contains('\r'));
+        let _ = std::fs::remove_dir_all(crlf);
+        let _ = std::fs::remove_dir_all(copy);
         for task in TASKS {
             let dir = scratch(task.name);
             prepare(task, &dir);
