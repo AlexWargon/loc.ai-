@@ -423,7 +423,12 @@ impl App {
         if self.busy {
             return;
         }
-        let c = Chat::new();
+        let mut c = Chat::new();
+        // Inherit the agent project from the currently active chat so the
+        // user does not have to pick the same project again for every chat.
+        if let Some(active) = self.store.chats.iter().find(|ch| ch.id == self.store.active) {
+            c.agent.project = active.agent.project.clone();
+        }
         self.store.insert_chat(c);
         self.used = 0;
         self.stats = GenerationStats::default();
@@ -1707,5 +1712,30 @@ mod queue_tests {
         app.error = Some("boom".into());
         app.flush_queue(&ctx);
         assert_eq!(app.store.chats[0].queued.len(), 2);
+    }
+
+    #[test]
+    fn new_chat_inherits_project_from_active_chat() {
+        let mut app = app_tests::app();
+        // Set a project on the first (active) chat.
+        app.store.chats[0].agent.project = "/home/user/project".to_string();
+        let active_id = app.store.active;
+        // Create a new chat.
+        app.new_chat();
+        // The new chat should have inherited the project.
+        let new_chat = app.store.chats.iter().find(|c| c.id != active_id).unwrap();
+        assert_eq!(new_chat.agent.project, "/home/user/project");
+    }
+
+    #[test]
+    fn new_chat_without_active_chat_has_empty_project() {
+        let mut app = app_tests::app();
+        // Remove all chats so there's no active one.
+        app.store.chats.clear();
+        app.store.active = 0;
+        // Create a new chat.
+        app.new_chat();
+        // The new chat should have an empty project.
+        assert_eq!(app.store.chats[0].agent.project, "");
     }
 }

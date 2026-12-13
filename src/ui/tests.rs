@@ -1082,3 +1082,62 @@ mod baseline_probe {
         }
     }
 }
+
+#[cfg(test)]
+mod sidebar_tests {
+    use super::*;
+
+    fn chat(project: &str, title: &str, updated: u64, pinned: bool) -> crate::model::Chat {
+        let mut c = crate::model::Chat::new();
+        c.agent.project = project.into();
+        c.title = title.into();
+        c.updated = updated;
+        c.pinned = pinned;
+        c
+    }
+
+    #[test]
+    fn chats_are_grouped_by_project_newest_group_first() {
+        let chats = vec![
+            chat("D:/a", "A1", 100, false),
+            chat("D:/b", "B1", 150, false),
+            chat("D:/a", "A2", 200, false),
+            chat("", "None", 50, false),
+            chat("D:/a", "A pinned", 10, true),
+        ];
+        let groups = crate::ui::sidebar::chat_groups(&chats, "");
+        let shape: Vec<(&str, Vec<&str>)> = groups.iter().map(|(p, list)| (p.as_str(), list.iter().map(|c| c.title.as_str()).collect())).collect();
+        assert_eq!(shape, vec![("D:/a", vec!["A pinned", "A2", "A1"]), ("D:/b", vec!["B1"]), ("", vec!["None"])]);
+        let found = crate::ui::sidebar::chat_groups(&chats, "B1");
+        assert_eq!(found.len(), 1, "groups without a match are hidden");
+    }
+
+    /// Grouped rows sit inside a header; they must not push the docked
+    /// chat panel wider frame after frame.
+    #[test]
+    fn grouped_chat_list_keeps_the_panel_width() {
+        let mut app = crate::app_tests::app();
+        app.store.chats[0].agent.project = "D:/projects/alpha".into();
+        app.store.insert_chat(chat("D:/projects/beta", "A chat with a rather long title that gets truncated", 5, false));
+        app.store.insert_chat(chat("", "Loose chat", 3, false));
+        let ctx = crate::theme::test_context();
+        let mut widths = vec![];
+        for frame in 0..12 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 850.0))),
+                    time: Some(frame as f64 / 60.0),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.panel_container(ctx, layout::PanelKind::Chats, App::sidebar_contents);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.label("Chat");
+                    });
+                },
+            );
+            widths.push(app.store.layout.chats.width);
+        }
+        assert!((widths[3] - widths[11]).abs() < 2.0, "the chat panel grew: {widths:?}");
+    }
+}

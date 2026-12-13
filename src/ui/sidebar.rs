@@ -122,14 +122,10 @@ impl App {
             .auto_shrink([false, false])
             .max_height(ui.available_height().max(40.0))
             .show(ui, |ui| {
-                let mut ordered: Vec<_> = self.store.chats.iter().collect();
-                ordered
-                    .sort_by_key(|c| (std::cmp::Reverse(c.pinned), std::cmp::Reverse(c.updated)));
-                let row_width = ui.available_width();
-                for c in ordered {
-                    if !c.matches(&self.search) {
-                        continue;
-                    }
+                let busy = self.busy;
+                // One chat row; its width follows the space it is given, so
+                // rows inside a group never push the panel wider.
+                let mut row = |ui: &mut egui::Ui, c: &crate::model::Chat| {
                     ui.push_id(c.id, |ui| {
                         ui.horizontal(|ui| {
                             let title = format!(
@@ -143,9 +139,9 @@ impl App {
                                 },
                                 c.title
                             );
-                            let button_width = (row_width - 52.0).max(55.0);
+                            let button_width = (ui.available_width() - 40.0).max(55.0);
                             let r = ui
-                                .add_enabled_ui(!self.busy, |ui| {
+                                .add_enabled_ui(!busy, |ui| {
                                     ui.add_sized(
                                         [button_width, 37.0],
                                         egui::Button::new(
@@ -167,7 +163,7 @@ impl App {
                             if r.clicked() {
                                 chosen = Some(c.id);
                             }
-                            ui.add_enabled_ui(!self.busy, |ui| {
+                            ui.add_enabled_ui(!busy, |ui| {
                                 egui::containers::menu::MenuButton::from_button(
                                     egui::Button::new(
                                         RichText::new("⋯").size(19.0).color(colors.muted),
@@ -201,6 +197,37 @@ impl App {
                             });
                         });
                     });
+                };
+                let groups = chat_groups(&self.store.chats, &self.search);
+                // With one project (or none) a header would only take room.
+                if groups.len() < 2 {
+                    for c in groups.iter().flat_map(|(_, chats)| chats) {
+                        row(ui, c);
+                    }
+                    return;
+                }
+                for (project, chats) in &groups {
+                    let name = if project.is_empty() {
+                        tr("Без проекта").to_string()
+                    } else {
+                        std::path::Path::new(project)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| project.clone())
+                    };
+                    let group = egui::CollapsingHeader::new(
+                        RichText::new(name).size(theme::size::SMALL).color(colors.muted),
+                    )
+                    .id_salt(("chat-group", project.as_str()))
+                    .default_open(true)
+                    .show_unindented(ui, |ui| {
+                        for c in chats {
+                            row(ui, c);
+                        }
+                    });
+                    if !project.is_empty() {
+                        group.header_response.on_hover_text(project.as_str());
+                    }
                 }
             });
         if let Some(id) = chosen {
@@ -220,4 +247,21 @@ impl App {
             None => {}
         }
     }
+}
+
+/// Chats that match the search, grouped by agent project: groups by their
+/// latest chat, chats pinned first and then newest first.
+pub(crate) fn chat_groups<'a>(chats: &'a [crate::model::Chat], search: &str) -> Vec<(String, Vec<&'a crate::model::Chat>)> {
+    let mut groups: Vec<(String, Vec<&crate::model::Chat>)> = Vec::new();
+    for c in chats.iter().filter(|c| c.matches(search)) {
+        match groups.iter_mut().find(|(project, _)| *project == c.agent.project) {
+            Some((_, list)) => list.push(c),
+            None => groups.push((c.agent.project.clone(), vec![c])),
+        }
+    }
+    for (_, list) in &mut groups {
+        list.sort_by_key(|c| (std::cmp::Reverse(c.pinned), std::cmp::Reverse(c.updated)));
+    }
+    groups.sort_by_key(|(_, list)| std::cmp::Reverse(list.iter().map(|c| c.updated).max().unwrap_or(0)));
+    groups
 }

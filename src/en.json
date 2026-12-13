@@ -300,6 +300,7 @@
   "Только чтение": "Read only",
   "Выберите папку проекта": "Select project folder",
   "Выберите проект для работы агента": "Select a project for the agent",
+  "Без проекта": "No project",
   "Подтвердить действие": "Review action",
   "Изменения будут записаны только после подтверждения.": "Changes will be written only after you approve them.",
   "Команда выполняется с правами пользователя; папка проекта — рабочая директория.": "The command runs with your user permissions; the project folder is its working directory.",
