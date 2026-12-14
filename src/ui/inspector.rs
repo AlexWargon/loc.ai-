@@ -754,6 +754,12 @@ impl App {
             ),
         );
         if !self.stats.agent_steps.is_empty() {
+            if let Some((cached, total)) = self.stats.agent_cache() {
+                let ratio = cached as f64 * 100.0 / total as f64;
+                row(ui, tr("KV-кэш задачи"), &format!("{ratio:.1}%"));
+                ui.small(lformat!("{cached} из {total} входных токенов использованы повторно",
+                                  "{cached} of {total} input tokens reused"));
+            }
             disclosure(ui, "agent-timings", tr("Шаги агента"), |ui| {
                 let count = |n: Option<u64>| n.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
                 for (i, step) in self.stats.agent_steps.iter().enumerate() {

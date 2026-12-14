@@ -59,7 +59,7 @@ fn code(ui: &mut egui::Ui, text: &str, id: impl std::hash::Hash) {
 }
 /// Tools that only look at the project; successful runs of them in a row
 /// are folded into one step.
-const READS: [&str; 6] = ["read_files", "list_files", "read_file", "search_files", "file_outline", "read_skill"];
+const READS: [&str; 7] = ["find_symbol", "read_files", "list_files", "read_file", "search_files", "file_outline", "read_skill"];
 fn folds(action: &Action) -> bool {
     action.state == State::Done && READS.contains(&action.tool.as_str())
 }
@@ -84,7 +84,7 @@ pub fn subject(action: &Action) -> (String, String) {
             let name = args["name"].as_str().unwrap_or("").to_string();
             (name.clone(), args["file"].as_str().unwrap_or(&name).to_string())
         }
-        "search_files" => {
+        "find_symbol" | "search_files" => {
             let query = args["query"].as_str().unwrap_or("");
             (format!("«{query}»"), format!("«{query}» in {}", args["path"].as_str().unwrap_or(".")))
         }
@@ -225,7 +225,7 @@ fn details(ui: &mut egui::Ui, action: &Action, n: usize, busy: bool, undo: &mut 
             caption(ui, short.to_string(), if action.state == State::Failed { colors.danger } else { colors.muted });
         } else {
             let title = match action.tool.as_str() {
-                "search_files" => tr("результаты поиска"),
+                "find_symbol" | "search_files" => tr("результаты поиска"),
                 "list_files" => tr("файлы"),
                 "file_outline" => tr("структура"),
                 "read_skill" => tr("навык"),

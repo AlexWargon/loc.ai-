@@ -1,3 +1,4 @@
+mod project_index;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -119,6 +120,7 @@ impl Action {
             "list_files" => "Смотрит структуру",
             "read_file" => "Читает файл",
             "read_files" => "Читает файлы",
+            "find_symbol" => "Ищет символ в проекте",
             "file_outline" => "Смотрит оглавление файла",
             "read_skill" => "Открывает навык",
             "check" => "Проверяет сборку",
@@ -187,6 +189,12 @@ pub fn definitions(read_only: bool, skills: bool) -> Value {
             "List the declarations of a source file (functions, types, impls, classes, headings) with their line numbers. Use it on large files first, then read_file only the line ranges you need.",
             json!({"path":{"type":"string"}}),
             json!(["path"]),
+        ),
+        function(
+            "find_symbol",
+            "Find an exact class, method, type or function name across source files. Returns likely declarations and uses with line numbers. For Unity assembly dependencies give the full assembly name.",
+            json!({"query":{"type":"string","description":"One identifier, without parentheses, or assembly name"},"path":{"type":"string","description":"Optional project subdirectory"}}),
+            json!(["query"]),
         ),
         function(
             "search_files",
@@ -430,8 +438,12 @@ pub fn prepare(config: &Config, call: &Call, id: u64) -> Result<Action, String> 
             let a: List = serde_json::from_value(args).map_err(|e| e.to_string())?;
             scoped(&root, &a.path)?;
         }
-        "search_files" => {
+        "find_symbol" | "search_files" => {
             let a: Search = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if call.name == "find_symbol" && (a.query.len() > 192 || a.query.trim().is_empty()
+                || !a.query.chars().all(|c| c.is_alphanumeric() || matches!(c, '_'|'.'|'-'))) {
+                return Err("Pass one identifier or assembly name. For literal text use search_files.".into());
+            }
             if a.query.is_empty() {
                 return Err("Search query cannot be empty".into());
             }
@@ -952,6 +964,10 @@ pub fn execute(action: &Action, cancel: &Arc<AtomicBool>) -> Result<String, Stri
                 MAX_RESULT,
             ))
         }
+        "find_symbol" => {
+            let a: Search = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            project_index::find(&root, a.path.as_deref().unwrap_or("."), &a.query, cancel)
+        }
         "search_files" => {
             let a: Search = serde_json::from_value(value).map_err(|e| e.to_string())?;
             let query = a.query.to_lowercase();
@@ -1285,7 +1301,7 @@ pub mod tests {
             )
             .is_err()
         );
-        assert_eq!(definitions(true, false).as_array().unwrap().len(), 5);
+        assert_eq!(definitions(true, false).as_array().unwrap().len(), 6);
     }
     #[test]
     fn command_results_follow_the_program_not_stderr_noise() {

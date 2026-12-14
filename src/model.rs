@@ -386,6 +386,21 @@ pub struct RequestTiming {
     pub rate: Option<f64>,
 }
 impl GenerationStats {
+    /// Count only requests that reported both numbers; a missing measurement
+    /// is different from a measured cache miss.
+    pub fn agent_cache(&self) -> Option<(u64, u64)> {
+        let mut totals = (0u64, 0u64);
+        for r in self.agent_steps.iter().filter_map(|s| s.request.as_ref()) {
+            if let (Some(input), Some(reused)) = (r.input, r.cached) {
+                if reused <= input {
+                    totals.0 += reused;
+                    totals.1 += input;
+                }
+            }
+        }
+        (totals.1 > 0).then_some(totals)
+    }
+
     pub fn merge(&mut self, other: &Self) {
         if !other.agent_steps.is_empty() {
             self.agent_steps.clone_from(&other.agent_steps);
