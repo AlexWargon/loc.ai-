@@ -11,6 +11,28 @@ mod conversation;
 pub(crate) use inspector::*;
 pub(crate) use composer::*;
 
+// Pass a directory to the shell as a single UTF-16 path, without Explorer's
+// command-line parser (which can fall back to Documents on mixed separators).
+fn shell_folder(path: &std::path::Path) -> std::io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    let path = std::fs::canonicalize(path)?;
+    if !path.is_dir() {
+        return Err(std::io::ErrorKind::NotADirectory.into());
+    }
+    let path = crate::agent_tools::command_root(&path);
+    Ok(path.as_os_str().encode_wide().chain([0]).collect())
+}
+
+fn open_folder(path: &std::path::Path) -> std::io::Result<()> {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let folder = shell_folder(path)?;
+    let result = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), windows_sys::w!("open"), folder.as_ptr(),
+            std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
+    } as isize;
+    if result > 32 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(result as i32)) }
+}
+
 pub(crate) fn section(ui: &mut egui::Ui, title: &str) {
     let colors = theme::current(ui.ctx());
     ui.add_space(17.0);
@@ -312,6 +334,7 @@ impl eframe::App for App {
         self.conversation(ctx);
         self.window_resize(ctx);
         self.chat_dialogs(ctx);
+        self.downloads.show(ctx, &self.root, self.store.settings.theme.palette(), self.busy || self.connecting || self.ready);
         self.agent_confirmation(ctx);
         self.panel_drop_overlay(ctx);
         if !viewing_image && self.image_viewer.is_open() {
@@ -325,7 +348,7 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         if self.busy || self.connecting || self.dirty || self.attachments_loading > 0 {
-            ctx.request_repaint_after(Duration::from_millis(150));
+            crate::motion::schedule(ctx, 150);
         }
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

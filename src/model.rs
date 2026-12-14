@@ -109,6 +109,18 @@ impl Message {
             _ => self.blocks.push(ReplyBlock::Text(start..end)),
         }
     }
+    /// A streamed draft rejected by the agent must not survive as a successful answer.
+    pub fn retract_draft(&mut self, suffix: &str) {
+        if suffix.is_empty() || !self.content.ends_with(suffix) { return; }
+        let end = self.content.len() - suffix.len();
+        self.content.truncate(end);
+        self.blocks.retain_mut(|block| {
+            if let ReplyBlock::Text(r) = block {
+                r.end = r.end.min(end);
+                r.start < r.end
+            } else { true }
+        });
+    }
     pub fn append_thinking(&mut self, chunk: &str) {
         if chunk.is_empty() { return; }
         let start = self.reasoning.len();
@@ -689,6 +701,18 @@ mod tests {
         assert!(s.model_settings.is_empty());
         assert_eq!(s.settings.idle_unload_minutes, 0);
         assert!(!s.settings.unload_on_exit);
+    }
+    #[test]
+    fn rejected_draft_leaves_earlier_text_and_valid_ranges() {
+        let mut m = Message::new("assistant", String::new());
+        m.append_text("Проверяю");
+        m.append_text("\n\nЛожный");
+        m.append_thinking("a");
+        m.append_text(" ответ");
+        m.retract_draft("\n\nЛожный ответ");
+        m.append_text(" результат");
+        assert_eq!(m.content, "Проверяю результат");
+        assert_eq!(m.reply_blocks().as_ref(), m.blocks.as_slice());
     }
     #[test]
     fn missing_or_invalid_reply_order_preserves_all_content() {

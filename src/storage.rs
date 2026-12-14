@@ -24,11 +24,18 @@ struct Index {
     layout: Layout,
     window: WindowState,
 }
-fn chat_path(path: &Path, id: u64, deleted: bool) -> PathBuf {
+fn chat_dir(path: &Path, deleted: bool) -> PathBuf {
     path.parent()
         .unwrap_or(Path::new("."))
         .join(if deleted { "trash" } else { "chats" })
-        .join(format!("{id}.json"))
+}
+pub(crate) fn ensure_chats_dir(path: &Path) -> std::io::Result<PathBuf> {
+    let dir = chat_dir(path, false);
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+fn chat_path(path: &Path, id: u64, deleted: bool) -> PathBuf {
+    chat_dir(path, deleted).join(format!("{id}.json"))
 }
 fn validate_ids(store: &Store) -> Result<(), String> {
     let mut ids = BTreeSet::new();
@@ -148,6 +155,47 @@ pub fn load(path: &Path) -> Result<Store, String> {
         _ => Err("Неизвестная версия файла истории; файл оставлен без изменений".into()),
     }
 }
+fn index_for(store: &Store) -> Index {
+    Index {
+        version: 2,
+        chats: store.chats.iter().map(|c| c.id).collect(),
+        trash: store.trash.iter().map(|c| c.id).collect(),
+        active: store.active,
+        settings: store.settings.clone(),
+        model_settings: store.model_settings.clone(),
+        layout: store.layout.clone(),
+        window: store.window.clone(),
+    }
+}
+
+/// Periodic saves take a snapshot of only the mutable chats. Membership
+/// changes, migrations, and explicit saves still use the full transaction.
+pub struct Autosave {
+    index: Index,
+    chats: Vec<Chat>,
+}
+impl Autosave {
+    pub fn snapshot(store: &Store, reply_chat: u64) -> Self {
+        Self {
+            index: index_for(store),
+            chats: store.chats.iter().filter(|c| c.id == store.active || c.id == reply_chat)
+                .cloned().collect(),
+        }
+    }
+    pub fn write(self, path: &Path) -> Result<(), String> {
+        let old: Index = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        if old.version != 2 || old.chats != self.index.chats || old.trash != self.index.trash {
+            return Err("Chat index changed during autosave".into());
+        }
+        for chat in self.chats {
+            let data = serde_json::to_vec_pretty(&chat).map_err(|e| e.to_string())?;
+            atomic_write(&chat_path(path, chat.id, false), &data)?;
+        }
+        atomic_write(path, &serde_json::to_vec_pretty(&self.index).map_err(|e| e.to_string())?)
+    }
+}
+
 pub fn save(store: &Store, path: &Path) -> Result<(), String> {
     validate_ids(store)?;
     // Also protect callers saving a legacy store without explicitly loading it.
@@ -169,7 +217,7 @@ pub fn save(store: &Store, path: &Path) -> Result<(), String> {
         Err(e) => return Err(e.to_string()),
     }
     let root = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(root.join("chats")).map_err(|e| e.to_string())?;
+    ensure_chats_dir(path).map_err(|e| e.to_string())?;
     fs::create_dir_all(root.join("trash")).map_err(|e| e.to_string())?;
     for (chats, deleted) in [(&store.chats, false), (&store.trash, true)] {
         for chat in chats {
@@ -179,16 +227,7 @@ pub fn save(store: &Store, path: &Path) -> Result<(), String> {
             )?;
         }
     }
-    let index = Index {
-        version: 2,
-        chats: store.chats.iter().map(|c| c.id).collect(),
-        trash: store.trash.iter().map(|c| c.id).collect(),
-        active: store.active,
-        settings: store.settings.clone(),
-        model_settings: store.model_settings.clone(),
-        layout: store.layout.clone(),
-        window: store.window.clone(),
-    };
+    let index = index_for(store);
     // Commit membership only after every referenced file exists. Deletion and
     // restore keep the old copy until this atomic index replacement succeeds.
     atomic_write(
@@ -252,6 +291,34 @@ mod tests {
         store.settings.system_prompt = "Инструкция".into();
         store.layout.inspector.width = 350.0;
         store
+    }
+    #[test]
+    fn autosave_only_snapshots_active_and_pending_reply() {
+        let temp = Temp::new("autosave");
+        let mut store = Store::new();
+        let reply = store.active;
+        store.insert_chat(Chat::new());
+        store.insert_chat(Chat::new());
+        save(&store, &temp.0).unwrap();
+        store.chats[0].draft = "changed".into();
+        store.chats[2].draft = "reply".into();
+        let snapshot = Autosave::snapshot(&store, reply);
+        assert_eq!(snapshot.chats.len(), 2);
+        snapshot.write(&temp.0).unwrap();
+        let restored = load(&temp.0).unwrap();
+        assert_eq!(restored.chats[0].draft, "changed");
+        assert_eq!(restored.chats[2].draft, "reply");
+        store.delete_chat(reply);
+        assert!(Autosave::snapshot(&store, reply).write(&temp.0).is_err());
+        assert_eq!(load(&temp.0).unwrap().chats.len(), 3);
+    }
+    #[test]
+    fn folder_button_targets_active_chats_even_before_first_save() {
+        let temp = Temp::new("folder");
+        let dir = ensure_chats_dir(&temp.0).unwrap();
+        assert!(dir.is_dir());
+        assert_eq!(dir.join("7.json"), chat_path(&temp.0, 7, false));
+        assert_ne!(dir.join("7.json"), chat_path(&temp.0, 7, true));
     }
     #[test]
     fn migrates_full_history_to_individual_files_and_keeps_exact_backup() {

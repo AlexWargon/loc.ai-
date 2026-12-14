@@ -80,7 +80,7 @@ pub(crate) fn reasoning_block(ui: &mut egui::Ui, id: egui::Id, text: &str, think
             let header = ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
-                let glow = if thinking_now { 0.45 + 0.55 * crate::motion::pulse(ui.ctx(), 1.6) } else { 1.0 };
+                let glow = if thinking_now && ui.is_rect_visible(dot) { 0.45 + 0.55 * crate::motion::pulse(ui.ctx(), 1.6) } else { 1.0 };
                 if thinking_now {
                     ui.painter().circle_filled(dot.center(), 4.0, colors.accent.gamma_multiply(glow));
                 } else {

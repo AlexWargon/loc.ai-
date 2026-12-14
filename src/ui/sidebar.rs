@@ -65,6 +65,10 @@ impl App {
             self.new_chat();
         }
         ui.add_space(5.0);
+        if ui.add_sized([width, 30.0], egui::Button::new(tr("↓  Загрузки моделей")).truncate()).clicked() {
+            self.downloads.open();
+        }
+        ui.add_space(5.0);
         ui.add(
             egui::TextEdit::singleline(&mut self.search)
                 .hint_text(if width < 240.0 {tr("Поиск по чатам")} else {tr("Поиск по чатам и сообщениям")})
@@ -73,7 +77,19 @@ impl App {
                 .desired_width(f32::INFINITY),
         );
         ui.add_space(8.0);
-        ui.label(RichText::new(tr("Проекты").to_uppercase()).size(theme::size::CAPTION).color(colors.muted));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr("Проекты").to_uppercase()).size(theme::size::CAPTION).color(colors.muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                use super::header::{header_icon, HeaderIcon};
+                if header_icon(ui, HeaderIcon::Folder, tr("Открыть папку с чатами")).clicked() {
+                    let result = crate::storage::ensure_chats_dir(&self.data_file)
+                        .and_then(|dir| open_folder(&dir));
+                    if let Err(e) = result {
+                        self.error = Some(lformat!("Не удалось открыть папку с чатами: {e}", "Could not open chats folder: {e}"));
+                    }
+                }
+            });
+        });
         ui.add_space(3.0);
         let row_height = 25.0 + 1.5 * self.store.settings.density.gap();
         let active = self.store.active;

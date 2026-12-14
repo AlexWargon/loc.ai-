@@ -73,7 +73,7 @@ pub fn subject(action: &Action) -> (String, String) {
                 .filter_map(|file| file["path"].as_str()).collect::<Vec<_>>();
             (paths.join(", "), paths.join("\n"))
         }
-        "run_command" => {
+        "run_command" | "run_and_capture" => {
             let command = args["command"].as_str().unwrap_or("").trim().to_string();
             let first = command.lines().next().unwrap_or("");
             let short: String = first.chars().take(60).collect();
@@ -104,6 +104,7 @@ fn status_icon(ui: &mut egui::Ui, state: State) {
     let colors = theme::current(ui.ctx());
     let danger = ui.visuals().error_fg_color;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+    if !ui.is_rect_visible(rect) { return; }
     let c = rect.center();
     let p = ui.painter();
     let color = match state {
@@ -201,7 +202,7 @@ fn details(ui: &mut egui::Ui, action: &Action, n: usize, busy: bool, undo: &mut 
                 result_shown = true;
             }
         }
-        "run_command" => {
+        "run_command" | "run_and_capture" => {
             let command = action.arguments["command"].as_str().unwrap_or("");
             let font = egui::FontId::monospace(size);
             let mut job = egui::text::LayoutJob::default();
@@ -266,7 +267,7 @@ impl Phase {
             _ if folds(a) => Some(Self::Explore),
             "edit_file" | "create_file" => Some(Self::Edit),
             "check" => Some(Self::Verify),
-            "run_command" => {
+            "run_command" | "run_and_capture" => {
                 let mut words = a.arguments["command"].as_str().unwrap_or("").split_whitespace();
                 let verify = matches!((words.next(), words.next()),
                     (Some("cargo" | "dotnet"), Some("test" | "check" | "build" | "clippy"))
@@ -671,6 +672,9 @@ impl App {
                 crate::code::panel(ui,egui::Id::new(("approval-diff",request,action.id)),action.arguments["path"].as_str().unwrap_or(""),|ui|crate::agent_changes::counts(ui,added,removed,&p),None,Some(420.0),crate::agent_changes::diff_job(&change,&p,theme::size::SMALL));
             }else{
                 ui.label(tr("Команда выполняется с правами пользователя; папка проекта — рабочая директория."));
+                if action.tool == "run_and_capture" {
+                    ui.label(tr("После запуска loc.ai передаст один снимок окна этой команды модели Vision и остановит тестовый процесс. Снимок не сохраняется в чате."));
+                }
                 code(ui,action.arguments["command"].as_str().unwrap_or(""),("approval-command",request,action.id));
             }
             ui.add_space(8.0);

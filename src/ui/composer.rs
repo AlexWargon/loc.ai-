@@ -424,7 +424,7 @@ impl App {
                             }
                             ui.add_space(8.0);
                         }
-                        if self.attachments_loading>0 {ui.horizontal(|ui|{ui.spinner();ui.label(RichText::new(tr("Читаю файлы…")).size(theme::size::SMALL).color(colors.muted));});}
+                        if self.attachments_loading>0 {ui.horizontal(|ui|{crate::motion::dots(ui, colors.accent, 14.);ui.label(RichText::new(tr("Читаю файлы…")).size(theme::size::SMALL).color(colors.muted));});}
                         ui.horizontal_top(|ui| {
                             let input = ui.add(
                                 egui::TextEdit::multiline(&mut self.store.chats[i].draft)

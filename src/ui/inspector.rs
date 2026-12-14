@@ -275,6 +275,7 @@ impl App {
                     ui.separator();
                     section(ui,tr("Модель"));
                     self.model_picker(ui,ctx);
+                    if ui.link(tr("Загрузки моделей")).clicked() { self.downloads.open(); }
                     disclosure(ui,"generation-options",tr("Параметры генерации"),|ui| {
                     ui.add_space(15.0);row(ui,"Temperature",&format!("{:.2}",self.store.settings.temperature));
                     changed|=num_slider(ui,&mut self.store.settings.temperature,0.0..=1.5,0.01).changed();
@@ -403,7 +404,11 @@ impl App {
                         ui.add_space(8.0);
                         disclosure(ui, "storage-settings", tr("Хранение и подключение"), |ui| {
                         ui.label(RichText::new(tr("История сохраняется на этом ПК автоматически.")).size(theme::size::SMALL).color(colors.muted));
-                        if ui.button(tr("Открыть папку истории")).clicked(){let _=std::process::Command::new("explorer.exe").arg(self.root.join("runtime/native-gui")).spawn();}
+                        if ui.button(tr("Открыть папку истории")).clicked() {
+                            if let Err(e) = open_folder(self.data_file.parent().unwrap_or(&self.root)) {
+                                self.error = Some(lformat!("Не удалось открыть папку истории: {e}", "Could not open history folder: {e}"));
+                            }
+                        }
                         if ui.add_enabled(!self.busy&&!self.connecting,egui::Button::new(tr("Переподключиться"))).clicked(){self.connect(ctx);}
 
                         ui.label(RichText::new(if self.store.settings.unload_on_exit {tr("При закрытии модель будет выгружена.")} else {tr("Закрытие окна оставляет модель в памяти.")}).size(theme::size::SMALL).color(colors.muted));
@@ -703,9 +708,10 @@ impl App {
         use std::hash::{Hash, Hasher};
         let chat = &self.store.chats[self.index()];
         let agent = chat.agent.enabled;
+        let vision = self.active_model.as_ref().is_some_and(|m| m.vision);
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (self.store.active, chat.messages.len(), chat.window_start, self.context, self.store.settings.max_tokens).hash(&mut h);
-        (self.store.settings.system_prompt.len(), agent, chat.agent.read_only, chat.token_scale.to_bits()).hash(&mut h);
+        (self.store.settings.system_prompt.len(), agent, vision, chat.agent.read_only, chat.token_scale.to_bits()).hash(&mut h);
         if let Some(m) = chat.messages.last() {
             (m.content.len(), m.agent_wire.len(), m.attachments.len()).hash(&mut h);
         }
@@ -713,7 +719,7 @@ impl App {
         if let Some(b) = ctx.data(|d| d.get_temp::<std::sync::Arc<crate::context::Breakdown>>(id)) {
             return if agent {agent_window((*b).clone(),chat.last_tokens.max(self.used))} else {(*b).clone()};
         }
-        let tools = agent.then(|| crate::agent_tools::definitions(chat.agent.read_only, false).to_string());
+        let tools = agent.then(|| crate::agent_tools::definitions(chat.agent.read_only, false, vision).to_string());
         let b = crate::context::breakdown(
             &self.store.settings.system_prompt,
             tools.as_deref(),

@@ -7,6 +7,7 @@ mod agent_tools;
 mod agent_ui;
 mod attachments;
 mod backends;
+mod downloads;
 mod clipboard;
 mod clock;
 mod color_emoji;
@@ -244,6 +245,8 @@ struct App {
     settings_open: bool,
     dirty: bool,
     last_save: Instant,
+    downloads: downloads::Manager,
+    autosave: Option<std::thread::JoinHandle<Result<(), String>>>,
     focus_input: bool,
     search: String,
     panel_drag: Option<layout::PanelKind>,
@@ -379,6 +382,8 @@ impl App {
             settings_open: false,
             dirty: recovered,
             last_save: Instant::now(),
+            downloads: Default::default(),
+            autosave: None,
             focus_input: true,
             search: String::new(),
             panel_drag: None,
@@ -411,7 +416,34 @@ impl App {
             .position(|c| c.id == self.store.active)
             .unwrap_or(0)
     }
+    fn finish_autosave(&mut self) {
+        if let Some(worker) = self.autosave.take() {
+            if !matches!(worker.join(), Ok(Ok(()))) {
+                // Retry from current state; full save also handles legacy files.
+                self.persist();
+            }
+        }
+    }
+    fn autosave(&mut self, ctx: &egui::Context) {
+        if self.autosave.is_some() { return; }
+        if !self.data_file.is_file() {
+            self.persist();
+            return;
+        }
+        let data = storage::Autosave::snapshot(&self.store, self.reply_chat);
+        let path = self.data_file.clone();
+        let ctx = ctx.clone();
+        self.autosave = Some(std::thread::spawn(move || {
+            let result = data.write(&path);
+            if result.is_err() { ctx.request_repaint(); }
+            result
+        }));
+        self.dirty = false;
+        self.last_save = Instant::now();
+    }
     fn persist(&mut self) {
+        // A stale periodic write must never overwrite a newer save or deletion.
+        if let Some(worker) = self.autosave.take() { let _ = worker.join(); }
         if let Err(e) = self.store.save(&self.data_file) {
             self.error = Some(format!("Не удалось сохранить историю: {e}"));
         } else {
@@ -860,6 +892,9 @@ impl App {
         attachments::start_clipboard(self.store.active, image, self.tx.clone(), ctx.clone());
     }
     fn poll(&mut self, ctx: &egui::Context) {
+        if self.autosave.as_ref().is_some_and(|worker| worker.is_finished()) {
+            self.finish_autosave();
+        }
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 Event::AgentPhase(id, state) => {
@@ -870,6 +905,15 @@ impl App {
                         }
                         self.reply_state = state;
                         self.status = state.label().into();
+                    }
+                }
+                Event::RetractDraft(id, suffix) => {
+                    if self.busy && self.request_id == id {
+                        let i = self.index();
+                        if let Some(m) = self.store.chats[i].messages.last_mut().filter(|m| m.role == "assistant") {
+                            m.retract_draft(&suffix);
+                            self.dirty = true;
+                        }
                     }
                 }
                 Event::AgentAction(id, action) => {
@@ -1117,7 +1161,7 @@ impl App {
             && self.last_save.elapsed() > Duration::from_secs(1)
             && !ctx.input(|i| i.pointer.any_down())
         {
-            self.persist();
+            self.autosave(ctx);
         }
     }
     fn import(&mut self) {
@@ -1197,6 +1241,8 @@ mod app_tests {
             settings_open: false,
             dirty: false,
             last_save: Instant::now(),
+            downloads: Default::default(),
+            autosave: None,
             focus_input: false,
             search: String::new(),
             panel_drag: None,

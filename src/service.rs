@@ -18,6 +18,7 @@ pub const URL: &str = "http://127.0.0.1:8081";
 pub const MODEL: &str = "qwen4-35b-a3b-custom-heretic-v2-iq4-xs-chat";
 pub enum Event {
     AgentPhase(u64, crate::reply_state::ReplyState),
+    RetractDraft(u64, String),
     AgentAction(u64, crate::agent_tools::Action),
     AgentWireAppend(u64, Vec<Value>),
     AgentApproval(crate::agent::Pending),
@@ -63,8 +64,12 @@ pub(crate) fn runtime(root: &Path, action: &str) -> Command {
     if action == "start" {
         c.args(["--wait", "600"]);
     }
-    c.args(["--output", "json"])
-        .current_dir(root)
+    c.args(["--output", "json"]);
+    strata_env(&mut c, root);
+    c
+}
+pub(crate) fn strata_env(c: &mut Command, root: &Path) {
+    c.current_dir(root)
         .creation_flags(0x08000000)
         .stdin(Stdio::null());
     for (key, rel) in [
@@ -78,7 +83,6 @@ pub(crate) fn runtime(root: &Path, action: &str) -> Command {
         c.env(key, root.join(rel));
     }
     c.env("PYTHONUTF8", "1").env("PYTHONNOUSERSITE", "1");
-    c
 }
 pub(crate) fn notify(tx: &Sender<Event>, ctx: &eframe::egui::Context, e: Event) {
     // Coalesce streaming updates into one frame instead of repainting for
@@ -86,7 +90,7 @@ pub(crate) fn notify(tx: &Sender<Event>, ctx: &eframe::egui::Context, e: Event) 
     let streaming = matches!(&e, Event::Chunk(_) | Event::Reasoning(_) | Event::Stats(_, _, false));
     let _ = tx.send(e);
     if streaming {
-        ctx.request_repaint_after(Duration::from_millis(33));
+        crate::motion::next_frame(ctx);
     } else {
         ctx.request_repaint();
     }

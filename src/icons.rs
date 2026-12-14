@@ -1,5 +1,4 @@
 use eframe::egui::{self, Color32};
-use std::time::Duration;
 
 use super::theme;
 
@@ -169,9 +168,10 @@ pub fn model_icon(ui: &mut egui::Ui, size: f32, icon: ModelIcon, live: bool) {
     let ctx = ui.ctx().clone();
     let colors = theme::current(&ctx);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    let animated = live && crate::motion::enabled(&ctx);
+    if !ui.is_rect_visible(rect) { return; }
+    let animated = live && crate::motion::enabled(&ctx) && crate::motion::foreground(&ctx);
     if animated {
-        ctx.request_repaint_after(Duration::from_millis(83));
+        crate::motion::schedule(&ctx, 83);
     }
     // Time quantised to 12 fps, so the motion steps instead of sliding.
     let t = if animated { (ctx.input(|i| i.time) as f32 * 12.0).floor() / 12.0 } else { 0.0 };

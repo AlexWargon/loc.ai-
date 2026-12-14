@@ -1,4 +1,5 @@
 mod project_index;
+mod capture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -126,6 +127,7 @@ impl Action {
             "check" => "Проверяет сборку",
             "search_files" => "Ищет в проекте",
             "edit_file" => "Редактирует файл",
+            "run_and_capture" => "Снимает окно приложения",
             "run_command" => "Запускает команду",
             other => other,
         }
@@ -133,6 +135,7 @@ impl Action {
     /// Whether the user is asked before this action runs.
     pub fn asks_user(&self, auto_approve: bool) -> bool {
         match self.tool.as_str() {
+            "run_and_capture" => true,
             "edit_file" => !auto_approve,
             "run_command" => {
                 !auto_approve || risky_command(self.arguments["command"].as_str().unwrap_or(""))
@@ -141,7 +144,7 @@ impl Action {
         }
     }
     pub fn needs_approval(&self) -> bool {
-        matches!(self.tool.as_str(), "edit_file" | "run_command")
+        matches!(self.tool.as_str(), "edit_file" | "run_command" | "run_and_capture")
     }
 }
 pub fn recover_interrupted(actions: &mut [Action]) -> bool {
@@ -163,7 +166,7 @@ pub struct Call {
     pub arguments: String,
 }
 
-pub fn definitions(read_only: bool, skills: bool) -> Value {
+pub fn definitions(read_only: bool, skills: bool, vision: bool) -> Value {
     let function = |name: &str, description: &str, properties: Value, required: Value| json!({"type":"function","function":{"name":name,"description":description,"parameters":{"type":"object","properties":properties,"required":required,"additionalProperties":false}}});
     let mut tools = vec![
         function(
@@ -212,6 +215,12 @@ pub fn definitions(read_only: bool, skills: bool) -> Value {
         ));
     }
     if !read_only {
+        if vision {
+            tools.push(function("run_and_capture",
+                "Verify a visible game or GUI: launch a foreground PowerShell command in the project, capture one client frame of its largest window for Vision, then stop the test process tree. Requires approval. Do not use on an existing session. Inspect the returned image before claiming visual success.",
+                json!({"command":{"type":"string"},"delay_seconds":{"type":"integer","minimum":1,"maximum":60}}),
+                json!(["command"])));
+        }
         tools.extend([
         function("edit_file","Change an EXISTING file: replace old_text, which must occur exactly once, with new_text. Read the lines first and copy old_text exactly. For a file that does not exist yet use create_file.",json!({"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}}),json!(["path","old_text","new_text"])),
         function("create_file","Create a NEW file with the given full content (folders are created as needed). Fails if the file already exists: change existing files with edit_file.",json!({"path":{"type":"string"},"content":{"type":"string"}}),json!(["path","content"])),
@@ -227,6 +236,24 @@ pub fn project(path: &str) -> Result<PathBuf, String> {
         return Err("Select a project directory".into());
     }
     Ok(root)
+}
+/// Keep verbatim canonical paths for containment checks. Child programs
+/// (notably Panda3D) may fail even on ordinary files with a verbatim cwd.
+pub fn command_root(root: &Path) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let wide: Vec<_> = root.as_os_str().encode_wide().collect();
+    if wide.len() >= 248 { return root.to_owned(); }
+    let prefix = match root.components().next() {
+        Some(Component::Prefix(p)) => p.kind(),
+        _ => return root.to_owned(),
+    };
+    let normal = match prefix {
+        std::path::Prefix::VerbatimDisk(_) => wide[4..].to_vec(),
+        std::path::Prefix::VerbatimUNC(..) => r"\\".encode_utf16().chain(wide[8..].iter().copied()).collect(),
+        _ => return root.to_owned(),
+    };
+    let path = PathBuf::from(std::ffi::OsString::from_wide(&normal));
+    if fs::canonicalize(&path).as_deref().ok() == Some(root) { path } else { root.to_owned() }
 }
 fn scoped(root: &Path, path: &str) -> Result<PathBuf, String> {
     let relative = Path::new(path);
@@ -284,6 +311,12 @@ struct Edit {
     path: String,
     old_text: String,
     new_text: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaptureRun {
+    command: String,
+    delay_seconds: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -402,6 +435,13 @@ pub fn prepare(config: &Config, call: &Call, id: u64) -> Result<Action, String> 
             });
             if action.after.as_ref().unwrap().len() > MAX_EDIT {
                 return Err("Edited file would exceed 512 KiB".into());
+            }
+        }
+        "run_and_capture" => {
+            let run: CaptureRun = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if run.command.trim().is_empty() || run.command.len() > 8000
+                || !(1..=60).contains(&run.delay_seconds.unwrap_or(4)) {
+                return Err("Provide a command and a capture delay of 1–60 seconds".into());
             }
         }
         "run_command" => {
@@ -666,6 +706,19 @@ fn drain(mut pipe: impl Read, shared: Arc<std::sync::Mutex<Vec<u8>>>) {
     }
 }
 fn command(root: &Path, run: Run, cancel: &Arc<AtomicBool>) -> Result<String, String> {
+    supervised(root, run, cancel, None)
+}
+
+pub fn run_and_capture(action: &Action, cancel: &Arc<AtomicBool>, frame: &mut Option<String>) -> Result<String, String> {
+    let root = project(&action.project)?;
+    let capture: CaptureRun = serde_json::from_value(action.arguments.clone()).map_err(|e| e.to_string())?;
+    let delay = capture.delay_seconds.unwrap_or(4).clamp(1, 60);
+    let run = Run { command: capture.command, timeout_seconds: Some(delay + 10) };
+    supervised(&root, run, cancel, Some((Duration::from_secs(delay), frame)))
+}
+
+fn supervised(root: &Path, run: Run, cancel: &Arc<AtomicBool>, mut capture: Option<(Duration, &mut Option<String>)>) -> Result<String, String> {
+    let root = command_root(root);
     let job = Job::new()?;
     let mut child = Command::new("powershell.exe")
         .args([
@@ -674,8 +727,8 @@ fn command(root: &Path, run: Run, cancel: &Arc<AtomicBool>) -> Result<String, St
             "-Command",
             &command_script(&run.command),
         ])
-        .current_dir(root)
-        .envs(cargo_env(root))
+        .current_dir(&root)
+        .envs(cargo_env(&root))
         .creation_flags(0x08000000)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -718,10 +771,31 @@ fn command(root: &Path, run: Run, cancel: &Arc<AtomicBool>) -> Result<String, St
             );
         }
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            if capture.is_some() {
+                break (format!("App exited before screenshot (code {}). No image.", status.code().unwrap_or(-1)), false);
+            }
             break (
                 format!("Exit code: {}", status.code().unwrap_or(-1)),
                 status.success(),
             );
+        }
+        if let Some((delay, slot)) = capture.as_mut() {
+            if started.elapsed() >= *delay {
+                match capture::window(&job, cancel) {
+                    Ok(Some((url, note))) => {
+                        **slot = Some(url);
+                        job.terminate();
+                        let _ = child.wait();
+                        break (note, true);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        job.terminate();
+                        let _ = child.wait();
+                        break (format!("Screenshot failed: {e}"), false);
+                    }
+                }
+            }
         }
         std::thread::sleep(Duration::from_millis(50));
     };
@@ -1259,7 +1333,7 @@ pub mod tests {
         assert!(exists.contains("edit_file"), "{exists}");
         let wrong = prepare(&f.config, &call("edit_file", json!({"path":"a.txt","old_text":"zero","new_text":"y"})), 4).err().unwrap();
         assert!(wrong.contains("not found in a.txt"), "{wrong}");
-        assert!(definitions(true, false).to_string().find("create_file").is_none());
+        assert!(definitions(true, false, false).to_string().find("create_file").is_none());
     }
     #[test]
     fn creates_and_undoes_new_file_and_enforces_read_only_and_unique_match() {
@@ -1301,7 +1375,7 @@ pub mod tests {
             )
             .is_err()
         );
-        assert_eq!(definitions(true, false).as_array().unwrap().len(), 6);
+        assert_eq!(definitions(true, false, false).as_array().unwrap().len(), 6);
     }
     #[test]
     fn command_results_follow_the_program_not_stderr_noise() {
@@ -1380,6 +1454,64 @@ pub mod tests {
         assert!(found.contains("1 matches") && found.contains("a.rs:1:"), "{found}");
         assert!(!found.contains("b.rs"));
     }
+    #[test]
+    fn child_cwd_is_normal_but_project_scope_stays_canonical() {
+        let f = Fixture::new();
+        let root = project(&f.config.project).unwrap();
+        let path = command_root(&root);
+        assert!(!path.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(fs::canonicalize(&path).unwrap(), root);
+        assert!(scoped(&root, "../escape").is_err());
+        let output = command(&root, Run {
+            command: "[Environment]::CurrentDirectory; (Get-Location).Path".into(),
+            timeout_seconds: Some(10),
+        }, &Arc::new(AtomicBool::new(false))).unwrap();
+        assert!(!output.contains(r"\\?\"), "{output}");
+        assert!(output.contains(path.to_str().unwrap()), "{output}");
+    }
+
+    #[test]
+    fn capture_requires_vision_write_mode_and_explicit_approval() {
+        for (read_only, vision) in [(true, true), (false, false), (false, true)] {
+            assert_eq!(definitions(read_only, false, vision).to_string().contains("run_and_capture"),
+                vision && !read_only);
+        }
+        let mut f = Fixture::new();
+        let capture = call("run_and_capture", json!({"command":"python main.py"}));
+        let a = prepare(&f.config, &capture, 1).unwrap();
+        assert!(a.asks_user(true) && a.asks_user(false));
+        assert!(prepare(&f.config, &call("run_and_capture", json!({"command":"x","delay_seconds":100})), 2).is_err());
+        f.config.read_only = true;
+        assert!(prepare(&f.config, &capture, 3).is_err());
+    }
+
+    #[test]
+    #[ignore = "opens a temporary two-colour test window on an interactive Windows desktop"]
+    fn capture_test_window_uses_only_child_client_pixels() {
+        use base64::Engine;
+        let f = Fixture::new();
+        let script = r#"Add-Type -AssemblyName System.Windows.Forms
+            $form = New-Object Windows.Forms.Form
+            $form.ClientSize = New-Object Drawing.Size(400,240)
+            $form.Text = 'loc.ai Vision test'
+            $form.BackColor = [Drawing.Color]::Red
+            $panel = New-Object Windows.Forms.Panel
+            $panel.Dock = 'Left'
+            $panel.Width = 200
+            $panel.BackColor = [Drawing.Color]::Blue
+            $form.Controls.Add($panel)
+            [void]$form.ShowDialog()"#;
+        let a = prepare(&f.config, &call("run_and_capture", json!({"command":script,"delay_seconds":2})), 1).unwrap();
+        let mut frame = None;
+        let note = run_and_capture(&a, &Arc::new(AtomicBool::new(false)), &mut frame).unwrap();
+        let url = frame.unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(url.split_once(',').unwrap().1).unwrap();
+        let rgb = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        let (w,h) = rgb.dimensions();
+        assert!(rgb.get_pixel(w/4,h/2)[2] > 220 && rgb.get_pixel(3*w/4,h/2)[0] > 220, "{note}");
+        assert!(!note.contains("uniform"));
+    }
+
     #[test]
     fn commands_capture_output_and_cancellation_terminates_process() {
         let f = Fixture::new();

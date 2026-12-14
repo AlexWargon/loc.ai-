@@ -86,6 +86,7 @@ pub(crate) fn context_summary(b: &crate::context::Breakdown, p: &theme::Palette)
 }
 #[derive(Clone, Copy)]
 pub(crate) enum HeaderIcon {
+    Folder,
     Search,
     Theme,
     Panels,
@@ -113,6 +114,7 @@ pub(crate) fn header_icon(ui: &mut egui::Ui, icon: HeaderIcon, label: &str) -> e
     let c = rect.center();
     let painter = ui.painter();
     match icon {
+        HeaderIcon::Folder => crate::icons::Glyph::Folder.paint(painter, c, color),
         HeaderIcon::Search => crate::icons::Glyph::Search.paint(painter, c, color),
         HeaderIcon::Theme => {
             painter.circle_stroke(c, 6.5, stroke);

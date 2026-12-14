@@ -174,6 +174,82 @@ mod panel_tests {
     }
 
     #[test]
+    fn streaming_coalesces_without_delaying_completion_or_dropping_tokens() {
+        for (focused, minimized, expected) in [(true, false, 42), (false, false, 200), (false, true, 500)] {
+            let ctx = crate::theme::test_context();
+            let (tx, rx) = std::sync::mpsc::channel();
+            for predicted_dt in [1./60., 1./144., 1./30.] {
+                let mut input = egui::RawInput { focused, predicted_dt, ..Default::default() };
+                input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().minimized = Some(minimized);
+                let mut frame = |finish: bool| {
+                    let out = ctx.run(input.take(), |ctx| {
+                        for _ in 0..16 {
+                            crate::service::notify(&tx, ctx, Event::Chunk("test".into()));
+                        }
+                        if finish { crate::service::notify(&tx, ctx, Event::Done(false)); }
+                    });
+                    let events = rx.try_iter().collect::<Vec<_>>();
+                    assert_eq!(events.iter().filter(|e| matches!(e, Event::Chunk(_))).count(), 16);
+                    out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                };
+                frame(false);
+                frame(false);
+                let delay = frame(false);
+                assert_eq!(delay, Duration::from_millis(expected), "{focused} {minimized} {predicted_dt}");
+                assert_eq!(frame(true), Duration::ZERO);
+            }
+        }
+    }
+
+    #[test]
+    fn explorer_receives_a_native_absolute_chat_directory() {
+        let app = crate::app_tests::app();
+        let index = app.data_file.parent().unwrap().join("project (x86)/runtime/native-gui/chats.json");
+        let dir = crate::storage::ensure_chats_dir(&index).unwrap();
+        let encoded = shell_folder(&dir).unwrap();
+        assert_eq!(encoded.last(), Some(&0));
+        let path = String::from_utf16(&encoded[..encoded.len()-1]).unwrap();
+        assert!(!path.contains('/') && !path.starts_with(r"\\?\"));
+        assert!(path.ends_with(r"project (x86)\runtime\native-gui\chats"));
+        assert_eq!(std::fs::canonicalize(path).unwrap(), std::fs::canonicalize(dir).unwrap());
+    }
+
+    #[test]
+    fn continuous_animation_repaint_budget() {
+        for (busy, focused, animations) in [
+            (false,true,true), (true,true,true), (true,false,true), (true,true,false)
+        ] {
+            let ctx = crate::theme::test_context();
+            let mut app = crate::app_tests::app();
+            app.store.settings.theme.apply(&ctx);
+            crate::motion::set_enabled(&ctx, animations);
+            app.busy = busy;
+            app.store.chats[0].messages.push(Message::new("assistant","Test response".into()));
+            let mut delay = Duration::ZERO;
+            for frame in 0..24 {
+                let output = ctx.run(egui::RawInput {
+                    focused,
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.,900.))),
+                    time: Some(frame as f64 / 30.), ..Default::default()
+                }, |ctx| {
+                    app.window_chrome(ctx);
+                    app.panel_container(ctx, layout::PanelKind::Chats, App::sidebar_contents);
+                    app.panel_container(ctx, layout::PanelKind::Inspector, App::inspector_contents);
+                    app.header(ctx);
+                    app.composer(ctx);
+                    app.conversation(ctx);
+                    if busy { crate::motion::schedule(ctx, 150); }
+                });
+                delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            }
+            println!("busy={busy} focused={focused} animations={animations} delay={delay:?}");
+            let minimum = if !busy { 500 } else if !focused { 200 } else if animations { 42 } else { 150 };
+            assert!(delay >= Duration::from_millis(minimum), "{delay:?} {:?}",ctx.repaint_causes());
+            if busy && focused && animations { assert!(delay < Duration::from_millis(60)); }
+        }
+    }
+
+    #[test]
     fn density_round_trips_and_changes_spacing_without_changing_font_size() {
         use theme::Density::*;
         let ctx = theme::test_context();
@@ -364,6 +440,20 @@ mod panel_tests {
             "search must still inspect hidden messages"
         );
     }
+    #[test]
+    fn autosave_cannot_overwrite_a_newer_explicit_save() {
+        let mut app = crate::app_tests::app();
+        let ctx = theme::test_context();
+        app.persist();
+        app.store.chats[0].draft = "snapshot".into();
+        app.autosave(&ctx);
+        assert!(app.autosave.is_some());
+        app.store.chats[0].draft = "newer".into();
+        app.persist();
+        assert!(app.autosave.is_none());
+        assert_eq!(Store::load(&app.data_file).unwrap().chats[0].draft, "newer");
+    }
+
     #[test]
     fn autosave_waits_for_pointer_release_and_then_saves_settings() {
         let mut app = crate::app_tests::app();
