@@ -1,27 +1,5 @@
-//! Left panel: logo, navigation and the chat list.
+//! Left panel: navigation and the chat list.
 use super::*;
-
-pub(crate) fn logo(ui: &mut egui::Ui) {
-    let colors = theme::current(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 28.0), egui::Sense::hover());
-    let c = rect.center();
-    let p = [
-        c + egui::vec2(0.0, -16.0),
-        c + egui::vec2(14.0, -8.0),
-        c + egui::vec2(14.0, 9.0),
-        c + egui::vec2(0.0, 17.0),
-        c + egui::vec2(-14.0, 9.0),
-        c + egui::vec2(-14.0, -8.0),
-    ];
-    let p = p.map(|v| c + (v-c)*0.76);
-    let stroke = egui::Stroke::new(1.45, colors.accent);
-    for i in 0..6 {
-        ui.painter().line_segment([p[i], p[(i + 1) % 6]], stroke);
-    }
-    for i in [1, 3, 5] {
-        ui.painter().line_segment([c, p[i]], stroke);
-    }
-}
 
 impl App {
     pub(crate) fn sidebar_contents(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
@@ -58,8 +36,8 @@ impl App {
         let width = ui.available_width();
         let button = egui::Button::new(RichText::new(format!("+  {}",tr("Новый разговор"))).size(theme::size::UI).color(colors.text))
             .right_text(if width > 200.0 {"Ctrl N"} else {""})
-            .fill(colors.panel.lerp_to_gamma(colors.accent,0.065))
-            .stroke(egui::Stroke::new(1.0,colors.accent))
+            .fill(colors.panel.lerp_to_gamma(colors.green,0.065))
+            .stroke(egui::Stroke::new(1.0,colors.green))
             .corner_radius(8).min_size(egui::vec2(width,39.0)).truncate();
         if ui.add_enabled(!self.busy, button).on_hover_text(tr("Новый разговор · Ctrl+N")).clicked() {
             self.new_chat();

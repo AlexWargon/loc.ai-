@@ -60,11 +60,18 @@ pub(crate) fn window_control(ui: &mut egui::Ui, icon: u8, maximized: bool) -> eg
     response
 }
 
+pub(super) fn title_bar_height(size: f32) -> f32 {
+    (size.clamp(18.0, 48.0) + 12.0).max(42.0)
+}
+
 impl App {
     pub(crate) fn window_chrome(&mut self, ctx: &egui::Context) {
         let colors = self.store.settings.theme.palette();
+        // The bar grows with the icon so a 48 px icon never spills out.
+        let icon_size = self.store.settings.model_icon_size.clamp(18.0, 48.0);
+        let bar = title_bar_height(icon_size);
         egui::TopBottomPanel::top("window-chrome")
-            .exact_height(42.0)
+            .exact_height(bar)
             .frame(
                 egui::Frame::new()
                     .fill(colors.panel)
@@ -77,7 +84,7 @@ impl App {
                         egui::vec2((total - 120.0).max(300.0), 29.0),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            super::sidebar::logo(ui);
+                            crate::icons::model_icon(ui, icon_size, self.store.settings.model_icon, false);
                             let title = ui.add_sized(
                                 [53.0, 27.0],
                                 egui::Label::new(
@@ -295,14 +302,15 @@ impl App {
         let id = egui::Id::new(("movable-panel", kind, state.dock, self.layout_epoch));
         if state.dock == layout::Dock::Floating {
             let viewport = ctx.viewport_rect();
+            let top = viewport.top() + title_bar_height(self.store.settings.model_icon_size);
             let pos = egui::pos2(
                 state.floating_pos[0].clamp(
                     viewport.left(),
                     (viewport.right() - min_width).max(viewport.left()),
                 ),
                 state.floating_pos[1].clamp(
-                    viewport.top() + 42.0,
-                    (viewport.bottom() - 100.0).max(viewport.top() + 42.0),
+                    top,
+                    (viewport.bottom() - 100.0).max(top),
                 ),
             );
             let result = egui::Window::new(if kind == layout::PanelKind::Chats {

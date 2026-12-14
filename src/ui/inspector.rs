@@ -260,7 +260,7 @@ impl App {
                             .on_hover_text(tr("Занято"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let pct = b.used() as f32 / b.context.max(1) as f32 * 100.0;
-                            ui.label(RichText::new(format!("{pct:.0}%")).font(theme::figures(theme::size::UI)).color(colors.accent));
+                            ui.label(RichText::new(format!("{pct:.0}%")).font(theme::figures(theme::size::UI)).color(colors.green));
                         });
                     });
                     ui.add_space(6.0);

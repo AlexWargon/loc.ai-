@@ -215,6 +215,67 @@ mod panel_tests {
     }
 
     #[test]
+    fn title_bar_draws_the_chosen_model_icon() {
+        let ctx = crate::theme::test_context();
+        let mut app = crate::app_tests::app();
+        app.store.settings.theme.apply(&ctx);
+        for icon in crate::icons::ModelIcon::ALL {
+            app.store.settings.model_icon = icon;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1440.0, 900.0),
+                    )),
+                    time: Some(0.0),
+                    ..Default::default()
+                },
+                |ctx| app.window_chrome(ctx),
+            );
+            let shapes = output.shapes.len();
+            assert!(shapes > 0, "no shapes drawn for {icon:?}");
+        }
+    }
+
+    #[test]
+    fn title_bar_icon_follows_the_size_setting() {
+        let ctx = crate::theme::test_context();
+        let mut app = crate::app_tests::app();
+        app.store.settings.theme.apply(&ctx);
+        app.store.settings.model_icon = crate::icons::ModelIcon::Cube;
+        assert_eq!(crate::ui::chrome::title_bar_height(18.0), 42.0);
+        assert_eq!(crate::ui::chrome::title_bar_height(48.0), 60.0);
+        let mut widths = Vec::new();
+        for size in [18.0, 22.0, 30.0, 48.0] {
+            app.store.settings.model_icon_size = size;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1440.0, 900.0),
+                    )),
+                    time: Some(0.0),
+                    ..Default::default()
+                },
+                |ctx| app.window_chrome(ctx),
+            );
+            // The title sits right after the icon, so its x position grows
+            // with the icon size — measure it instead of raw line extents.
+            let mut title_x = f32::MAX;
+            for item in &output.shapes {
+                if let egui::Shape::Text(t) = &item.shape {
+                    if t.galley.job.text.starts_with("loc.ai") {
+                        title_x = title_x.min(t.pos.x);
+                    }
+                }
+            }
+            assert!(title_x < f32::MAX, "no title drawn at {size} px");
+            widths.push(title_x);
+        }
+        assert!(widths.windows(2).all(|w| w[1] > w[0]), "title must shift right as the icon grows: {widths:?}");
+    }
+
+    #[test]
     fn continuous_animation_repaint_budget() {
         for (busy, focused, animations) in [
             (false,true,true), (true,true,true), (true,false,true), (true,true,false)

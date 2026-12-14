@@ -279,7 +279,7 @@ impl App {
                     )
                     .monospace()
                     .size(theme::size::UI)
-                    .color(colors.accent),
+                    .color(colors.green),
                 )
                 .on_hover_text(if self.busy {
                     tr("Скорость генерации за последние 2 секунды")

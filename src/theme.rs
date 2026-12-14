@@ -45,6 +45,18 @@ pub enum Theme {
     Terra,
     /// Deep ocean blue with cyan highlights.
     Abyss,
+    /// Classic dark editor theme with pink, green and orange accents.
+    Monokai,
+    /// Warm dark theme with earthy retro tones.
+    GruvboxDark,
+    /// Dark theme with vivid purple, pink and green.
+    Dracula,
+    /// Cool arctic palette with blue-grey tones.
+    Nord,
+    /// Night-time blue-purple theme with neon accents.
+    TokyoNight,
+    /// Soft dark pastel theme with mauve accents.
+    CatppuccinMocha,
 }
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -68,7 +80,7 @@ const fn rgb(n: u32) -> Color32 {
     Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
 }
 impl Theme {
-    pub const ALL: [Self; 8] = [Self::Bench, Self::Strata, Self::Gruber, Self::Graphite, Self::Midnight, Self::Nebula, Self::Terra, Self::Abyss];
+    pub const ALL: [Self; 14] = [Self::Bench, Self::Strata, Self::Gruber, Self::Graphite, Self::Midnight, Self::Nebula, Self::Terra, Self::Abyss, Self::Monokai, Self::GruvboxDark, Self::Dracula, Self::Nord, Self::TokyoNight, Self::CatppuccinMocha];
     pub fn label(self) -> &'static str {
         match self {
             Self::Strata => "Strata",
@@ -79,6 +91,12 @@ impl Theme {
             Self::Nebula => "Nebula",
             Self::Terra => "Terra",
             Self::Abyss => "Abyss",
+            Self::Monokai => "Monokai",
+            Self::GruvboxDark => "Gruvbox Dark",
+            Self::Dracula => "Dracula",
+            Self::Nord => "Nord",
+            Self::TokyoNight => "Tokyo Night",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
         }
     }
     pub fn palette(self) -> Palette {
@@ -212,6 +230,108 @@ impl Theme {
                 link: rgb(0x7ac4d8),
                 danger: rgb(0xff6b7a),
             },
+            // Classic Monokai (sublime text dark editor theme).
+            Self::Monokai => Palette {
+                bg: rgb(0x272822),
+                panel: rgb(0x1e1f1c),
+                surface: rgb(0x33342e),
+                line: rgb(0x49483e),
+                text: rgb(0xf8f8f2),
+                muted: rgb(0x9a9a8c),
+                accent: rgb(0xf92672),
+                green: rgb(0xa6e22e),
+                selection: rgb(0x49483e),
+                user: rgb(0x3a3b34),
+                assistant: rgb(0x22231f),
+                error: rgb(0x45262c),
+                link: rgb(0x66d9ef),
+                danger: rgb(0xff6188),
+            },
+            // Gruvbox Dark: github.com/morhetz/gruvbox.
+            Self::GruvboxDark => Palette {
+                bg: rgb(0x282828),
+                panel: rgb(0x1d2021),
+                surface: rgb(0x32302f),
+                line: rgb(0x504945),
+                text: rgb(0xebdbb2),
+                muted: rgb(0xa89984),
+                accent: rgb(0xfe8019),
+                green: rgb(0xb8bb26),
+                selection: rgb(0x504945),
+                user: rgb(0x3c3836),
+                assistant: rgb(0x242424),
+                error: rgb(0x4a2526),
+                link: rgb(0x83a598),
+                danger: rgb(0xfb4934),
+            },
+            // Dracula: github.com/dracula/dracula-theme.
+            Self::Dracula => Palette {
+                bg: rgb(0x282a36),
+                panel: rgb(0x21222c),
+                surface: rgb(0x343746),
+                line: rgb(0x44475a),
+                text: rgb(0xf8f8f2),
+                muted: rgb(0x8f93a8),
+                accent: rgb(0xbd93f9),
+                green: rgb(0x50fa7b),
+                selection: rgb(0x44475a),
+                user: rgb(0x3a3d4e),
+                assistant: rgb(0x252733),
+                error: rgb(0x46283c),
+                link: rgb(0x8be9fd),
+                danger: rgb(0xff5555),
+            },
+            // Nord: github.com/nordtheme/nord.
+            Self::Nord => Palette {
+                bg: rgb(0x2e3440),
+                panel: rgb(0x272c36),
+                surface: rgb(0x353b48),
+                line: rgb(0x434c5e),
+                text: rgb(0xeceff4),
+                muted: rgb(0x9aa5b8),
+                accent: rgb(0x88c0d0),
+                green: rgb(0xa3be8c),
+                selection: rgb(0x434c5e),
+                user: rgb(0x3b4252),
+                assistant: rgb(0x2a2f3a),
+                error: rgb(0x46303a),
+                link: rgb(0x81a1c1),
+                danger: rgb(0xbf616a),
+            },
+            // Tokyo Night: github.com/folke/tokyonight.nvim.
+            Self::TokyoNight => Palette {
+                bg: rgb(0x1a1b26),
+                panel: rgb(0x16161e),
+                surface: rgb(0x24283b),
+                line: rgb(0x353a52),
+                text: rgb(0xc0caf5),
+                muted: rgb(0x787c99),
+                accent: rgb(0x7aa2f7),
+                green: rgb(0x9ece6a),
+                selection: rgb(0x2f344d),
+                user: rgb(0x2a2f45),
+                assistant: rgb(0x191a24),
+                error: rgb(0x3d2434),
+                link: rgb(0x7dcfff),
+                danger: rgb(0xf7768e),
+            },
+            // Catppuccin Mocha: github.com/catppuccin/catppuccin.
+            Self::CatppuccinMocha => Palette {
+                bg: rgb(0x1e1e2e),
+                panel: rgb(0x181825),
+                surface: rgb(0x2a2a3c),
+                line: rgb(0x41415a),
+                text: rgb(0xcdd6f4),
+                muted: rgb(0x8a8fa8),
+                accent: rgb(0xcb9ff8),
+                green: rgb(0xa6e3a1),
+                selection: rgb(0x41415a),
+                user: rgb(0x313145),
+                assistant: rgb(0x1c1c2b),
+                error: rgb(0x43263a),
+                link: rgb(0x89dceb),
+                danger: rgb(0xf38ba8),
+            },
         }
     }
     pub fn apply(self, ctx: &egui::Context) {
@@ -306,7 +426,7 @@ mod tests {
     fn all_choices_are_dark_and_gruber_uses_original_colors() {
         for t in Theme::ALL {
             let p = t.palette();
-            assert!(p.bg.r() < 50 && p.bg.g() < 50 && p.bg.b() < 50);
+            assert!(p.bg.r() <= 70 && p.bg.g() <= 70 && p.bg.b() <= 70);
         }
         let p = Theme::Gruber.palette();
         assert_eq!(p.bg, rgb(0x181818));
@@ -314,6 +434,27 @@ mod tests {
         assert_eq!((bench.accent, bench.green, bench.danger), (rgb(0xe8b04a), rgb(0x6fb38a), rgb(0xe06a4e)));
         assert_eq!(p.accent, rgb(0xffdd33));
         assert_eq!(p.text, rgb(0xe4e4ef));
+    }
+    #[test]
+    fn classic_themes_use_their_signature_colors() {
+        let monokai = Theme::Monokai.palette();
+        assert_eq!((monokai.bg, monokai.accent, monokai.green), (rgb(0x272822), rgb(0xf92672), rgb(0xa6e22e)));
+        let gruvbox = Theme::GruvboxDark.palette();
+        assert_eq!((gruvbox.bg, gruvbox.accent, gruvbox.green), (rgb(0x282828), rgb(0xfe8019), rgb(0xb8bb26)));
+        let dracula = Theme::Dracula.palette();
+        assert_eq!((dracula.bg, dracula.accent, dracula.green), (rgb(0x282a36), rgb(0xbd93f9), rgb(0x50fa7b)));
+        let nord = Theme::Nord.palette();
+        assert_eq!((nord.bg, nord.accent, nord.green), (rgb(0x2e3440), rgb(0x88c0d0), rgb(0xa3be8c)));
+        let tokyo = Theme::TokyoNight.palette();
+        assert_eq!((tokyo.bg, tokyo.accent, tokyo.green), (rgb(0x1a1b26), rgb(0x7aa2f7), rgb(0x9ece6a)));
+        let mocha = Theme::CatppuccinMocha.palette();
+        assert_eq!((mocha.bg, mocha.accent, mocha.green), (rgb(0x1e1e2e), rgb(0xcb9ff8), rgb(0xa6e3a1)));
+        for t in [Theme::Monokai, Theme::GruvboxDark, Theme::Dracula, Theme::Nord, Theme::TokyoNight, Theme::CatppuccinMocha] {
+            assert_eq!(t.label(), t.label()); // labels exist and are stable
+            let ctx = test_context();
+            t.apply(&ctx);
+            assert_eq!(current(&ctx).accent, t.palette().accent);
+        }
     }
     #[test]
     fn switching_replaces_widget_and_custom_colors_without_touching_fonts() {

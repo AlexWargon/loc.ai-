@@ -86,7 +86,7 @@ pub(crate) fn composer_button(
         let pressed = enabled && response.is_pointer_button_down_on();
         let background = if primary && enabled {
             colors
-                .accent
+                .green
                 .lerp_to_gamma(colors.text, if pressed { 0.20 } else { hover * 0.10 })
         } else {
             colors
@@ -103,9 +103,9 @@ pub(crate) fn composer_button(
             egui::Stroke::new(
                 1.0,
                 if response.has_focus() {
-                    colors.accent
+                    colors.green
                 } else if primary && enabled {
-                    colors.accent
+                    colors.green
                 } else {
                     colors.line
                 },
@@ -514,14 +514,14 @@ impl App {
                 ui.add_space(7.0);
                 if self.store.chats[i].agent.enabled {
                     ui.horizontal_wrapped(|ui| {
-                        crate::icons::Glyph::Folder.show(ui, colors.accent);
+                        crate::icons::Glyph::Folder.show(ui, colors.green);
                         let cfg = &self.store.chats[i].agent;
                         let name = std::path::Path::new(&cfg.project).file_name()
                             .and_then(|p|p.to_str()).unwrap_or(tr("Выбрать проект…"));
                         let choose = ui.add_enabled(!self.busy,egui::Button::new(name.chars().take(28).collect::<String>()).frame(false))
                             .on_hover_text(&cfg.project).clicked();
                         let status = if cfg.read_only {tr("Только чтение")} else if cfg.auto_approve {tr("Без подтверждений")} else {""};
-                        if !status.is_empty() {ui.label(RichText::new(status).size(theme::size::SMALL).color(colors.accent));}
+                        if !status.is_empty() {ui.label(RichText::new(status).size(theme::size::SMALL).color(colors.green));}
                         if cfg.plan_first && !cfg.read_only {ui.small(tr("Сначала план"));}
                         if cfg.long_run {ui.small(tr("Долгая работа (эксперимент)"));}
                         if choose { self.choose_agent_project(); }

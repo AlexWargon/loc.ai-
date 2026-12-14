@@ -71,7 +71,7 @@ pub(crate) fn metric_row(ui: &mut egui::Ui, label: &str, value: &str, prominent:
         value.into(),
         font,
         if prominent {
-            colors.accent
+            colors.green
         } else {
             colors.text
         },
@@ -217,7 +217,7 @@ pub(crate) fn slim_slider(ui: &mut egui::Ui, value: &mut f64, min: f64, max: f64
     let x = rail.left() + rail.width() * t;
     let active = response.hovered() || response.dragged() || response.has_focus();
     let grow = crate::motion::toggle(ui.ctx(), response.id.with("grow"), active, 0.12);
-    let accent = if enabled { colors.accent } else { colors.muted };
+    let accent = if enabled { colors.green } else { colors.muted };
     let painter = ui.painter();
     painter.rect_filled(rail, 2, colors.line);
     painter.rect_filled(egui::Rect::from_min_max(rail.min, egui::pos2(x, rail.max.y)), 2, accent);
