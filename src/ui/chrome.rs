@@ -77,10 +77,11 @@ impl App {
                         egui::vec2((total - 120.0).max(300.0), 29.0),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
+                            super::sidebar::logo(ui);
                             let title = ui.add_sized(
-                                [85.0, 27.0],
+                                [53.0, 27.0],
                                 egui::Label::new(
-                                    RichText::new("loc.ai").size(theme::size::SMALL).color(colors.muted),
+                                    RichText::new("loc.ai").size(18.0).strong().color(colors.text),
                                 )
                                 .sense(egui::Sense::click_and_drag()),
                             );
@@ -206,7 +207,7 @@ impl App {
                 .add_sized(
                     [width, 28.0],
                     egui::Label::new(
-                        RichText::new(format!("⠿  {title}"))
+                        RichText::new(title)
                             .size(theme::size::UI)
                             .color(colors.muted),
                     )
@@ -217,6 +218,13 @@ impl App {
                     "Перетащите к левому или правому краю. В центре — плавающая панель.",
                 ))
                 .on_hover_cursor(egui::CursorIcon::Grab);
+            let grip = drag.rect.left_center() + egui::vec2(8., 0.);
+            for x in [-2., 2.] {
+                for y in [-4., 0., 4.] {
+                    ui.painter().circle_filled(grip + egui::vec2(x,y), 1.2,
+                        if drag.hovered() { colors.accent } else { colors.muted });
+                }
+            }
             if drag.drag_started() {
                 self.panel_drag = Some(kind);
             }
@@ -256,12 +264,12 @@ impl App {
     ) {
         let colors = self.store.settings.theme.palette();
         let state = self.store.layout.panel(kind).clone();
-        // Smooth show/hide: the panel fades and its width animates over ~0.18s.
+        // Smooth show/hide: the panel fades and its width animates over ~0.22s.
         let t = crate::motion::toggle(
             ctx,
             egui::Id::new(("panel-open", kind)),
             state.visible,
-            0.18,
+            0.22,
         );
         let t = crate::motion::ease_out(t);
         if !state.visible && t <= 0.001 {

@@ -9,7 +9,7 @@ const ENABLED: &str = "motion-enabled";
 
 pub fn set_enabled(ctx: &egui::Context, enabled: bool) {
     ctx.data_mut(|d| d.insert_temp(Id::new(ENABLED), enabled));
-    ctx.style_mut(|s| s.animation_time = if enabled { 0.16 } else { 0.0 });
+    ctx.style_mut(|s| s.animation_time = if enabled { 0.19 } else { 0.0 });
 }
 pub fn enabled(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp(Id::new(ENABLED))).unwrap_or(true)

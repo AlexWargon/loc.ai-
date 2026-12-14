@@ -113,10 +113,7 @@ pub(crate) fn header_icon(ui: &mut egui::Ui, icon: HeaderIcon, label: &str) -> e
     let c = rect.center();
     let painter = ui.painter();
     match icon {
-        HeaderIcon::Search => {
-            painter.circle_stroke(c + egui::vec2(-1.5, -1.5), 5.0, stroke);
-            painter.line_segment([c + egui::vec2(2.2, 2.2), c + egui::vec2(6.0, 6.0)], egui::Stroke::new(1.9, color));
-        }
+        HeaderIcon::Search => crate::icons::Glyph::Search.paint(painter, c, color),
         HeaderIcon::Theme => {
             painter.circle_stroke(c, 6.5, stroke);
             let half: Vec<egui::Pos2> = (0..=16)
@@ -293,13 +290,18 @@ impl App {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.set_min_height(42.0);
-                    ui.label(RichText::new("/").size(19.0).color(colors.muted));
-                    ui.label(
-                        RichText::new(tr("Разговоры"))
-                            .size(theme::size::EMPHASIS)
-                            .color(colors.muted),
-                    );
-                    ui.label(RichText::new("›").color(colors.muted));
+                    let folder = std::path::Path::new(&self.store.chats[self.index()].agent.project)
+                        .file_name().and_then(|name|name.to_str()).unwrap_or(tr("Разговоры"));
+                    crate::icons::Glyph::Folder.show(ui, colors.accent);
+                    if ui.available_width() > 420.0 {
+                        ui.scope(|ui| {
+                            ui.set_max_width((ui.available_width() * 0.19).min(180.0));
+                            ui.add(egui::Label::new(RichText::new(folder)
+                                .size(theme::size::EMPHASIS).color(colors.muted)).truncate())
+                                .on_hover_text(folder);
+                        });
+                        ui.label(RichText::new("›").color(colors.muted));
+                    }
                     let title: String = self.store.chats[self.index()]
                         .title
                         .chars()

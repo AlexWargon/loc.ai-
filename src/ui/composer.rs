@@ -78,7 +78,7 @@ pub(crate) fn composer_button(
                 }),
             )
         });
-        let hover = ui.ctx().animate_bool_with_time(
+        let hover = crate::motion::toggle(ui.ctx(),
             response.id.with("hover"),
             enabled && response.hovered(),
             0.09,
@@ -309,6 +309,17 @@ pub(crate) fn attachment_cards(
 }
 
 impl App {
+    fn composer_modes(&mut self, ui: &mut egui::Ui, wide: bool) {
+        self.agent_controls(ui);
+        let chip = thinking_toggle(ui,self.store.settings.thinking,wide).on_hover_text(tr("Размышления: модель сначала думает, потом отвечает. Медленнее, но лучше на сложных задачах. Размышления тратят токены из «Макс. токенов» ответа."));
+        let picked = egui::Popup::menu(&chip).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            thinking_menu(ui,&mut self.store.settings.thinking)
+        }).is_some_and(|r| r.inner);
+        if picked {
+            self.persist();
+        }
+    }
+
     /// Messages waiting for the current reply to end, each removable.
     pub(crate) fn queued_messages(&mut self, ui: &mut egui::Ui, i: usize) {
         if self.store.chats[i].queued.is_empty() {
@@ -390,7 +401,7 @@ impl App {
                 let i = self.index();
                 let id = egui::Id::new("composer");
                 self.queued_messages(ui, i);
-                self.agent_controls(ui);
+                let agent_mode = self.store.chats[i].agent.enabled;
                 let enter = !self.image_viewer.is_open() && ui.memory(|m| m.has_focus(id))
                     && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                 let focus = crate::motion::toggle(ctx, id.with("focus-glow"), ui.memory(|m| m.has_focus(id)), 0.18);
@@ -415,18 +426,16 @@ impl App {
                         }
                         if self.attachments_loading>0 {ui.horizontal(|ui|{ui.spinner();ui.label(RichText::new(tr("Читаю файлы…")).size(theme::size::SMALL).color(colors.muted));});}
                         ui.horizontal_top(|ui| {
-                            ui.label(
-                                RichText::new(">")
-                                    .monospace()
-                                    .size(21.0)
-                                    .color(colors.accent),
-                            );
                             let input = ui.add(
                                 egui::TextEdit::multiline(&mut self.store.chats[i].draft)
                                     .id(id)
                                     .font(egui::FontId::proportional(self.store.settings.font_size))
-                                    .hint_text(tr("Напишите сообщение…"))
-                                    .desired_rows(2)
+                                    .hint_text(if agent_mode {tr("Опишите задачу…")} else {tr("Напишите сообщение…")})
+                                    .desired_rows(match self.store.settings.density {
+                                        theme::Density::Compact => 1,
+                                        theme::Density::Normal => 2,
+                                        theme::Density::Comfortable => 3,
+                                    })
                                     .desired_width(f32::INFINITY)
                                     .frame(false)
                                     .interactive(true),
@@ -440,22 +449,20 @@ impl App {
                             }
                         });
                         ui.add_space(10.0);
+                        let compact = ui.available_width() < 470.0;
+                        if compact {
+                            ui.horizontal(|ui| self.composer_modes(ui, false));
+                        }
                         ui.horizontal(|ui| {
-                            let wide=ui.available_width()>=420.0;
-                            let attach=composer_button(ui,ComposerIcon::Attach,if wide {Some(tr("Файлы"))}else{None},true,false)
+                            let wide=ui.available_width()>=600.0;
+                            let attach=composer_button(ui,ComposerIcon::Attach,None,true,false)
                                 .on_hover_text(tr("Прикрепить файлы или вставить картинку из буфера · Ctrl+V"));
                             egui::Popup::menu(&attach).show(|ui| {
                                 if ui.button(tr("Выбрать файлы…")).clicked(){ui.close();self.attach_dialog(ctx);}
                                 if ui.button(tr("Вставить картинку · Ctrl+V")).clicked(){ui.close();self.paste_image(ctx,true);}
                             });
                             let emoji = composer_button(ui,ComposerIcon::Emoji,None,true,false).on_hover_text(tr("Смайлики"));
-                            let chip = thinking_toggle(ui,self.store.settings.thinking,wide).on_hover_text(tr("Размышления: модель сначала думает, потом отвечает. Медленнее, но лучше на сложных задачах. Размышления тратят токены из «Макс. токенов» ответа."));
-                            let picked = egui::Popup::menu(&chip).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                                thinking_menu(ui,&mut self.store.settings.thinking)
-                            }).is_some_and(|r| r.inner);
-                            if picked {
-                                self.persist();
-                            }
+                            if !compact { self.composer_modes(ui, wide); }
                             egui::Popup::menu(&emoji).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                                 if let Some(symbol)=crate::emoji::picker(ui) {
                                     crate::emoji::insert(ctx,&mut self.store.chats[i].draft,symbol);
@@ -480,7 +487,7 @@ impl App {
                                         && (!self.store.chats[i].agent.enabled || !self.store.chats[i].agent.project.is_empty())
                                         && (!self.store.chats[i].draft.trim().is_empty() || !self.store.chats[i].draft_attachments.is_empty());
                                     let tip=if !self.selected_model_ready() {tr("Сначала загрузите выбранную модель")}else if self.store.chats[i].agent.enabled && self.store.chats[i].agent.project.is_empty() {tr("Выберите проект для работы агента")}else if has_images && !vision {tr("Для картинки выберите модель с поддержкой изображений")}else if self.attachments_loading>0 {tr("Дождитесь чтения вложений")}else{tr("Отправить сообщение · Enter")};
-                                    if composer_button(ui,ComposerIcon::Send,if wide {Some(tr("Отправить"))}else{None},enabled,true).on_hover_text(tip).clicked() || enter {self.send(ctx);}
+                                    if composer_button(ui,ComposerIcon::Send,wide.then(||tr("Отправить")),enabled,true).on_hover_text(tip).clicked() || enter {self.send(ctx);}
                                 }
                                 let chat=&self.store.chats[i];
                                 if !chat.draft.trim().is_empty() || !chat.draft_attachments.is_empty() {
@@ -505,6 +512,21 @@ impl App {
                     crate::motion::progress_line(ui.painter(), composer_frame.response.rect, 13.0, colors.accent);
                 }
                 ui.add_space(7.0);
+                if self.store.chats[i].agent.enabled {
+                    ui.horizontal_wrapped(|ui| {
+                        crate::icons::Glyph::Folder.show(ui, colors.accent);
+                        let cfg = &self.store.chats[i].agent;
+                        let name = std::path::Path::new(&cfg.project).file_name()
+                            .and_then(|p|p.to_str()).unwrap_or(tr("Выбрать проект…"));
+                        let choose = ui.add_enabled(!self.busy,egui::Button::new(name.chars().take(28).collect::<String>()).frame(false))
+                            .on_hover_text(&cfg.project).clicked();
+                        let status = if cfg.read_only {tr("Только чтение")} else if cfg.auto_approve {tr("Без подтверждений")} else {""};
+                        if !status.is_empty() {ui.label(RichText::new(status).size(theme::size::SMALL).color(colors.accent));}
+                        if cfg.plan_first && !cfg.read_only {ui.small(tr("Сначала план"));}
+                        if cfg.long_run {ui.small(tr("Долгая работа (эксперимент)"));}
+                        if choose { self.choose_agent_project(); }
+                    });
+                }
                 self.reply_status(ui);
             });
     }

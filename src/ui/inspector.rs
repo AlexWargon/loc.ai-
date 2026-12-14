@@ -139,6 +139,51 @@ pub(crate) fn context_view(ui: &mut egui::Ui, b: &crate::context::Breakdown, ser
     note(ui, tr("Оценка без токенизатора, подстроенная по ответам сервера.").to_string());
 }
 
+// Token categories are estimates. Keep fixed instructions and tools when possible and match the
+// server's actual total for the current agent window after compaction.
+fn agent_window(mut b: crate::context::Breakdown, reported: u64) -> crate::context::Breakdown {
+    if reported == 0 || b.context == 0 { return b; }
+    let used = reported.min(b.context);
+    let estimate = (b.instructions + b.agent + b.attachments).max(used);
+    let scale = |n: u64| (n as u128 * used as u128 / estimate as u128) as u64;
+    b.instructions = scale(b.instructions);
+    b.agent = scale(b.agent);
+    b.attachments = scale(b.attachments);
+    b.messages = used - b.instructions - b.agent - b.attachments;
+    b.reply = b.reply.min(b.context - used);
+    b.free = b.context - used - b.reply;
+    b
+}
+
+fn switch(ui: &mut egui::Ui, value: &mut bool, text: &str) -> egui::Response {
+    let p = theme::current(ui.ctx());
+    let (rect, mut r) = ui.allocate_exact_size(egui::vec2(ui.available_width(),32.0),egui::Sense::click());
+    if r.clicked() { *value = !*value; r.mark_changed(); }
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox,ui.is_enabled(),*value,text));
+    let rail = egui::Rect::from_center_size(rect.right_center()-egui::vec2(21.0,0.0),egui::vec2(40.0,22.0));
+    let v = crate::motion::toggle(ui.ctx(), r.id, *value, 0.16);
+    ui.painter().rect_filled(rail,11,p.line.lerp_to_gamma(p.accent,v));
+    if r.has_focus() || r.hovered() {
+        ui.painter().rect_stroke(rail.expand(2.0),13,egui::Stroke::new(1.0,p.accent),egui::StrokeKind::Outside);
+    }
+    ui.painter().circle_filled(rail.left_center()+egui::vec2(11.0+v*18.0,0.0),8.0,Color32::WHITE);
+    ui.painter().with_clip_rect(ui.clip_rect().intersect(egui::Rect::from_min_max(rect.min,rail.left_bottom()-egui::vec2(6.0,-5.0))))
+        .text(rect.left_center(),egui::Align2::LEFT_CENTER,text,egui::FontId::proportional(theme::size::UI),p.text);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[test]
+fn agent_window_tracks_the_server_even_after_history_is_compacted() {
+    let b = crate::context::Breakdown { context:49152,messages:219000,agent:2000,instructions:45,reply:8192,..Default::default() };
+    let active = agent_window(b.clone(),21645);
+    assert_eq!(active.used(),21645);
+    assert_eq!(active.agent,2000);
+    assert_eq!(active.instructions,45);
+    assert_eq!(active.used()+active.reply+active.free,49152);
+    assert_eq!(agent_window(b.clone(),0),b);
+    assert_eq!(agent_window(b,49152).reply,0);
+}
+
 impl App {
     pub(crate) fn inspector_contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let colors = self.store.settings.theme.palette();
@@ -155,14 +200,12 @@ impl App {
                     }))
                     .frame(false),
                 );
-                if selected {
-                    ui.painter().line_segment(
-                        [
-                            r.rect.left_bottom() + egui::vec2(0.0, 7.0),
-                            r.rect.right_bottom() + egui::vec2(0.0, 7.0),
-                        ],
-                        egui::Stroke::new(2.5, colors.accent),
-                    );
+                let t = crate::motion::toggle(ctx, r.id.with("tab-underline"), selected, 0.18);
+                if t > 0.0 {
+                    let center = r.rect.center_bottom() + egui::vec2(0., 7.);
+                    let offset = egui::vec2(0.5 * r.rect.width() * t, 0.);
+                    ui.painter().line_segment([center - offset, center + offset],
+                        egui::Stroke::new(2.5, colors.accent.gamma_multiply(t)));
                 }
                 if r.clicked() {
                     self.settings_open = title == tr("Настройки");
@@ -176,8 +219,9 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 12, top: 0, bottom: 16 }).show(ui, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                ui.spacing_mut().interact_size.y = 34.0;
+                let gap = self.store.settings.density.gap();
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, gap);
+                ui.spacing_mut().interact_size.y = 26.0 + gap;
                 ui.spacing_mut().slider_width = ui.available_width().max(32.0);
                 ui.style_mut().text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(theme::size::UI));
                 ui.style_mut().text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(theme::size::UI));
@@ -206,8 +250,32 @@ impl App {
                         ui.add_space(8.0);ui.separator();
                     }
                 if !self.settings_open {
+                    let i = self.index();
+                    let tokens = self.store.chats[i].last_tokens.max(self.used);
+                    let b = self.context_breakdown(ui.ctx());
+                    section(ui, tr("Окно контекста"));
+                    ui.horizontal(|ui| {
+                        let used = format!("≈{} / {}", compact_tokens(b.used()), compact_tokens(b.context));
+                        ui.label(RichText::new(used).font(theme::figures(theme::size::UI)).color(colors.text))
+                            .on_hover_text(tr("Занято"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let pct = b.used() as f32 / b.context.max(1) as f32 * 100.0;
+                            ui.label(RichText::new(format!("{pct:.0}%")).font(theme::figures(theme::size::UI)).color(colors.accent));
+                        });
+                    });
+                    ui.add_space(6.0);
+                    ui.scope(|ui| {ui.spacing_mut().interact_size.y=20.0; context_view(ui, &b, tokens);});
+                    ui.add_space(10.0);
+                    self.context_size_picker(ui,ctx);
+                    ui.add_space(8.0);
+                    ui.separator();
+                    section(ui,tr("Производительность"));
+                    self.performance(ui);
+                    ui.add_space(8.0);
+                    ui.separator();
                     section(ui,tr("Модель"));
                     self.model_picker(ui,ctx);
+                    disclosure(ui,"generation-options",tr("Параметры генерации"),|ui| {
                     ui.add_space(15.0);row(ui,"Temperature",&format!("{:.2}",self.store.settings.temperature));
                     changed|=num_slider(ui,&mut self.store.settings.temperature,0.0..=1.5,0.01).changed();
                     ui.add_space(10.0);row(ui,tr("Максимальный ответ"),&format!("{}",self.store.settings.max_tokens));
@@ -245,16 +313,7 @@ impl App {
                     ui.add(egui::Label::new(RichText::new(tr("Штраф за частоту: чем чаще токен встречался, тем сильнее он подавляется. Помогает в длинных ответах от повторов.")).size(theme::size::SMALL).color(colors.muted)).wrap());
                     });
                     ui.add_space(8.0);
-                    let i = self.index();
-                    let tokens = self.store.chats[i].last_tokens.max(self.used);
-                    let b = self.context_breakdown(ui.ctx());
-                    section(ui, tr("Окно контекста"));
-                    row(ui, tr("Занято"), &format!("≈{} / {} · {:.0}%", compact_tokens(b.used()), compact_tokens(b.context), b.used() as f32 / b.context.max(1) as f32 * 100.0));
-                    ui.add_space(6.0);
-                    context_view(ui, &b, tokens);
-                    ui.add_space(10.0);
-                    self.context_size_picker(ui,ctx);
-                    ui.add_space(8.0);
+                    });
                     disclosure(ui, "computer-memory", tr("Память компьютера"), |ui| self.memory_panel(ui));
                     disclosure(ui, "generation-statistics", tr("Статистика генерации"), |ui| self.generation_statistics(ui));
                 }
@@ -274,6 +333,17 @@ impl App {
                         }
                         ui.add_space(10.0);row(ui,tr("Размер текста"),&format!("{:.0}",self.store.settings.font_size));
                         changed|=num_slider(ui,&mut self.store.settings.font_size,14.0..=24.0,1.0).changed();
+                        section(ui, tr("Плотность интерфейса"));
+                        let density = &mut self.store.settings.density;
+                        egui::ComboBox::from_id_salt("interface-density")
+                            .selected_text(density.label())
+                            .width(ui.available_width() - 8.0)
+                            .show_ui(ui, |ui| {
+                                use theme::Density::*;
+                                for mode in [Compact, Normal, Comfortable] {
+                                    changed |= ui.selectable_value(density, mode, mode.label()).changed();
+                                }
+                            });
                         section(ui, tr("Ширина транскрипта"));
                         let mut width = self.store.settings.transcript_width;
                         egui::ComboBox::from_id_salt("transcript-width")
@@ -578,9 +648,9 @@ impl App {
             let (mut mtp, mut vision) = (model.mtp, model.vision);
             ui.add_space(6.0);
             ui.add_enabled_ui(!self.busy && !self.connecting, |ui| {
-                ui.checkbox(&mut mtp, tr("MTP · ускорение генерации"))
+                switch(ui,&mut mtp, tr("MTP · ускорение генерации"))
                     .on_hover_text(tr("Ускоряет генерацию кода. На длинном входе ожидание первого токена может вырасти."));
-                ui.checkbox(&mut vision, tr("Vision · анализ изображений"))
+                switch(ui,&mut vision, tr("Vision · анализ изображений"))
                     .on_hover_text(tr("Разрешает отправлять изображения в Strata. Требует дополнительной памяти."));
             });
             if (mtp, vision) != (model.mtp, model.vision) {
@@ -609,7 +679,7 @@ impl App {
                 let state = |on: bool| if on { tr("Вкл") } else { tr("Выкл") };
                 let status = format!("{}K · MTP {} · Vision {}", active.context / 1024,
                     state(active.mtp), state(active.vision));
-                ui.small(format!("{}  {}", tr("Сейчас"), status));
+                ui.label(RichText::new(format!("{}  {}", tr("Сейчас"), status)).size(theme::size::SMALL));
             } else if !self.connecting {
                 ui.small(tr("Настройки применятся при загрузке модели."));
             }
@@ -641,7 +711,7 @@ impl App {
         }
         let id = egui::Id::new(("context-breakdown", h.finish()));
         if let Some(b) = ctx.data(|d| d.get_temp::<std::sync::Arc<crate::context::Breakdown>>(id)) {
-            return (*b).clone();
+            return if agent {agent_window((*b).clone(),chat.last_tokens.max(self.used))} else {(*b).clone()};
         }
         let tools = agent.then(|| crate::agent_tools::definitions(chat.agent.read_only, false).to_string());
         let b = crate::context::breakdown(
@@ -654,7 +724,37 @@ impl App {
             chat.token_scale,
         );
         ctx.data_mut(|d| d.insert_temp(id, std::sync::Arc::new(b.clone())));
-        b
+        if agent {agent_window(b,chat.last_tokens.max(self.used))} else {b}
+    }
+
+    fn performance(&self, ui: &mut egui::Ui) {
+        let p = theme::current(ui.ctx());
+        let mut samples: Vec<_> = self.stats.agent_steps.iter().rev().filter_map(|step| step.request.as_ref()?.rate)
+            .filter(|v| v.is_finite() && *v > 0.0).take(32).collect();
+        samples.reverse();
+        let speed = self.stats.tokens_per_s.filter(|v| v.is_finite() && *v > 0.0);
+        let (r, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(),52.0),egui::Sense::hover());
+        let graph = egui::Rect::from_min_max(r.min+egui::vec2(1.0,5.0),r.max-egui::vec2(94.0,6.0));
+        if samples.len() >= 2 && graph.width()>32.0 {
+            let max = samples.iter().copied().fold(1.0,f64::max);
+            let mut prev = None;
+            for (i,v) in samples.iter().enumerate() {
+                let pt = egui::pos2(graph.left()+graph.width()*i as f32/(samples.len()-1) as f32,
+                    graph.bottom()-graph.height()*(*v/max) as f32);
+                if let Some(last) = prev {ui.painter().line_segment([last,pt], egui::Stroke::new(1.8,p.accent));}
+                prev = Some(pt);
+            }
+            if let Some(pt) = prev {ui.painter().circle_filled(pt,3.0,p.accent);}
+            response.on_hover_text(tr("График скорости по запросам"));
+        } else if graph.width()>55.0 {
+            ui.painter().text(r.left_center(),egui::Align2::LEFT_CENTER,tr("Скорость"),egui::FontId::proportional(13.0),p.muted);
+        }
+        let rate = speed.map(|v| format!("{v:.1}")).unwrap_or_else(|| "—".into());
+        ui.painter().text(r.right_center(),egui::Align2::RIGHT_CENTER,format!("{rate} t/s"),theme::figures(19.0),p.text);
+        if let Some(first)=self.stats.ttft_s { row(ui,"TTFT",&lformat!("{first:.2} с","{first:.2} s")); }
+        if let Some((cached,total))=self.stats.agent_cache() {
+            row(ui,tr("KV-кэш задачи"), &format!("{:.1}%",cached as f64*100.0/total as f64));
+        }
     }
     pub(crate) fn generation_statistics(&self, ui: &mut egui::Ui) {
         let colors = self.store.settings.theme.palette();

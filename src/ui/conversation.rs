@@ -55,19 +55,28 @@ pub(crate) fn words(n: usize) -> String {
     let unit = if crate::i18n::english() { if n == 1 { "word" } else { "words" } } else { form };
     format!("{n} {unit}")
 }
-/// Folded thinking of an answer: a quiet card that opens while the model
-/// is still thinking and can be opened later.
-pub(crate) fn reasoning_block(ui: &mut egui::Ui, id: egui::Id, text: &str, thinking_now: bool, font_size: f32) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThinkingView { Folded, Compact, Full }
+
+/// Only the live block opens automatically. A manual choice wins even
+/// while tokens keep arriving. Return true when expanding on the next frame.
+pub(crate) fn reasoning_block(ui: &mut egui::Ui, id: egui::Id, text: &str, thinking_now: bool, font_size: f32) -> bool {
+    use ThinkingView::*;
     let colors = theme::current(ui.ctx());
-    let open_id = id.with("open");
-    let mut open = thinking_now || ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    let mode_id = id.with("view");
+    let mode = ui.ctx().data(|d| d.get_temp::<ThinkingView>(mode_id))
+        .unwrap_or(if thinking_now { Compact } else { Folded });
+    let open = mode != Folded;
+    let mut next = mode;
     egui::Frame::new()
         .fill(colors.panel.gamma_multiply(0.6))
         .stroke(egui::Stroke::new(1.0, colors.line))
         .corner_radius(10)
         .inner_margin(egui::Margin { left: 12, right: 12, top: 7, bottom: if open { 10 } else { 7 } })
         .show(ui, |ui| {
-            ui.set_width(ui.available_width().min(760.0));
+            if mode == Full { ui.set_width(ui.available_width()); }
+            else { ui.set_width(ui.available_width().min(760.0)); }
+            let mut button_left = None;
             let header = ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
@@ -78,7 +87,9 @@ pub(crate) fn reasoning_block(ui: &mut egui::Ui, id: egui::Id, text: &str, think
                     ui.painter().circle_stroke(dot.center(), 3.5, egui::Stroke::new(1.3, colors.accent));
                 }
                 ui.label(RichText::new(if thinking_now { tr("Размышляет…") } else { tr("Размышления") }).size(theme::size::SMALL).color(colors.text));
-                ui.label(RichText::new(words(text.split_whitespace().count())).font(theme::figures(theme::size::SMALL)).color(colors.muted));
+                if !open || ui.available_width() > 210.0 {
+                    ui.label(RichText::new(words(text.split_whitespace().count())).font(theme::figures(theme::size::SMALL)).color(colors.muted));
+                }
                 if !open {
                     // First line as a preview of the folded text.
                     let preview: String = text.split_whitespace().take(14).collect::<Vec<_>>().join(" ");
@@ -89,6 +100,12 @@ pub(crate) fn reasoning_block(ui: &mut egui::Ui, id: egui::Id, text: &str, think
                     });
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if open {
+                        let label = if mode == Full { tr("Компактный вид") } else { tr("Раскрыть целиком") };
+                        let button = ui.button(RichText::new(label).size(theme::size::SMALL).color(colors.accent));
+                        button_left = Some(button.rect.left());
+                        if button.clicked() { next = if mode == Full { Compact } else { Full }; }
+                    }
                     let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
                     let c = r.center();
                     let pts = if open {
@@ -99,38 +116,45 @@ pub(crate) fn reasoning_block(ui: &mut egui::Ui, id: egui::Id, text: &str, think
                     ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(1.4, colors.muted)));
                 });
             });
-            let click = ui.interact(header.response.rect, id.with("header"), egui::Sense::click());
-            if click.clicked() && !thinking_now {
-                open = !open;
-                ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
-            }
-            if click.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
+            let mut rect = header.response.rect;
+            if let Some(left) = button_left { rect.max.x = left; }
+            let click = ui.interact(rect, id.with("header"), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if click.clicked() { next = if open { Folded } else { Compact }; }
             if open {
                 ui.add_space(6.0);
-                egui::ScrollArea::vertical()
-                    .id_salt(id.with("scroll"))
-                    .max_height(320.0)
-                    .stick_to_bottom(thinking_now)
-                    .show(ui, |ui| {
-                        ui.add(egui::Label::new(RichText::new(text.trim()).size((font_size * 0.85).max(13.0)).color(colors.muted)).wrap().selectable(true));
-                    });
+                let body = |ui: &mut egui::Ui| {
+                    let size = if mode == Full { font_size } else { (font_size * 0.85).max(13.) };
+                    ui.add(egui::Label::new(RichText::new(text.trim()).size(size)
+                        .color(if mode == Full { colors.text } else { colors.muted })).wrap().selectable(true));
+                };
+                if mode == Full {
+                    body(ui);
+                } else {
+                    egui::ScrollArea::vertical().id_salt(id.with("scroll"))
+                        .max_height(320.).stick_to_bottom(thinking_now).show(ui, body);
+                }
             }
         });
     ui.add_space(8.0);
+    if next != mode {
+        ui.ctx().data_mut(|d| d.insert_temp(mode_id, next));
+        ui.ctx().request_repaint();
+    }
+    next != mode && next != Folded && mode != Full
 }
 pub(crate) fn message_text(
     ui: &mut egui::Ui,
-    m: &Message,
+    text: &str,
+    user: bool,
     font_size: f32,
     cache: &mut CommonMarkCache,
     caret: bool,
 ) {
     let colors = theme::current(ui.ctx());
-    if m.role == "user" {
+    if user {
         ui.add(
-            egui::Label::new(RichText::new(&m.content).size(font_size).color(colors.text))
+            egui::Label::new(RichText::new(text).size(font_size).color(colors.text))
                 .wrap()
                 .selectable(true),
         );
@@ -147,7 +171,7 @@ pub(crate) fn message_text(
                     egui::FontId::monospace((font_size * crate::INLINE_CODE).max(12.0)),
                 );
                 ui.visuals_mut().code_bg_color = crate::code::background(&colors);
-                let parts = crate::code::split(&m.content);
+                let parts = crate::code::split(text);
                 let last = parts.len().saturating_sub(1);
                 for (n, part) in parts.into_iter().enumerate() {
                     match part {
@@ -204,7 +228,13 @@ impl App {
         let colors = self.store.settings.theme.palette();
         let active = self.reply_state != reply_state::ReplyState::Idle;
         let loading = if active { None } else { self.loading_elapsed(ui.ctx()) };
-        let status = if active {
+        let current = self.store.chats[self.index()].messages.last()
+            .and_then(|m| m.agent_actions.last())
+            .filter(|a| self.busy && a.state == crate::agent_tools::State::Running
+                && self.reply_state == reply_state::ReplyState::Working);
+        let status = if let Some(action) = current {
+            tr(action.label()).to_owned()
+        } else if active {
             tr(self.reply_state.label()).to_string()
         } else {
             crate::i18n::diagnostic(&self.status)
@@ -411,8 +441,11 @@ impl App {
                     });
                     return;
                 }
+                // Do not let bottom-follow jump past a card the reader just opened.
+                let hold = egui::Id::new(("expand-thinking", self.store.active));
+                let expanding = ctx.data_mut(|d| d.remove_temp::<bool>(hold)).unwrap_or(false);
                 let scroll=egui::ScrollArea::vertical().id_salt(("thread",self.store.active))
-                    .auto_shrink([false,false]).stick_to_bottom(!searching).show(ui, |ui| {
+                    .auto_shrink([false,false]).stick_to_bottom(!searching && !expanding).show(ui, |ui| {
                     let available = ui.available_width();
                     let full = transcript_width(available, self.store.settings.transcript_width);
                     let column_rect = egui::Rect::from_min_size(ui.cursor().min + egui::vec2((available - full) * 0.5, 0.0), egui::vec2(full, ui.available_height()));
@@ -436,7 +469,7 @@ impl App {
                             (m.plan, m.checkpoint.is_some(), m.restored_from.is_some(), m.learned.iter().map(|l| l.status as u8).collect::<Vec<_>>(), self.store.chats[i].agent.plan_first && self.store.chats[i].agent.enabled).hash(&mut hash);
                             m.stats.as_ref().map(|s| stats_line(s,s.elapsed_s)).hash(&mut hash);
                             // The icon beside the model name sets the header row's height.
-                            (self.store.settings.model_icon_size.to_bits(), self.store.settings.model_icon).hash(&mut hash);
+                            (self.store.settings.density as u8, self.store.settings.model_icon_size.to_bits(), self.store.settings.model_icon).hash(&mut hash);
                             hash.finish()
                         } else { 0 };
                         if cacheable && geometry.skip(ui, n, signature) { continue; }
@@ -476,11 +509,40 @@ impl App {
                                             }
                                         }
                                         if !m.attachments.is_empty() {attachment_cards(ui,&m.attachments,&mut self.attachment_textures,&mut self.image_viewer,false);ui.add_space(7.0);}
-                                        if !m.reasoning.is_empty() {
-                                            let thinking_now = streaming && m.content.is_empty() && m.agent_actions.is_empty();
-                                            reasoning_block(ui, egui::Id::new(("reasoning", self.store.active, n, m.version_index)), &m.reasoning, thinking_now, self.store.settings.font_size);
+                                        use crate::model::ReplyBlock;
+                                        let blocks = m.reply_blocks();
+                                        let times = m.stats.iter().flat_map(|s| &s.agent_steps)
+                                            .filter_map(|s| Some((s.action_id?, s.seconds))).collect();
+                                        let font_size = self.store.settings.font_size;
+                                        for (part, block) in blocks.iter().enumerate() {
+                                            let live = streaming && part + 1 == blocks.len();
+                                            ui.push_id(("reply-block", m.version_index, m.time, part), |ui| {
+                                                match block {
+                                                    ReplyBlock::Thinking(r) => {
+                                                        if reasoning_block(ui, ui.id(), &m.reasoning[r.clone()], live, font_size) {
+                                                            ctx.data_mut(|d| d.insert_temp(hold, true));
+                                                        }
+                                                    }
+                                                    ReplyBlock::Tools(r) => {
+                                                        let actions = &m.agent_actions[r.clone()];
+                                                        if let Some(a) = crate::agent_ui::cards(ui, actions, self.busy, &times) {
+                                                            action = Some(Action::UndoAgent(n, r.start + a));
+                                                        }
+                                                    }
+                                                    ReplyBlock::Text(r) => {
+                                                        let text = &m.content[r.clone()];
+                                                        let mut render = |ui: &mut egui::Ui| {
+                                                            message_text(ui, text, user, font_size, &mut self.cache, live && !searching)
+                                                        };
+                                                        if searching {
+                                                            found.extend(find::highlight(ui, &query, selected, found.len(), render));
+                                                        } else {
+                                                            render(ui);
+                                                        }
+                                                    }
+                                                }
+                                            });
                                         }
-                                        if !m.agent_actions.is_empty() {if let Some(a)=crate::agent_ui::cards(ui,&m.agent_actions,self.busy){action=Some(Action::UndoAgent(n,a));}ui.add_space(5.0);}
                                         if !m.agent_actions.is_empty() && !streaming && crate::agent_changes::panel(ui, egui::Id::new(("agent-changes", self.store.active, n, m.version_index)), &m.agent_actions, self.busy) {action=Some(Action::UndoAllAgent(n));}
                                         let task_changed = m.agent_actions.iter().any(|a| a.state != crate::agent_tools::State::Failed && matches!(a.tool.as_str(), "edit_file" | "create_file" | "run_command"));
                                         if m.checkpoint.is_some() && task_changed && !streaming && !self.busy {
@@ -494,12 +556,6 @@ impl App {
                                                 if streaming {crate::motion::dots(ui,colors.accent,(self.store.settings.font_size-2.0).clamp(14.0,22.0));}
                                                 ui.label(RichText::new(if self.busy && n+1==self.store.chats[i].messages.len() {tr(self.reply_state.label())} else if m.interrupted {tr("Ответ прерван")} else {tr("Готовлю ответ…")}).color(colors.muted));
                                             });
-                                        } else {
-                                            let font_size=self.store.settings.font_size;
-                                            let caret=streaming && !searching;
-                                            let render=|ui:&mut egui::Ui|message_text(ui,m,font_size,&mut self.cache,caret);
-                                            if searching {found.extend(find::highlight(ui,&query,selected,found.len(),render));}
-                                            else {let mut render=render;render(ui);}
                                         }
                                         if let Some(stats)=&m.stats {
                                             if !self.busy || n+1<self.store.chats[i].messages.len() {
@@ -550,7 +606,7 @@ impl App {
                                     }
                                 });
                             });
-                            ui.add_space(18.0);
+                            ui.add_space(2.0 + 2.0 * self.store.settings.density.gap());
                         });
                         if cacheable { geometry.measured(n, signature, rendered.response.rect.height()); }
                     }

@@ -3,7 +3,7 @@ use super::*;
 
 pub(crate) fn logo(ui: &mut egui::Ui) {
     let colors = theme::current(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 39.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 28.0), egui::Sense::hover());
     let c = rect.center();
     let p = [
         c + egui::vec2(0.0, -16.0),
@@ -13,7 +13,8 @@ pub(crate) fn logo(ui: &mut egui::Ui) {
         c + egui::vec2(-14.0, 9.0),
         c + egui::vec2(-14.0, -8.0),
     ];
-    let stroke = egui::Stroke::new(1.8, colors.accent);
+    let p = p.map(|v| c + (v-c)*0.76);
+    let stroke = egui::Stroke::new(1.45, colors.accent);
     for i in 0..6 {
         ui.painter().line_segment([p[i], p[(i + 1) % 6]], stroke);
     }
@@ -35,86 +36,46 @@ impl App {
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| {
                 ui.add_space(8.0);
-                if !self.store.trash.is_empty()
-                    && ui
-                        .add_enabled(
-                            !self.busy,
-                            egui::Button::new(
-                                RichText::new(tr("Восстановить удалённый чат")).size(theme::size::CAPTION),
-                            )
-                            .frame(false),
-                        )
-                        .clicked()
-                {
-                    self.store.restore_chat();
-                    self.sync_chat();
-                    self.persist();
-                }
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(!self.busy, egui::Button::new(tr("Импорт")).frame(false))
-                        .clicked()
-                    {
-                        self.import();
-                    }
-                    if ui
-                        .add(egui::Button::new(tr("Экспорт")).frame(false))
-                        .clicked()
-                    {
-                        self.export();
+                    ui.menu_button("•••", |ui| {
+                        if ui.add_enabled(!self.busy, egui::Button::new(tr("Импорт"))).clicked() {
+                            ui.close(); self.import();
+                        }
+                        if ui.button(tr("Экспорт")).clicked() { ui.close(); self.export(); }
+                        if !self.store.trash.is_empty() && ui.add_enabled(!self.busy,
+                            egui::Button::new(tr("Восстановить удалённый чат"))).clicked() {
+                            ui.close(); self.store.restore_chat(); self.sync_chat(); self.persist();
+                        }
+                    }).response.on_hover_text(tr("Действия с чатами"));
+                    if flat_button(ui, if self.settings_open {tr("Чат")} else {tr("Настройки")}, self.settings_open).clicked() {
+                        self.settings_open = !self.settings_open;
+                        self.store.layout.inspector.visible = true;
+                        self.dirty = true;
                     }
                 });
             });
-        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-            logo(ui);
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("loc.ai")
-                        .font(theme::figures(theme::size::TITLE))
-                        .strong()
-                        .color(colors.text),
-                );
-            });
-        });
-        ui.add_space(23.0);
-        if flat_button(ui, tr("Чат"), !self.settings_open).clicked() {
-            self.settings_open = false;
+        ui.add_space(8.0);
+        let width = ui.available_width();
+        let button = egui::Button::new(RichText::new(format!("+  {}",tr("Новый разговор"))).size(theme::size::UI).color(colors.text))
+            .right_text(if width > 200.0 {"Ctrl N"} else {""})
+            .fill(colors.panel.lerp_to_gamma(colors.accent,0.065))
+            .stroke(egui::Stroke::new(1.0,colors.accent))
+            .corner_radius(8).min_size(egui::vec2(width,39.0)).truncate();
+        if ui.add_enabled(!self.busy, button).on_hover_text(tr("Новый разговор · Ctrl+N")).clicked() {
+            self.new_chat();
         }
-        if flat_button(ui, tr("Настройки"), self.settings_open).clicked() {
-            self.settings_open = true;
-            self.store.layout.inspector.visible = true;
-            self.dirty = true;
-        }
-        ui.add_space(14.0);
-        ui.separator();
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr("Разговоры"))
-                    .size(theme::size::EMPHASIS)
-                    .color(colors.muted),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(
-                        !self.busy,
-                        egui::Button::new(RichText::new("+").size(24.0)).frame(false),
-                    )
-                    .on_hover_text(tr("Новый разговор · Ctrl+N"))
-                    .clicked()
-                {
-                    self.new_chat();
-                }
-            });
-        });
+        ui.add_space(5.0);
         ui.add(
             egui::TextEdit::singleline(&mut self.search)
-                .hint_text(tr("Поиск по чатам и сообщениям"))
+                .hint_text(if width < 240.0 {tr("Поиск по чатам")} else {tr("Поиск по чатам и сообщениям")})
                 .font(egui::FontId::proportional(theme::size::UI))
                 .margin(egui::vec2(10.0, 8.0))
                 .desired_width(f32::INFINITY),
         );
         ui.add_space(8.0);
+        ui.label(RichText::new(tr("Проекты").to_uppercase()).size(theme::size::CAPTION).color(colors.muted));
+        ui.add_space(3.0);
+        let row_height = 25.0 + 1.5 * self.store.settings.density.gap();
         let active = self.store.active;
         let mut chosen = None;
         // Every row has one width, taken from the panel before the list and
@@ -134,27 +95,24 @@ impl App {
                         // A fixed box per row: the title button on the left,
                         // the menu in a fixed slot on the right. Nothing in a
                         // row can move the menu, whatever the title.
-                        let (rect, _) = ui.allocate_exact_size(egui::vec2(row_width, 37.0), egui::Sense::hover());
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(row_width, row_height), egui::Sense::hover());
                         let menu_width = 32.0;
                         let title_rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - menu_width - 6.0, rect.bottom()));
                         let menu_rect = egui::Rect::from_min_max(egui::pos2(rect.right() - menu_width, rect.top()), rect.max);
-                        let title = format!(
-                            "{}{}",
-                            if c.pinned {
-                                "◆  "
-                            } else if c.id == active {
-                                "•  "
-                            } else {
-                                ""
-                            },
-                            c.title
-                        );
+                        let selected = c.id == active;
+                        let fade = crate::motion::toggle(ui.ctx(), ui.id().with("selected"), selected, 0.16);
+                        ui.painter().rect_filled(rect, 8, colors.selection.gamma_multiply(fade));
+                        let icon = if c.pinned { crate::icons::Glyph::Pin } else { crate::icons::Glyph::Chat };
+                        icon.paint(ui.painter(), rect.left_center() + egui::vec2(14.,0.),
+                            colors.muted.lerp_to_gamma(colors.accent, fade));
+                        let mut title_rect = title_rect;
+                        title_rect.min.x += 24.0;
                         let r = ui
                             .add_enabled_ui(!busy, |ui| {
                                 ui.put(
                                     title_rect,
-                                    egui::Button::new(RichText::new(title).size(theme::size::UI).color(colors.text))
-                                        .fill(if c.id == active { colors.selection } else { Color32::TRANSPARENT })
+                                    egui::Button::new(RichText::new(&c.title).size(theme::size::UI).color(colors.text))
+                                        .fill(Color32::TRANSPARENT)
                                         .stroke(egui::Stroke::NONE)
                                         .corner_radius(7)
                                         .right_text("")
@@ -171,7 +129,7 @@ impl App {
                                 egui::containers::menu::MenuButton::from_button(
                                     egui::Button::new(RichText::new("⋯").size(19.0).color(colors.muted))
                                         .frame_when_inactive(false)
-                                        .min_size(egui::vec2(menu_width, 37.0)),
+                                        .min_size(egui::vec2(menu_width, row_height)),
                                 )
                                 .ui(ui, |ui| {
                                     if ui.button(tr("Переименовать")).clicked() {
@@ -197,7 +155,7 @@ impl App {
                 };
                 let groups = chat_groups(&self.store.chats, &self.search);
                 // With one project (or none) a header would only take room.
-                if groups.len() < 2 {
+                if groups.len() < 2 && groups.first().is_none_or(|(name,_)|name.is_empty()) {
                     for c in groups.iter().flat_map(|(_, chats)| chats) {
                         row(ui, c);
                     }
@@ -213,7 +171,7 @@ impl App {
                             .unwrap_or_else(|| project.clone())
                     };
                     let group = egui::CollapsingHeader::new(
-                        RichText::new(name).size(theme::size::SMALL).color(colors.muted),
+                        RichText::new(name).size(theme::size::UI).strong().color(colors.text),
                     )
                     .id_salt(("chat-group", project.as_str()))
                     .default_open(true)

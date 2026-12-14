@@ -2,6 +2,7 @@ use crate::{
     App,
     agent_tools::{Action, State},
     i18n::tr,
+    icons::Glyph,
     theme,
 };
 use eframe::egui::{self, RichText};
@@ -102,9 +103,14 @@ pub fn subject(action: &Action) -> (String, String) {
 fn status_icon(ui: &mut egui::Ui, state: State) {
     let colors = theme::current(ui.ctx());
     let danger = ui.visuals().error_fg_color;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
     let c = rect.center();
     let p = ui.painter();
+    let color = match state {
+        State::Done => colors.green, State::Failed => danger,
+        State::Running | State::Waiting => colors.accent, _ => colors.muted,
+    };
+    p.circle_filled(c, 10.0, colors.bg.lerp_to_gamma(color,0.23));
     match state {
         State::Done => {
             let stroke = egui::Stroke::new(1.8, colors.green);
@@ -116,8 +122,15 @@ fn status_icon(ui: &mut egui::Ui, state: State) {
             p.line_segment([c + egui::vec2(-3.5, -3.5), c + egui::vec2(3.5, 3.5)], stroke);
             p.line_segment([c + egui::vec2(3.5, -3.5), c + egui::vec2(-3.5, 3.5)], stroke);
         }
-        State::Running | State::Waiting => {
-            p.circle_filled(c, 3.5, colors.accent);
+        State::Running => {
+            let t = crate::motion::pulse(ui.ctx(), 5.0);
+            p.circle_stroke(c, 5.0 + 4.0*t, egui::Stroke::new(1.4, colors.accent.gamma_multiply(1.0 - 0.75*t)));
+            p.circle_filled(c, 3.0, colors.accent);
+        }
+        State::Waiting => {
+            for x in [-2., 2.] {
+                p.line_segment([c+egui::vec2(x,-4.), c+egui::vec2(x,4.)], egui::Stroke::new(2., colors.accent));
+            }
         }
         State::Denied | State::Cancelled | State::Undone => {
             p.line_segment([c + egui::vec2(-3.5, 0.0), c + egui::vec2(3.5, 0.0)], egui::Stroke::new(1.8, colors.muted));
@@ -243,84 +256,203 @@ fn details(ui: &mut egui::Ui, action: &Action, n: usize, busy: bool, undo: &mut 
         *undo = Some(n);
     }
 }
-fn step(ui: &mut egui::Ui, action: &Action, n: usize, busy: bool, undo: &mut Option<usize>) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase { Explore, Edit, Verify, Command }
+
+impl Phase {
+    fn successful(a: &Action) -> Option<Self> {
+        if a.state != State::Done { return None; }
+        match a.tool.as_str() {
+            _ if folds(a) => Some(Self::Explore),
+            "edit_file" | "create_file" => Some(Self::Edit),
+            "check" => Some(Self::Verify),
+            "run_command" => {
+                let mut words = a.arguments["command"].as_str().unwrap_or("").split_whitespace();
+                let verify = matches!((words.next(), words.next()),
+                    (Some("cargo" | "dotnet"), Some("test" | "check" | "build" | "clippy"))
+                    | (Some("npm" | "pnpm" | "yarn"), Some("test" | "build"))
+                    | (Some("pytest" | "ruff" | "mypy"), _));
+                Some(if verify { Self::Verify } else { Self::Command })
+            }
+            _ => None,
+        }
+    }
+
+    fn heading(self) -> (Glyph, &'static str) {
+        match self {
+            Self::Explore => (Glyph::Search, tr("Изучение проекта")),
+            Self::Edit => (Glyph::Edit, tr("Изменение кода")),
+            Self::Verify => (Glyph::Check, tr("Проверки")),
+            Self::Command => (Glyph::Terminal, tr("Команды")),
+        }
+    }
+}
+
+fn phase_group(actions: &[Action]) -> Option<(Phase, usize)> {
+    let phase = Phase::successful(actions.first()?)?;
+    let len = actions.iter().take_while(|a| Phase::successful(a) == Some(phase)).count();
+    (len >= 2).then_some((phase, len))
+}
+
+fn summary(phase: Phase, group: &[Action]) -> String {
+    if matches!(phase, Phase::Explore | Phase::Edit) {
+        let mut files = std::collections::HashSet::new();
+        let mut searches = 0;
+        for a in group {
+            match a.tool.as_str() {
+                "read_files" => files.extend(a.arguments["files"].as_array().into_iter()
+                    .flatten().filter_map(|f| f["path"].as_str())),
+                "search_files" | "find_symbol" => searches += 1,
+                "edit_file" | "create_file" | "read_file" | "file_outline" => {
+                    if let Some(path) = a.arguments["path"].as_str() { files.insert(path); }
+                }
+                _ => {}
+            }
+        }
+        let mut parts = Vec::new();
+        if !files.is_empty() { parts.push(crate::lformat!("Файлов: {}", "Files: {}", files.len())); }
+        if searches > 0 { parts.push(crate::lformat!("Поисков: {searches}", "Searches: {searches}")); }
+        if !parts.is_empty() { return parts.join(" · "); }
+    }
+    crate::lformat!("Шагов: {}", "Steps: {}", group.len())
+}
+
+fn end_labels(ui: &mut egui::Ui, seconds: Option<f64>, state: Option<(&str, egui::Color32)>) {
+    if seconds.is_none() && state.is_none() { return; }
+    let muted = theme::current(ui.ctx()).muted;
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.add_space(8.);
+        if let Some(s) = seconds.filter(|_| ui.available_width() > 62.) {
+            let text = if s < 0.01 {crate::lformat!("{:.1} мс","{:.1} ms",s*1000.0)}
+                else {crate::lformat!("{s:.2} с","{s:.2} s")};
+            ui.label(RichText::new(text).size(theme::size::CAPTION).color(muted));
+            ui.add_space(8.);
+        }
+        if let Some((label, tone)) = state {
+            ui.add(egui::Label::new(RichText::new(label).size(theme::size::CAPTION).color(tone)).truncate())
+                .on_hover_text(label);
+        }
+    });
+}
+
+fn step(ui: &mut egui::Ui, action: &Action, n: usize, busy: bool, undo: &mut Option<usize>, seconds: Option<f64>) {
     let colors = theme::current(ui.ctx());
-    let danger = ui.visuals().error_fg_color;
-    let id = ui.make_persistent_id(("agent-action", action.id));
+    let id = ui.make_persistent_id(("agent-action", action.id, action.state == State::Waiting));
     let (short, full) = subject(action);
-    egui::collapsing_header::CollapsingState::load_with_default_open(
-        ui.ctx(),
-        id,
-        action.state == State::Waiting,
-    )
-    .show_header(ui, |ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        status_icon(ui, action.state);
-        ui.label(RichText::new(tr(action.label())).size(theme::size::UI).color(colors.text));
-        if !short.is_empty() {
-            ui.add(egui::Label::new(RichText::new(&short).size(theme::size::UI).color(colors.muted)).truncate())
-                .on_hover_text(&full);
-        }
-        if action.state != State::Done {
-            let color = match action.state {
-                State::Failed => danger,
-                State::Running | State::Waiting => colors.accent,
-                _ => colors.muted,
-            };
-            ui.label(RichText::new(tr(action.state.label())).size(theme::size::CAPTION).color(color));
-        }
-    })
-    .body(|ui| details(ui, action, n, busy, undo));
+    let active = matches!(action.state, State::Waiting | State::Running);
+    let tone = match action.state {
+        State::Failed => colors.danger,
+        State::Waiting | State::Running => colors.accent,
+        State::Done => colors.text,
+        _ => colors.muted,
+    };
+    let highlighted = active || action.state == State::Failed;
+    let fill = if highlighted { colors.bg.lerp_to_gamma(tone, 0.10) } else { egui::Color32::TRANSPARENT };
+    egui::Frame::new().fill(fill).corner_radius(7).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        let mut clicked = false;
+        let mut header = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, action.state == State::Waiting)
+            .show_header(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                status_icon(ui, action.state);
+                let room = ui.available_width();
+                let label = tr(action.label());
+                let heading = if room < 295. && action.state != State::Done {
+                    format!("{} · {label}", tr(action.state.label()))
+                } else { label.to_owned() };
+                ui.scope(|ui| {
+                    ui.set_max_width((room * 0.65).max(40.));
+                    clicked = ui.add(egui::Label::new(RichText::new(&heading).size(theme::size::UI).color(tone))
+                        .sense(egui::Sense::click()).truncate()).on_hover_text(&heading).clicked();
+                });
+                let state_label = (room >= 295. && action.state != State::Done)
+                    .then(|| (tr(action.state.label()), tone));
+                let status_width = state_label.map_or(0., |(label, _)| {
+                    ui.painter().layout_no_wrap(label.into(), egui::FontId::proportional(theme::size::CAPTION), tone)
+                        .size().x + 22.
+                });
+                let counts = action.tool == "edit_file" && action.state == State::Done
+                    && action.after.is_some() && ui.available_width() > 225.;
+                let reserve = status_width + if seconds.is_some() && ui.available_width() > status_width + 150. { 82. } else { 0. }
+                    + if counts { 96. } else { 0. };
+                if !short.is_empty() && ui.available_width() > reserve + 28. {
+                    ui.scope(|ui| {
+                        ui.set_max_width((ui.available_width()-reserve-8.).max(16.));
+                        ui.add(egui::Label::new(RichText::new(short).size(theme::size::UI).color(colors.muted)).truncate())
+                            .on_hover_text(full);
+                    });
+                }
+                if counts {
+                    let key = id.with("line-counts");
+                    let (added, removed) = ui.ctx().data(|d| d.get_temp::<(usize,usize)>(key)).unwrap_or_else(|| {
+                        let change = crate::agent_changes::of_action(action);
+                        let counts = (change.added, change.removed);
+                        ui.ctx().data_mut(|d| d.insert_temp(key, counts));
+                        counts
+                    });
+                    crate::agent_changes::counts(ui, added, removed, &colors);
+                }
+                let timed = seconds.filter(|_| ui.available_width() > status_width + 70.);
+                end_labels(ui, timed, state_label);
+            });
+        if clicked { header.toggle(); }
+        header.body(|ui| details(ui, action, n, busy, undo));
+    });
     // A failure explains itself without opening the step.
     if action.state == State::Failed {
         if let Some(line) = action.result.lines().find(|l| !l.trim().is_empty()) {
             let line = line.trim().trim_start_matches("Tool error:").trim();
             ui.horizontal(|ui| {
                 ui.add_space(42.0);
-                ui.add(egui::Label::new(RichText::new(line).size(theme::size::CAPTION).color(colors.muted)).wrap());
+                ui.add(egui::Label::new(RichText::new(line).size(theme::size::CAPTION).color(colors.danger)).wrap());
             });
         }
     }
 }
-/// Agent steps as a compact list with a rail on the left. Consecutive
-/// successful reads fold into one expandable step.
-pub fn cards(ui: &mut egui::Ui, actions: &[Action], busy: bool) -> Option<usize> {
+/// Keep original indices for undo. Failed, pending and cancelled actions always stand alone.
+pub fn cards(ui: &mut egui::Ui, actions: &[Action], busy: bool, times: &std::collections::HashMap<u64, f64>) -> Option<usize> {
     let colors = theme::current(ui.ctx());
     let mut undo = None;
+    let time = |a: &Action| times.get(&a.id).copied();
     let frame = egui::Frame::new()
-        .inner_margin(egui::Margin { left: 14, right: 0, top: 2, bottom: 2 })
+        .inner_margin(egui::Margin { left: 12, right: 0, top: 2, bottom: 2 })
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().item_spacing.y = (ui.spacing().item_spacing.y - 3.).max(2.);
             let mut i = 0;
             while i < actions.len() {
-                let mut j = i;
-                while j < actions.len() && folds(&actions[j]) {
-                    j += 1;
-                }
-                if j - i >= 2 {
-                    let group = &actions[i..j];
-                    let names: Vec<String> = group.iter().map(|a| subject(a).0).filter(|n| !n.is_empty()).collect();
-                    let shown = names.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
-                    let rest = names.len().saturating_sub(4);
-                    let id = ui.make_persistent_id(("agent-reads", group[0].id));
-                    egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+                if let Some((phase, len)) = phase_group(&actions[i..]) {
+                    let group = &actions[i..i+len];
+                    let id = ui.make_persistent_id(("agent-phase", group[0].id));
+                    let mut clicked = false;
+                    let mut header = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
                         .show_header(ui, |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            status_icon(ui, State::Done);
-                            ui.label(RichText::new(tr("Изучение проекта")).size(theme::size::UI).color(colors.text));
-                            ui.label(RichText::new(group.len().to_string()).size(theme::size::UI).color(colors.muted));
-                            let text = if rest > 0 { format!("{shown} +{rest}") } else { shown };
-                            ui.add(egui::Label::new(RichText::new(text).size(theme::size::UI).color(colors.muted)).truncate())
-                                .on_hover_text(names.join("\n"));
-                        })
-                        .body(|ui| {
-                            for (k, action) in group.iter().enumerate() {
-                                step(ui, action, i + k, busy, &mut undo);
+                            ui.spacing_mut().item_spacing.x = 6.;
+                            let (icon, heading) = phase.heading();
+                            icon.show(ui, colors.green);
+                            let text = summary(phase, group);
+                            clicked = ui.add(egui::Label::new(RichText::new(heading).size(theme::size::UI).color(colors.text))
+                                .sense(egui::Sense::click()).truncate()).on_hover_text(&text).clicked();
+                            ui.add_space(5.);
+                            let total = group.iter().map(time).sum::<Option<f64>>();
+                            let room = ui.available_width() - if total.is_some() { 80. } else { 8. };
+                            if room > 44. {
+                                ui.scope(|ui| {
+                                    ui.set_max_width(room);
+                                    ui.add(egui::Label::new(RichText::new(&text).size(theme::size::SMALL).color(colors.muted)).truncate())
+                                        .on_hover_text(text);
+                                });
                             }
+                            end_labels(ui, total, None);
                         });
-                    i = j;
+                    if clicked { header.toggle(); }
+                    header.body(|ui| {
+                        for (k, action) in group.iter().enumerate() {
+                            step(ui, action, i + k, busy, &mut undo, time(action));
+                        }
+                    });
+                    i += len;
                 } else {
-                    step(ui, &actions[i], i, busy, &mut undo);
+                    step(ui, &actions[i], i, busy, &mut undo, time(&actions[i]));
                     i += 1;
                 }
             }
@@ -357,6 +489,85 @@ mod step_tests {
         }
     }
     #[test]
+    fn grouped_edits_open_and_undo_the_original_action_index() {
+        let ctx = theme::test_context();
+        crate::motion::set_enabled(&ctx, false);
+        let mut actions = vec![action("read_file", json!({"path":"a.rs"}), State::Done)];
+        for (id, path) in [(2, "b.rs"), (3, "c.rs")] {
+            let mut edit = action("edit_file", json!({"path":path}), State::Done);
+            edit.id = id;
+            edit.before = Some("old".into());
+            edit.after = Some("new".into());
+            actions.push(edit);
+        }
+        let mut fail = action("check", json!({}), State::Failed);
+        fail.id = 4;
+        fail.result = "Tool error: test error".into();
+        actions.push(fail);
+        let mut time = 0.;
+        let mut frame = |click: Option<egui::Pos2>| {
+            time += 0.25;
+            let mut events = Vec::new();
+            if let Some(pos) = click {
+                events.push(egui::Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    events.push(egui::Event::PointerButton {
+                        pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+                    });
+                }
+            }
+            let mut undo = None;
+            let output = ctx.run(egui::RawInput {
+                events, time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 800.))),
+                ..Default::default()
+            }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    undo = cards(ui, &actions, false, &Default::default());
+                });
+            });
+            let mut labels = std::collections::HashMap::new();
+            for item in output.shapes {
+                if let egui::Shape::Text(t) = item.shape {
+                    labels.insert(t.galley.job.text.clone(), t.pos + t.galley.rect.center().to_vec2());
+                }
+            }
+            (labels, undo)
+        };
+        frame(None);
+        let (closed, _) = frame(None);
+        assert!(closed.contains_key("test error"));
+        assert!(!closed.contains_key("c.rs"));
+        frame(Some(closed[tr("Изменение кода")]));
+        let (open, _) = frame(None);
+        assert!(open.contains_key("b.rs") && open.contains_key("c.rs"));
+        // Both edits have the same label. The last rendered one is c.rs.
+        frame(Some(open[tr("Редактирует файл")]));
+        let (details, _) = frame(None);
+        let (_, undo) = frame(Some(details[tr("Отменить правку")]));
+        assert_eq!(undo, Some(2));
+    }
+
+    #[test]
+    fn timeline_only_combines_adjacent_successes() {
+        let edit = action("edit_file", json!({"path":"x.cs"}), State::Done);
+        let check = action("check", json!({}), State::Done);
+        let test = action("run_command", json!({"command":"dotnet test"}), State::Done);
+        assert_eq!(phase_group(&[check.clone(), test]), Some((Phase::Verify, 2)));
+        assert_eq!(phase_group(&[edit.clone(), edit.clone(), check.clone()]), Some((Phase::Edit, 2)));
+        for state in [State::Failed, State::Running, State::Waiting, State::Cancelled, State::Undone, State::Denied] {
+            let mut mid = edit.clone();
+            mid.state = state;
+            assert_eq!(phase_group(&[edit.clone(), mid.clone(), edit.clone()]), None);
+            assert_eq!(phase_group(&[mid, edit.clone()]), None);
+        }
+        let read = action("read_files", json!({"files":[{"path":"a"},{"path":"b"}]}), State::Done);
+        let query = action("search_files", json!({"query":"foo"}), State::Done);
+        let info = summary(Phase::Explore, &[read.clone(), read, query]);
+        assert!(info.contains('2') && info.contains('1'));
+    }
+
+    #[test]
     fn steps_show_short_subjects_and_only_successful_reads_fold() {
         let read = action("read_file", json!({"path":"desktop-src\\src\\ui.rs"}), State::Done);
         assert_eq!(subject(&read), ("ui.rs".into(), "desktop-src\\src\\ui.rs".into()));
@@ -380,18 +591,22 @@ impl App {
         let colors = self.store.settings.theme.palette();
         let mut changed = false;
         let mut pick = false;
-        ui.add_enabled_ui(!self.busy, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                changed |= ui
-                    .selectable_value(&mut self.store.chats[i].agent.enabled, false, tr("Чат"))
-                    .changed();
-                changed |= ui
-                    .selectable_value(&mut self.store.chats[i].agent.enabled, true, tr("Агент"))
-                    .changed();
+        let enabled = self.store.chats[i].agent.enabled;
+        let label = if enabled {tr("Агент")} else {tr("Чат")};
+        let trigger = ui.add_enabled(!self.busy, egui::Button::new(format!("{label}  ▾"))
+            .min_size(egui::vec2(74.0,38.0)).corner_radius(9)
+            .stroke(egui::Stroke::new(1.0,if enabled {colors.accent} else {colors.line}))
+            .fill(colors.surface)).on_hover_text(tr("Параметры агента"));
+        egui::Popup::menu(&trigger).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_min_width(210.0);
+            ui.add_enabled_ui(!self.busy, |ui| {
+                ui.horizontal(|ui| {
+                    changed |= ui.selectable_value(&mut self.store.chats[i].agent.enabled,false,tr("Чат")).changed();
+                    changed |= ui.selectable_value(&mut self.store.chats[i].agent.enabled,true,tr("Агент")).changed();
+                });
                 if self.store.chats[i].agent.enabled {
-                    if ui.button(tr("Выбрать проект…")).clicked() {
-                        pick = true;
-                    }
+                    ui.separator();
+                    if ui.button(tr("Выбрать проект…")).clicked() {pick=true;ui.close();}
                     changed |= ui
                         .checkbox(
                             &mut self.store.chats[i].agent.read_only,
@@ -426,31 +641,15 @@ impl App {
                 }
             });
         });
-        if pick {
-            if let Some(folder) = rfd::FileDialog::new()
-                .set_title(tr("Выберите папку проекта"))
-                .pick_folder()
-            {
-                self.store.chats[i].agent.project = folder.to_string_lossy().into();
-                changed = true;
-            }
-        }
-        if self.store.chats[i].agent.enabled {
-            let project = &self.store.chats[i].agent.project;
-            let label = if project.is_empty() {
-                tr("Выберите проект для работы агента")
-            } else {
-                project.as_str()
-            };
-            ui.add(
-                egui::Label::new(RichText::new(label).size(theme::size::CAPTION).color(colors.muted)).truncate(),
-            )
-            .on_hover_text(label);
-        }
-        if changed {
+        if pick { self.choose_agent_project(); }
+        if changed { self.persist(); }
+    }
+    pub(super) fn choose_agent_project(&mut self) {
+        if let Some(folder) = rfd::FileDialog::new().set_title(tr("Выберите папку проекта")).pick_folder() {
+            let i = self.index();
+            self.store.chats[i].agent.project = folder.to_string_lossy().into();
             self.persist();
         }
-        ui.add_space(6.0);
     }
     pub(super) fn agent_confirmation(&mut self, ctx: &egui::Context) {
         let Some(pending) = &self.agent_pending else {

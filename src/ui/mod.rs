@@ -90,8 +90,7 @@ pub(crate) fn flat_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui
         egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), selected, text)
     });
     let hover =
-        ui.ctx()
-            .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.09);
+        crate::motion::toggle(ui.ctx(), response.id.with("hover"), response.hovered(), 0.09);
     let opacity = if selected || response.is_pointer_button_down_on() {
         1.0
     } else {
@@ -107,8 +106,10 @@ pub(crate) fn flat_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui
             egui::StrokeKind::Inside,
         );
     }
+    let icon = if selected { crate::icons::Glyph::Chat } else { crate::icons::Glyph::Settings };
+    icon.paint(ui.painter(), rect.left_center() + egui::vec2(14.,0.), colors.muted);
     ui.painter().text(
-        rect.left_center() + egui::vec2(10.0, 0.0),
+        rect.left_center() + egui::vec2(30.0, 0.0),
         egui::Align2::LEFT_CENTER,
         text,
         egui::FontId::proportional(theme::size::EMPHASIS),
@@ -240,6 +241,7 @@ impl eframe::App for App {
             self.dirty = true;
         }
         self.store.settings.theme.apply(ctx);
+        self.store.settings.density.apply(ctx);
         if crate::motion::enabled(ctx) != self.store.settings.animations
             || (ctx.style().animation_time == 0.0) == self.store.settings.animations
         {

@@ -876,13 +876,7 @@ impl App {
                     if self.busy && id == self.request_id {
                         let i = self.index();
                         if let Some(message) = self.store.chats[i].messages.last_mut() {
-                            if let Some(existing) =
-                                message.agent_actions.iter_mut().find(|a| a.id == action.id)
-                            {
-                                *existing = action;
-                            } else {
-                                message.agent_actions.push(action);
-                            }
+                            message.update_action(action);
                             self.dirty = true;
                         }
                     }
@@ -947,7 +941,7 @@ impl App {
                     self.status = self.reply_state.label().into();
                     let i = self.index();
                     if let Some(m) = self.store.chats[i].messages.last_mut() {
-                        m.content.push_str(&t);
+                        m.append_text(&t);
                         self.dirty = true;
                     }
                 }
@@ -957,7 +951,7 @@ impl App {
                     }
                     let i = self.index();
                     if let Some(m) = self.store.chats[i].messages.last_mut() {
-                        m.reasoning.push_str(&t);
+                        m.append_thinking(&t);
                         self.dirty = true;
                     }
                 }

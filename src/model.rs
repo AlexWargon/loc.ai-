@@ -12,6 +12,15 @@ pub fn now() -> u64 {
         .as_millis() as u64
 }
 
+/// Byte ranges into the two UTF-8 strings, or indices into agent_actions.
+/// The payload stays in the original fields for copying, export and inference.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplyBlock {
+    Text(std::ops::Range<usize>),
+    Thinking(std::ops::Range<usize>),
+    Tools(std::ops::Range<usize>),
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Message {
     pub role: String,
@@ -38,6 +47,8 @@ pub struct Message {
     /// The model's thinking before the answer; shown folded, never sent back.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reasoning: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<ReplyBlock>,
     /// An agent answer written in the planning step, awaiting approval.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plan: bool,    /// Git snapshot of the project before this agent task.
@@ -63,6 +74,8 @@ pub struct AnswerVersion {
     pub interrupted: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reasoning: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<ReplyBlock>,
 }
 impl Message {
     pub fn new(role: &str, content: String) -> Self {
@@ -79,11 +92,69 @@ impl Message {
             agent_wire: vec![],
             time: now(),
             reasoning: String::new(),
+            blocks: Vec::new(),
             plan: false,
             learned: vec![],
             checkpoint: None,
             restored_from: None,
         }
+    }
+    pub fn append_text(&mut self, chunk: &str) {
+        if chunk.is_empty() { return; }
+        let start = self.content.len();
+        self.content.push_str(chunk);
+        let end = self.content.len();
+        match self.blocks.last_mut() {
+            Some(ReplyBlock::Text(r)) => r.end = end,
+            _ => self.blocks.push(ReplyBlock::Text(start..end)),
+        }
+    }
+    pub fn append_thinking(&mut self, chunk: &str) {
+        if chunk.is_empty() { return; }
+        let start = self.reasoning.len();
+        self.reasoning.push_str(chunk);
+        let end = self.reasoning.len();
+        match self.blocks.last_mut() {
+            Some(ReplyBlock::Thinking(r)) => r.end = end,
+            _ => self.blocks.push(ReplyBlock::Thinking(start..end)),
+        }
+    }
+    pub fn update_action(&mut self, action: crate::agent_tools::Action) {
+        // A tool transitions from waiting to running to done in the same row.
+        if let Some(existing) = self.agent_actions.iter_mut().rev().find(|a| a.id == action.id) {
+            *existing = action;
+            return;
+        }
+        let start = self.agent_actions.len();
+        self.agent_actions.push(action);
+        match self.blocks.last_mut() {
+            Some(ReplyBlock::Tools(r)) => r.end = start + 1,
+            _ => self.blocks.push(ReplyBlock::Tools(start..start + 1)),
+        }
+    }
+    /// Imported data can lack ordering or contain stale offsets. Never slice
+    /// partial characters or hide content in either case.
+    pub fn reply_blocks(&self) -> std::borrow::Cow<'_, [ReplyBlock]> {
+        use ReplyBlock::*;
+        let mut next = [0; 3];
+        let valid = self.blocks.iter().all(|block| {
+            let (i, r, exists) = match block {
+                Text(r) => (0, r, self.content.get(r.clone()).is_some()),
+                Thinking(r) => (1, r, self.reasoning.get(r.clone()).is_some()),
+                Tools(r) => (2, r, self.agent_actions.get(r.clone()).is_some()),
+            };
+            if !exists || r.is_empty() || r.start != next[i] { return false; }
+            next[i] = r.end;
+            true
+        });
+        if valid && next == [self.content.len(), self.reasoning.len(), self.agent_actions.len()] {
+            return std::borrow::Cow::Borrowed(&self.blocks);
+        }
+        let mut legacy = Vec::with_capacity(3);
+        if !self.reasoning.is_empty() { legacy.push(Thinking(0..self.reasoning.len())); }
+        if !self.agent_actions.is_empty() { legacy.push(Tools(0..self.agent_actions.len())); }
+        if !self.content.is_empty() { legacy.push(Text(0..self.content.len())); }
+        std::borrow::Cow::Owned(legacy)
     }
     pub fn save_version(&mut self) {
         let v = AnswerVersion {
@@ -94,6 +165,7 @@ impl Message {
             stats: self.stats.clone(),
             interrupted: self.interrupted,
             reasoning: self.reasoning.clone(),
+            blocks: self.blocks.clone(),
         };
         if let Some(old) = self.versions.get_mut(self.version_index) {
             *old = v;
@@ -115,6 +187,7 @@ impl Message {
         self.agent_actions = v.agent_actions;
         self.agent_wire = v.agent_wire;
         self.reasoning = v.reasoning;
+        self.blocks = v.blocks;
         self.version_index = index;
     }
     pub fn regenerate(&mut self, model_name: String) {
@@ -122,6 +195,7 @@ impl Message {
         self.version_index = self.versions.len();
         self.content.clear();
         self.reasoning.clear();
+        self.blocks.clear();
         self.model_name = model_name;
         self.stats = None;
         self.interrupted = false;
@@ -210,6 +284,7 @@ pub struct Settings {
     pub idle_unload_minutes: u32,
     pub unload_on_exit: bool,
     pub theme: crate::theme::Theme,
+    pub density: crate::theme::Density,
     pub language: crate::i18n::Language,
     /// Interface motion: fades, typing dots, progress line.
     pub animations: bool,
@@ -290,6 +365,7 @@ impl Default for Settings {
             idle_unload_minutes: 0,
             unload_on_exit: false,
             theme: crate::theme::Theme::default(),
+            density: crate::theme::Density::default(),
             language: crate::i18n::Language::default(),
             animations: true,
             presence_penalty: 1.5,
@@ -372,6 +448,8 @@ pub struct GenerationStats {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AgentTiming {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_id: Option<u64>,
     pub name: String,
     pub seconds: f64,
     pub request: Option<RequestTiming>,
@@ -611,6 +689,18 @@ mod tests {
         assert!(s.model_settings.is_empty());
         assert_eq!(s.settings.idle_unload_minutes, 0);
         assert!(!s.settings.unload_on_exit);
+    }
+    #[test]
+    fn missing_or_invalid_reply_order_preserves_all_content() {
+        use ReplyBlock::*;
+        let mut m = Message::new("assistant", "Да".into());
+        m.reasoning = "ok".into();
+        let legacy = [Thinking(0..2), Text(0..4)];
+        assert_eq!(m.reply_blocks().as_ref(), legacy);
+        m.blocks = vec![Text(0..1), Thinking(0..2), Text(1..4)];
+        assert_eq!(m.reply_blocks().as_ref(), legacy);
+        m.blocks = vec![Tools(0..10)];
+        assert_eq!(m.reply_blocks().as_ref(), legacy);
     }
     #[test]
     fn answer_versions_survive_reload_and_selection() {

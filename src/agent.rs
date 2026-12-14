@@ -747,6 +747,7 @@ impl Session {
             }
         }
         self.stats.agent_steps.push(AgentTiming {
+            action_id: None,
             name: format!("{:?}", self.choice.backend),
             seconds: start.elapsed().as_secs_f64(),
             request: Some(RequestTiming {
@@ -850,6 +851,7 @@ impl Session {
                 let started = Instant::now();
                 let output = agent_tools::execute(&action, &self.cancel);
                 self.stats.agent_steps.push(AgentTiming {
+                    action_id: Some(action.id),
                     name: action.tool.clone(),
                     seconds: started.elapsed().as_secs_f64(),
                     request: None,
@@ -1477,6 +1479,7 @@ mod tests {
         assert_eq!(stats.agent_cache(), None);
         for (input, cached) in [(100,Some(50)), (900,Some(900)), (999,None), (1,Some(9))] {
             stats.agent_steps.push(AgentTiming {
+                action_id: None,
                 name: "Strata".into(), seconds: 0.0,
                 request: Some(RequestTiming {effort:ThinkingLevel::Off, first_s:None,
                     input:Some(input), cached, output:None, rate:None}),
@@ -1490,6 +1493,7 @@ mod tests {
         let mut stats: GenerationStats = serde_json::from_str(r#"{"elapsed_s":2.0}"#).unwrap();
         assert!(stats.agent_steps.is_empty());
         stats.agent_steps.push(AgentTiming {
+            action_id: None,
             name: "check".into(),
             seconds: 0.35,
             request: None,

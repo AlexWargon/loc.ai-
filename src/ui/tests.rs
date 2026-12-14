@@ -83,6 +83,114 @@ mod panel_tests {
         );
     }
     #[test]
+    fn reply_events_keep_order_across_save_and_retry() {
+        use crate::model::ReplyBlock::*;
+        use crate::agent_tools::{Action, State};
+        let mut app = crate::app_tests::app();
+        let ctx = theme::test_context();
+        app.store.chats[0].messages.push(Message::new("assistant", String::new()));
+        app.start_reply_tracking();
+        let tool = |id, state| Event::AgentAction(app.request_id, Action {
+            id, state, tool: "read_file".into(), project: String::new(),
+            arguments: serde_json::json!({"path":format!("{id}.rs")}),
+            result: String::new(), before: None, after: None,
+        });
+        for event in [
+            Event::Reasoning("ду".into()), Event::Reasoning("маю".into()),
+            tool(1, State::Running), tool(1, State::Done),
+            Event::Chunk("Нашёл".into()), Event::Chunk("!".into()),
+            Event::Reasoning("ещё".into()), tool(2, State::Running),
+            tool(2, State::Done), tool(3, State::Done),
+            Event::Chunk("\n\nГотово".into()),
+        ] { app.tx.send(event).unwrap(); }
+        app.poll(&ctx);
+        app.persist();
+        let mut store = crate::storage::load(&app.data_file).unwrap();
+        let m = store.chats[0].messages.last_mut().unwrap();
+        let expected = vec![Thinking(0..10), Tools(0..1), Text(0..11), Thinking(10..16),
+            Tools(1..3), Text(11..25)];
+        assert_eq!(m.reply_blocks().as_ref(), expected.as_slice());
+        assert_eq!(m.content, "Нашёл!\n\nГотово");
+        assert!(m.agent_actions.iter().all(|a| a.state == State::Done));
+        m.regenerate("retry".into());
+        assert!(m.reply_blocks().is_empty());
+        m.append_text("new");
+        m.select_version(0);
+        assert_eq!(m.blocks, expected);
+        m.select_version(1);
+        assert_eq!(m.blocks, [Text(0..3)]);
+    }
+
+    #[test]
+    fn thinking_cards_expand_independently_without_an_inner_height_limit() {
+        let ctx = theme::test_context();
+        let long = "line of thought\n".repeat(60);
+        let mut time = 0.;
+        let mut frame = |click: Option<egui::Pos2>| {
+            time += 0.1;
+            let mut events = vec![];
+            if let Some(pos) = click {
+                events.push(egui::Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    events.push(egui::Event::PointerButton {
+                        pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+                    });
+                }
+            }
+            let mut heights = [0.; 2];
+            let output = ctx.run(egui::RawInput {
+                events, time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(820., 2600.))),
+                ..Default::default()
+            }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    for (i, h) in heights.iter_mut().enumerate() {
+                        let before = ui.cursor().top();
+                        reasoning_block(ui, egui::Id::new(("thought",i)), &long, false, 17.);
+                        *h = ui.cursor().top() - before;
+                    }
+                });
+            });
+            let mut labels = std::collections::HashMap::new();
+            for item in output.shapes {
+                if let egui::Shape::Text(t) = item.shape {
+                    labels.entry(t.galley.job.text.clone()).or_insert(t.pos + t.galley.rect.center().to_vec2());
+                }
+            }
+            (labels, heights)
+        };
+        frame(None);
+        let (closed, base) = frame(None);
+        frame(Some(closed[tr("Размышления")]));
+        let (compact, sizes) = frame(None);
+        assert!(sizes[0] > 300. && sizes[0] < 500.);
+        assert_eq!(sizes[1], base[1]);
+        frame(Some(compact[tr("Раскрыть целиком")]));
+        let (full, sizes) = frame(None);
+        assert!(sizes[0] > 900.);
+        assert_eq!(sizes[1], base[1]);
+        frame(Some(full[tr("Компактный вид")]));
+        assert!(frame(None).1[0] < 500.);
+    }
+
+    #[test]
+    fn density_round_trips_and_changes_spacing_without_changing_font_size() {
+        use theme::Density::*;
+        let ctx = theme::test_context();
+        let mut settings: crate::model::Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.density, Normal);
+        let font = settings.font_size;
+        for (mode, gap) in [(Compact, 4.), (Comfortable, 12.), (Normal, 8.)] {
+            settings.density = mode;
+            settings = serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+            assert_eq!(settings.density, mode);
+            settings.density.apply(&ctx);
+            assert_eq!(ctx.style().spacing.item_spacing.y, gap);
+            assert_eq!(font, settings.font_size);
+        }
+    }
+
+    #[test]
     fn interface_wheel_scale_handles_notches_high_resolution_and_limits() {
         assert!((interface_wheel_scale(0.85, 120) - 0.90).abs() < 0.0001);
         assert!((interface_wheel_scale(0.85, -240) - 0.75).abs() < 0.0001);

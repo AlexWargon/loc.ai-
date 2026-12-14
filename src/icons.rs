@@ -3,6 +3,59 @@ use std::time::Duration;
 
 use super::theme;
 
+/// Navigation and tool icons share an 18-point canvas.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Glyph { Chat, Folder, Settings, Search, Edit, Terminal, Check, Pin }
+
+impl Glyph {
+    pub fn show(self, ui: &mut egui::Ui, color: Color32) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(18., 18.), egui::Sense::hover());
+        self.paint(ui.painter(), rect.center(), color);
+    }
+    pub fn paint(self, p: &egui::Painter, c: egui::Pos2, color: Color32) {
+        let stroke = egui::Stroke::new(1.5, color);
+        let at = |x, y| c + egui::vec2(x, y);
+        let line = |points: &[(f32, f32)]| {
+            p.add(egui::Shape::line(points.iter().map(|&(x,y)| at(x,y)).collect(), stroke));
+        };
+        match self {
+            Self::Chat => {
+                line(&[(-6.,4.),(-6.,7.),(-2.,4.),(5.,4.),(7.,2.),(7.,-4.),
+                        (5.,-6.),(-5.,-6.),(-7.,-4.),(-7.,3.),(-6.,4.)]);
+                line(&[(-3.,-1.),(3.,-1.)]);
+            }
+            Self::Folder => line(&[(-8.,-6.),(-2.,-6.),(0.,-4.),(8.,-4.),(8.,6.),(-8.,6.),(-8.,-6.)]),
+            Self::Settings => {
+                for (x,y) in [(-3.,-5.),(4.,0.),(-2.,5.)] {
+                    line(&[(-7.,y),(x-2.,y)]);
+                    line(&[(x+2.,y),(7.,y)]);
+                    p.circle_stroke(at(x,y), 1.8, stroke);
+                }
+            }
+            Self::Search => {
+                p.circle_stroke(at(-1.5,-1.5), 5., stroke);
+                line(&[(2.,2.),(7.,7.)]);
+            }
+            Self::Edit => {
+                line(&[(-7.,7.),(-6.,3.),(4.,-7.),(7.,-4.),(-3.,6.),(-7.,7.)]);
+                line(&[(1.,-4.),(4.,-1.)]);
+            }
+            Self::Terminal => {
+                line(&[(-6.,-5.),(-1.,0.),(-6.,5.)]);
+                line(&[(0.,5.),(7.,5.)]);
+            }
+            Self::Check => {
+                p.circle_stroke(c, 7., stroke);
+                line(&[(-3.5,0.),(-1.,2.5),(4.,-2.5)]);
+            }
+            Self::Pin => {
+                line(&[(-4.,-7.),(4.,-7.),(3.,-1.),(6.,2.),(-6.,2.),(-3.,-1.),(-4.,-7.)]);
+                line(&[(0.,2.),(0.,8.)]);
+            }
+        }
+    }
+}
+
 pub fn star(ui: &mut egui::Ui, size: f32) {
     let colors = theme::current(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());

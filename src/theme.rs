@@ -2,6 +2,35 @@ use eframe::egui::{self, Color32};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Density {
+    Compact,
+    #[default]
+    Normal,
+    Comfortable,
+}
+impl Density {
+    pub fn label(self) -> &'static str {
+        crate::i18n::tr(match self {
+            Self::Compact => "Компактный",
+            Self::Normal => "Обычный",
+            Self::Comfortable => "Просторный",
+        })
+    }
+    pub fn gap(self) -> f32 {
+        match self { Self::Compact => 4.0, Self::Normal => 8.0, Self::Comfortable => 12.0 }
+    }
+    pub fn apply(self, ctx: &egui::Context) {
+        let gap = self.gap();
+        if ctx.style().spacing.item_spacing.y != gap {
+            ctx.style_mut(|style| {
+                style.spacing.item_spacing.y = gap;
+                style.spacing.button_padding.y = 3.0 + gap * 0.5;
+            });
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Theme {
     #[default]
     Strata,
@@ -46,7 +75,7 @@ impl Theme {
             Self::Gruber => "Gruber",
             Self::Graphite => "Graphite",
             Self::Midnight => "Midnight",
-            Self::Bench => crate::i18n::tr("Стенд"),
+            Self::Bench => "Graphite Gold",
             Self::Nebula => "Nebula",
             Self::Terra => "Terra",
             Self::Abyss => "Abyss",
@@ -55,16 +84,16 @@ impl Theme {
     pub fn palette(self) -> Palette {
         match self {
             Self::Bench => Palette {
-                bg: rgb(0x16181b),
-                panel: rgb(0x1d2024),
-                surface: rgb(0x23272c),
-                line: rgb(0x2e3238),
-                text: rgb(0xe4e7eb),
-                muted: rgb(0x8f97a1),
+                bg: rgb(0x151619),
+                panel: rgb(0x1b1d20),
+                surface: rgb(0x24272b),
+                line: rgb(0x34373d),
+                text: rgb(0xeceef1),
+                muted: rgb(0xa1a8b2),
                 accent: rgb(0xe8b04a),
                 green: rgb(0x6fb38a),
-                selection: rgb(0x2a2f36),
-                user: rgb(0x262b31),
+                selection: rgb(0x39342c),
+                user: rgb(0x292c31),
                 assistant: rgb(0x1a1d20),
                 error: rgb(0x3a2426),
                 link: rgb(0x8fb4d8),
