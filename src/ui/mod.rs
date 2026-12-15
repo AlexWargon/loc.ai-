@@ -335,6 +335,13 @@ impl eframe::App for App {
         self.window_resize(ctx);
         self.chat_dialogs(ctx);
         self.downloads.show(ctx, &self.root, self.store.settings.theme.palette(), self.busy || self.connecting || self.ready);
+        if self.strata_models.show(ctx, &self.root, self.busy || self.connecting || self.ready) {
+            self.models = crate::backends::startup_catalog(&self.root);
+            if let Some(key) = self.strata_models.selected_key.take() { self.select_model(key); }
+            else if !self.models.iter().any(|m| m.key == self.store.settings.selected_model) {
+                self.select_model("strata-heretic".into());
+            }
+        }
         self.agent_confirmation(ctx);
         self.panel_drop_overlay(ctx);
         if !viewing_image && self.image_viewer.is_open() {

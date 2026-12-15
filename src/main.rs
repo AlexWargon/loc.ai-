@@ -8,6 +8,7 @@ mod agent_ui;
 mod attachments;
 mod backends;
 mod downloads;
+mod strata_models;
 mod clipboard;
 mod clock;
 mod color_emoji;
@@ -246,6 +247,7 @@ struct App {
     dirty: bool,
     last_save: Instant,
     downloads: downloads::Manager,
+    strata_models: strata_models::Manager,
     autosave: Option<std::thread::JoinHandle<Result<(), String>>>,
     focus_input: bool,
     search: String,
@@ -383,6 +385,7 @@ impl App {
             dirty: recovered,
             last_save: Instant::now(),
             downloads: Default::default(),
+            strata_models: Default::default(),
             autosave: None,
             focus_input: true,
             search: String::new(),
@@ -476,6 +479,7 @@ impl App {
         self.persist();
     }
     fn connect(&mut self, ctx: &egui::Context) {
+        if self.strata_models.preparing() { return; }
         let Some(mut choice) = self
             .models
             .iter()
@@ -1242,6 +1246,7 @@ mod app_tests {
             dirty: false,
             last_save: Instant::now(),
             downloads: Default::default(),
+            strata_models: Default::default(),
             autosave: None,
             focus_input: false,
             search: String::new(),

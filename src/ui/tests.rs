@@ -6,6 +6,27 @@ use super::{conversation::*, header::*};
 mod panel_tests {
     use super::*;
     #[test]
+    fn custom_strata_profile_shows_mtp_and_vision_switches() {
+        let mut app = crate::app_tests::app();
+        let mut model = crate::backends::ModelChoice::strata();
+        model.key = "strata:custom-profile".into(); model.load_key = "custom-profile.json".into();
+        app.store.settings.selected_model = model.key.clone(); app.models = vec![model];
+        let ctx = crate::theme::test_context();
+        for language in [crate::i18n::Language::Russian, crate::i18n::Language::English] {
+            language.activate();
+            let output = ctx.run(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.0,900.0))), ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.context_size_picker(ui,ctx));
+            });
+            let labels: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()), _ => None
+            }).collect();
+            assert!(labels.iter().any(|s| s.starts_with("MTP")), "{labels:?}");
+            assert!(labels.iter().any(|s| s.starts_with("Vision")), "{labels:?}");
+        }
+        crate::i18n::Language::Russian.activate();
+    }
+
+    #[test]
     fn transcript_width_centers_messages_reflows_cache_and_persists() {
         let mut app = crate::app_tests::app();
         app.store.settings.transcript_width = 640.0;

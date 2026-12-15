@@ -57,10 +57,10 @@ pub(crate) fn health() -> Result<Value, String> {
         .and_then(|r| r.json())
         .map_err(|e| e.to_string())
 }
-pub(crate) fn runtime(root: &Path, action: &str) -> Command {
+pub(crate) fn runtime_profile(root: &Path, action: &str, profile: &str) -> Command {
     let mut c = Command::new(root.join("runtime/terminal/current/python/python.exe"));
     c.arg(root.join("runtime/terminal/current/strata.py"))
-        .args(["runtime", action, "--profile", "launch-heretic-chat-8k"]);
+        .args(["runtime", action, "--profile", profile]);
     if action == "start" {
         c.args(["--wait", "600"]);
     }
@@ -95,18 +95,22 @@ pub(crate) fn notify(tx: &Sender<Event>, ctx: &eframe::egui::Context, e: Event) 
         ctx.request_repaint();
     }
 }
+#[cfg(test)]
 pub(crate) fn ready_context(h: &Value) -> Result<Option<u64>, String> {
-    if h["model"].as_str().is_some_and(|name| name != MODEL) {
+    ready_context_for(h, MODEL)
+}
+pub(crate) fn ready_context_for(h: &Value, model: &str) -> Result<Option<u64>, String> {
+    if h["model"].as_str().is_some_and(|name| name != model) {
         return Err("Порт 8081 занят другой моделью".into());
     }
-    Ok(if h["model"] == MODEL && h["loaded"] == true {
+    Ok(if h["model"] == model && h["loaded"] == true {
         Some(h["max_context"].as_u64().unwrap_or(32768))
     } else {
         None
     })
 }
-fn runtime_status(root: &Path) -> Option<Value> {
-    let output = runtime(root, "status").output().ok()?;
+fn runtime_status(root: &Path, profile: &str) -> Option<Value> {
+    let output = runtime_profile(root, "status", profile).output().ok()?;
     serde_json::from_slice(&output.stdout).ok()
 }
 fn managed_active(status: &Value) -> bool {
@@ -131,16 +135,26 @@ fn runtime_message(log: &str) -> String {
         .find_map(|v| v["error"]["message"].as_str().map(str::to_string))
         .unwrap_or_else(|| log.trim().to_string())
 }
+#[cfg(test)]
 fn await_strata_ready(
+    probe: impl FnMut() -> Result<Value, String>,
+    check_owner: impl FnMut() -> Result<(), String>,
+    pause: impl FnMut(),
+    timeout: Duration,
+) -> Result<u64, String> {
+    await_strata_ready_for(probe, check_owner, pause, timeout, MODEL)
+}
+fn await_strata_ready_for(
     mut probe: impl FnMut() -> Result<Value, String>,
     mut check_owner: impl FnMut() -> Result<(), String>,
     mut pause: impl FnMut(),
     timeout: Duration,
+    model: &str,
 ) -> Result<u64, String> {
     let started = Instant::now();
     loop {
         if let Ok(h) = probe() {
-            if let Some(context) = ready_context(&h)? {
+            if let Some(context) = ready_context_for(&h, model)? {
                 return Ok(context);
             }
         }
@@ -153,16 +167,18 @@ fn await_strata_ready(
         pause();
     }
 }
-pub fn ensure_strata(root: &Path) -> Result<u64, String> {
+pub fn ensure_strata_choice(root: &Path, choice: &ModelChoice) -> Result<u64, String> {
+    crate::strata_models::ensure_runtime_profile(root, choice)?;
+    let profile = crate::strata_models::profile(choice);
     if let Ok(h) = health() {
-        if let Some(context) = ready_context(&h)? {
+        if let Some(context) = ready_context_for(&h, &choice.model_id)? {
             return Ok(context);
         }
     }
     // A managed server may still be importing/loading, and /health may refuse
     // connections during that time. Its lease is not permission to start twice.
-    if !runtime_status(root).as_ref().is_some_and(managed_active) {
-        let out = runtime(root, "start").output().map_err(|e| e.to_string())?;
+    if !runtime_status(root, profile).as_ref().is_some_and(managed_active) {
+        let out = runtime_profile(root, "start", profile).output().map_err(|e| e.to_string())?;
         let log = format!(
             "{}\n{}",
             String::from_utf8_lossy(&out.stdout),
@@ -175,12 +191,12 @@ pub fn ensure_strata(root: &Path) -> Result<u64, String> {
         }
     }
     let mut checked = Instant::now() - Duration::from_secs(3);
-    await_strata_ready(
+    await_strata_ready_for(
         health,
         || {
             if checked.elapsed() >= Duration::from_secs(3) {
                 checked = Instant::now();
-                if let Some(status) = runtime_status(root) {
+                if let Some(status) = runtime_status(root, profile) {
                     if matches!(
                         status["state"].as_str(),
                         Some("failed" | "stopped" | "stale")
@@ -197,6 +213,7 @@ pub fn ensure_strata(root: &Path) -> Result<u64, String> {
         },
         || std::thread::sleep(Duration::from_millis(250)),
         Duration::from_secs(600),
+        &choice.model_id,
     )
 }
 pub fn stop(root: PathBuf, choice: ModelChoice, tx: Sender<Event>, ctx: eframe::egui::Context) {
@@ -591,6 +608,13 @@ pub fn client_stream_rate(tokens: u64, first: f64, last: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn model_identity_is_checked_for_custom_strata_profiles() {
+        let h = json!({"model":"other-moe", "loaded":true,"max_context":8192});
+        assert_eq!(ready_context_for(&h, "other-moe").unwrap(), Some(8192));
+        assert!(ready_context_for(&h, MODEL).is_err());
+        assert!(await_strata_ready_for(|| Ok(h.clone()), || Ok(()), || {}, Duration::ZERO, MODEL).is_err());
+    }
     #[test]
     fn existing_runtime_loading_is_waited_on_until_healthy() {
         let mut probes = 0;

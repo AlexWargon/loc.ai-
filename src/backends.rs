@@ -275,6 +275,7 @@ fn cache_path(root: &Path) -> PathBuf {
 }
 pub fn startup_catalog(root: &Path) -> Vec<ModelChoice> {
     let mut models = vec![configured_strata(root)];
+    models.extend(crate::strata_models::catalog(root));
     if let Some(cached) = std::fs::read(cache_path(root))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Vec<ModelChoice>>(&bytes).ok())
@@ -317,6 +318,7 @@ pub fn refresh_lm_studio(root: PathBuf, tx: Sender<Event>, ctx: eframe::egui::Co
                 if let Some(model) = models.iter_mut().find(|m| m.backend == Backend::Strata) {
                     *model = configured_strata(&root);
                 }
+                models.extend(crate::strata_models::catalog(&root));
                 if let Err(error) = cache_catalog(&root, &models) {
                     service::notify(
                         &tx,
@@ -339,7 +341,8 @@ pub fn refresh_lm_studio(root: PathBuf, tx: Sender<Event>, ctx: eframe::egui::Co
 }
 pub fn stop_choice(root: &Path, choice: &ModelChoice) -> Result<(), String> {
     if choice.backend == Backend::Strata {
-        let out = service::runtime(root, "stop")
+        crate::strata_models::ensure_runtime_profile(root, choice)?;
+        let out = service::runtime_profile(root, "stop", crate::strata_models::profile(choice))
             .output()
             .map_err(|e| e.to_string())?;
         if !out.status.success() {
@@ -363,7 +366,7 @@ pub fn stop_choice(root: &Path, choice: &ModelChoice) -> Result<(), String> {
 pub fn stop_on_exit(root: &Path, choice: &ModelChoice) {
     // The child finishes independently after the GUI process exits.
     let result = if choice.backend == Backend::Strata {
-        service::runtime(root, "stop")
+        service::runtime_profile(root, "stop", crate::strata_models::profile(choice))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -391,7 +394,7 @@ fn running(mut choice: ModelChoice) -> Option<(ModelChoice, u64)> {
     match choice.backend {
         Backend::Strata => {
             let h = service::health().ok()?;
-            let context = service::ready_context(&h).ok()??;
+            let context = service::ready_context_for(&h, &choice.model_id).ok()??;
             if !adoptable(Some(context), choice.context) {
                 return None;
             }
@@ -474,7 +477,7 @@ pub fn connect(
                 // An engine already running with another context size (left by
                 // an earlier session, or before the setting changed) is restarted.
                 if let Ok(h) = service::health() {
-                    if let Ok(Some(running)) = service::ready_context(&h) {
+                    if let Ok(Some(running)) = service::ready_context_for(&h, &choice.model_id) {
                         if running != choice.context
                             || h["images"].as_bool().is_some_and(|v| v != choice.vision)
                             || live_mtp(&choice).is_some_and(|v| v != choice.mtp)
@@ -483,7 +486,7 @@ pub fn connect(
                         }
                     }
                 }
-                let context = service::ensure_strata(&root)?;
+                let context = service::ensure_strata_choice(&root, &choice)?;
                 choice.vision = strata_vision(&choice);
                 choice.mtp = live_mtp(&choice).unwrap_or(false);
                 return Ok(context);

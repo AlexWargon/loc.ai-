@@ -275,7 +275,10 @@ impl App {
                     ui.separator();
                     section(ui,tr("Модель"));
                     self.model_picker(ui,ctx);
-                    if ui.link(tr("Загрузки моделей")).clicked() { self.downloads.open(); }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.link(tr("Модели Strata…")).clicked() { self.strata_models.open=true; }
+                        if ui.link(tr("Загрузки моделей")).clicked() { self.downloads.open(); }
+                    });
                     disclosure(ui,"generation-options",tr("Параметры генерации"),|ui| {
                     ui.add_space(15.0);row(ui,"Temperature",&format!("{:.2}",self.store.settings.temperature));
                     changed|=num_slider(ui,&mut self.store.settings.temperature,0.0..=1.5,0.01).changed();
@@ -448,7 +451,7 @@ impl App {
         let colors = self.store.settings.theme.palette();
         let mut key = self.store.settings.selected_model.clone();
         let label = self.model_label();
-        ui.add_enabled_ui(!self.busy && !self.connecting, |ui| {
+        ui.add_enabled_ui(!self.busy && !self.connecting && !self.strata_models.preparing(), |ui| {
             ui.horizontal(|ui| {
                 let selector_width = (ui.available_width() - 42.0).max(64.0);
                 egui::ComboBox::from_id_salt("model-choice")
@@ -477,8 +480,10 @@ impl App {
                                     .add(
                                         egui::Button::new(
                                             RichText::new(format!(
-                                                "{}{}",
+                                                "{}{}{}{}",
                                                 m.label,
+                                                if m.backend == backends::Backend::Strata { format!(" · {}K", m.context / 1024) } else { String::new() },
+                                                if m.mtp { " · MTP" } else { "" },
                                                 if m.vision {
                                                     tr(" · изображения")
                                                 } else {
@@ -506,9 +511,13 @@ impl App {
                     .add_sized([30.0, 34.0], egui::Button::new("⋯").frame(false))
                     .on_hover_text(tr("Действия модели"));
                 egui::Popup::menu(&menu).show(|ui| {
+                    if ui.button(tr("Модели Strata…")).clicked() {
+                        self.strata_models.open = true;
+                        ui.close();
+                    }
                     if ui
                         .add_enabled(
-                            !self.busy && !self.connecting,
+                            !self.busy && !self.connecting && !self.strata_models.preparing(),
                             egui::Button::new(
                                 RichText::new(tr("Обновить модели LM Studio"))
                                     .size(theme::size::SMALL)
@@ -549,7 +558,7 @@ impl App {
             }
             if ui
                 .add_enabled(
-                    !self.busy && !self.connecting,
+                    !self.busy && !self.connecting && !self.strata_models.preparing(),
                     egui::Button::new(tr("Выгрузить текущую модель")).frame(false),
                 )
                 .clicked()
@@ -573,7 +582,7 @@ impl App {
         };
         if ui
             .add_enabled(
-                !self.busy && !self.connecting,
+                !self.busy && !self.connecting && !self.strata_models.preparing(),
                 egui::Button::new(RichText::new(label).size(theme::size::SMALL)).min_size(if full_width {
                     egui::vec2(ui.available_width(), 34.0)
                 } else {
@@ -618,7 +627,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr("Размер окна")).size(theme::size::SMALL).color(colors.muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_enabled_ui(!self.busy && !self.connecting, |ui| {
+                ui.add_enabled_ui(!self.busy && !self.connecting && !self.strata_models.preparing(), |ui| {
                     egui::ComboBox::from_id_salt("context-size")
                         .selected_text(lformat!("{}K токенов", "{}K tokens", configured / 1024))
                         .width(130.0)
@@ -632,7 +641,7 @@ impl App {
         });
         if chosen != configured {
             let saved = if strata {
-                crate::backends::set_strata_context(&self.root, chosen)
+                crate::strata_models::set_context(&self.root, &model, chosen)
             } else {
                 self.store.settings.context_sizes.insert(key.clone(), chosen);
                 self.persist();
@@ -652,14 +661,14 @@ impl App {
         if strata {
             let (mut mtp, mut vision) = (model.mtp, model.vision);
             ui.add_space(6.0);
-            ui.add_enabled_ui(!self.busy && !self.connecting, |ui| {
+            ui.add_enabled_ui(!self.busy && !self.connecting && !self.strata_models.preparing(), |ui| {
                 switch(ui,&mut mtp, tr("MTP · ускорение генерации"))
                     .on_hover_text(tr("Ускоряет генерацию кода. На длинном входе ожидание первого токена может вырасти."));
                 switch(ui,&mut vision, tr("Vision · анализ изображений"))
                     .on_hover_text(tr("Разрешает отправлять изображения в Strata. Требует дополнительной памяти."));
             });
             if (mtp, vision) != (model.mtp, model.vision) {
-                match crate::backends::set_strata_features(&self.root, mtp, vision) {
+                match crate::strata_models::set_features(&self.root, &model, mtp, vision) {
                     Ok(saved) => {
                         if let Some(entry) = self.models.iter_mut().find(|m| m.key == key) {
                             *entry = saved;
@@ -692,7 +701,7 @@ impl App {
         if pending {
             ui.add(egui::Label::new(RichText::new(tr("Изменения применятся после перезапуска модели."))
                 .size(theme::size::SMALL).color(colors.accent)).wrap());
-            if ui.add_enabled(!self.busy && !self.connecting, egui::Button::new(tr("Перезапустить модель"))).clicked() {
+            if ui.add_enabled(!self.busy && !self.connecting && !self.strata_models.preparing(), egui::Button::new(tr("Перезапустить модель"))).clicked() {
                 self.connect(ctx);
             }
         }
