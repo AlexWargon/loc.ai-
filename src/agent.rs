@@ -973,6 +973,7 @@ impl Session {
                         state: State::Failed,
                         result: error.clone(),
                         before: None,
+                        image: None,
                         after: None,
                     },
                 ));
@@ -1041,6 +1042,12 @@ impl Session {
                             State::Done
                         };
                         action.result = output;
+                        // Show the user the frame the agent saw, next to the card.
+                        // Clone, not take: the next inference still has to send
+                        // this frame to the Vision model.
+                        if action.tool == "run_and_capture" {
+                            action.image = self.pending_frame.clone();
+                        }
                     }
                     Err(error) => {
                         action.state = if self.stopped() {

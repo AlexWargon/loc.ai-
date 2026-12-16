@@ -114,7 +114,7 @@ mod panel_tests {
         let tool = |id, state| Event::AgentAction(app.request_id, Action {
             id, state, tool: "read_file".into(), project: String::new(),
             arguments: serde_json::json!({"path":format!("{id}.rs")}),
-            result: String::new(), before: None, after: None,
+            result: String::new(), before: None, after: None, image: None,
         });
         for event in [
             Event::Reasoning("ду".into()), Event::Reasoning("маю".into()),

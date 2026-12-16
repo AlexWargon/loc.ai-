@@ -111,6 +111,9 @@ pub struct Action {
     pub result: String,
     pub before: Option<String>,
     pub after: Option<String>,
+    /// Data-URL of the frame `run_and_capture` saw, shown in the chat card.
+    #[serde(default)]
+    pub image: Option<String>,
 }
 impl Action {
     pub fn label(&self) -> &str {
@@ -388,6 +391,7 @@ pub fn prepare(config: &Config, call: &Call, id: u64) -> Result<Action, String> 
         result: String::new(),
         before: None,
         after: None,
+        image: None,
     };
     if config.read_only && action.needs_approval() {
         return Err("Read-only mode: editing and commands are disabled".into());
@@ -772,7 +776,18 @@ fn supervised(root: &Path, run: Run, cancel: &Arc<AtomicBool>, mut capture: Opti
         }
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             if capture.is_some() {
-                break (format!("App exited before screenshot (code {}). No image.", status.code().unwrap_or(-1)), false);
+                let code = status.code().unwrap_or(-1);
+                let mut msg = format!("App exited before screenshot (code {code}). No image.");
+                if code == 0 {
+                    msg.push_str(
+                        "\nHint: the program exited cleanly without showing a window. \
+                         run_and_capture launches a NEW process and can only capture a window \
+                         that process opens itself; it cannot attach to an already-running app. \
+                         If the command starts loc.ai, a second copy hits the single-instance lock \
+                         and exits immediately. Capture a standalone test window instead.",
+                    );
+                }
+                break (msg, false);
             }
             break (
                 format!("Exit code: {}", status.code().unwrap_or(-1)),
@@ -1419,6 +1434,7 @@ pub mod tests {
         let act = |tool: &str, args: serde_json::Value| Action {
             id: 1, tool: tool.into(), arguments: args, project: String::new(),
             state: State::Running, result: String::new(), before: None, after: None,
+            image: None,
         };
         let edit = act("edit_file", json!({"path":"a.rs"}));
         let build = act("run_command", json!({"command":"cargo build --release; cargo test"}));
@@ -1483,6 +1499,24 @@ pub mod tests {
         assert!(prepare(&f.config, &call("run_and_capture", json!({"command":"x","delay_seconds":100})), 2).is_err());
         f.config.read_only = true;
         assert!(prepare(&f.config, &capture, 3).is_err());
+    }
+
+    #[test]
+    fn capture_explains_a_clean_exit_without_a_window() {
+        let f = Fixture::new();
+        // A command that exits 0 without opening any window (the single-instance
+        // lock path): the error must say why and how to capture instead.
+        let a = prepare(
+            &f.config,
+            &call("run_and_capture", json!({"command":"exit 0","delay_seconds":1})),
+            1,
+        )
+        .unwrap();
+        let mut frame = None;
+        let err = run_and_capture(&a, &Arc::new(AtomicBool::new(false)), &mut frame).unwrap_err();
+        assert!(err.contains("App exited before screenshot (code 0)"), "{err}");
+        assert!(err.contains("already-running app"), "{err}");
+        assert!(frame.is_none());
     }
 
     #[test]

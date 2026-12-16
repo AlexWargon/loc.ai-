@@ -160,6 +160,48 @@ fn plain(text: &str, color: egui::Color32, size: f32) -> egui::text::LayoutJob {
 fn caption(ui: &mut egui::Ui, text: String, color: egui::Color32) {
     ui.label(RichText::new(text).size(theme::size::CAPTION).color(color));
 }
+/// The frame `run_and_capture` saw, as a texture, or None when the data-URL
+/// cannot be decoded. The handle is cached per action id in egui memory: the
+/// texture lives as long as the handle, so keeping only its id would free it.
+fn frame_texture(ui: &egui::Ui, action: &Action) -> Option<egui::TextureHandle> {
+    let url = action.image.as_deref()?;
+    let key = egui::Id::new(("agent-frame", action.id, url.len()));
+    if let Some(handle) = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(key)) {
+        return Some(handle);
+    }
+    use base64::Engine;
+    let encoded = url.split_once(',')?.1;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+    let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    let handle = ui.ctx().load_texture(
+        format!("agent-frame-{}", action.id),
+        egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
+        egui::TextureOptions::LINEAR,
+    );
+    ui.ctx().data_mut(|d| d.insert_temp(key, handle.clone()));
+    Some(handle)
+}
+/// The captured frame under a `run_and_capture` step, visible without
+/// opening the step, scaled down to fit with its aspect ratio kept.
+fn seen_frame(ui: &mut egui::Ui, action: &Action) {
+    if action.tool != "run_and_capture" { return; }
+    let Some(texture) = frame_texture(ui, action) else { return; };
+    let colors = theme::current(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.add_space(26.0);
+        ui.vertical(|ui| {
+            caption(ui, tr("Что видел агент").to_string(), colors.muted);
+            let width = (ui.available_width() - 8.0).clamp(80.0, 560.0);
+            ui.add(
+                egui::Image::new(&texture)
+                    .fit_to_original_size(1.0)
+                    .max_size(egui::vec2(width, 420.0))
+                    .corner_radius(4),
+            );
+        });
+    });
+}
 /// The body of an opened step: what the agent looked at or changed,
 /// formatted like code in the answer (highlighting, line numbers, diff).
 fn details(ui: &mut egui::Ui, action: &Action, n: usize, busy: bool, undo: &mut Option<usize>) {
@@ -399,6 +441,7 @@ fn step(ui: &mut egui::Ui, action: &Action, n: usize, busy: bool, undo: &mut Opt
         if clicked { header.toggle(); }
         header.body(|ui| details(ui, action, n, busy, undo));
     });
+    seen_frame(ui, action);
     // A failure explains itself without opening the step.
     if action.state == State::Failed {
         if let Some(line) = action.result.lines().find(|l| !l.trim().is_empty()) {
@@ -487,6 +530,7 @@ mod step_tests {
             result: String::new(),
             before: None,
             after: None,
+            image: None,
         }
     }
     #[test]
@@ -585,6 +629,58 @@ mod step_tests {
         assert!(!folds(&action("read_file", json!({"path":"a"}), State::Failed)));
         assert!(!folds(&action("edit_file", json!({"path":"a"}), State::Done)));
     }
+
+    #[test]
+    fn capture_step_shows_the_frame_the_agent_saw() {
+        let ctx = theme::test_context();
+        crate::motion::set_enabled(&ctx, false);
+        let mut png = Vec::new();
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([9, 8, 7])));
+        image.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        use base64::Engine;
+        let url = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png));
+        let mut capture = action("run_and_capture", json!({"command":"python main.py"}), State::Done);
+        capture.image = Some(url);
+        let mut time = 0.;
+        let mut frame = |click: Option<egui::Pos2>| {
+            time += 0.25;
+            let mut events = Vec::new();
+            if let Some(pos) = click {
+                events.push(egui::Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    events.push(egui::Event::PointerButton {
+                        pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+                    });
+                }
+            }
+            let output = ctx.run(egui::RawInput {
+                events, time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 800.))),
+                ..Default::default()
+            }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    cards(ui, &[capture.clone()], false, &Default::default());
+                });
+            });
+            let mut labels = std::collections::HashMap::new();
+            for item in output.shapes {
+                if let egui::Shape::Text(t) = item.shape {
+                    labels.insert(t.galley.job.text.clone(), t.pos + t.galley.rect.center().to_vec2());
+                }
+            }
+            labels
+        };
+        frame(None);
+        let closed = frame(None);
+        assert!(closed.contains_key(tr("Снимает окно приложения")));
+        // Visible right away, without opening the step.
+        assert!(closed.contains_key(tr("Что видел агент")));
+        assert!(ctx.tex_manager().read().allocated().any(|(_, meta)| meta.name.starts_with("agent-frame-")),
+            "the frame texture must stay alive while it is shown");
+        frame(Some(closed[tr("Снимает окно приложения")]));
+        let open = frame(None);
+        assert!(open.contains_key(tr("Что видел агент")));
+    }
 }
 impl App {
     pub(super) fn agent_controls(&mut self, ui: &mut egui::Ui) {
@@ -673,7 +769,7 @@ impl App {
             }else{
                 ui.label(tr("Команда выполняется с правами пользователя; папка проекта — рабочая директория."));
                 if action.tool == "run_and_capture" {
-                    ui.label(tr("После запуска loc.ai передаст один снимок окна этой команды модели Vision и остановит тестовый процесс. Снимок не сохраняется в чате."));
+                    ui.label(tr("После запуска loc.ai передаст один снимок окна этой команды модели Vision и остановит тестовый процесс. Снимок также показывается в карточке шага."));
                 }
                 code(ui,action.arguments["command"].as_str().unwrap_or(""),("approval-command",request,action.id));
             }

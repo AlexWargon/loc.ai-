@@ -275,6 +275,7 @@ mod tests {
             result: String::new(),
             before: before.map(String::from),
             after: Some(after.into()),
+            image: None,
         }
     }
     #[test]
