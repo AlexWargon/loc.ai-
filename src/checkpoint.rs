@@ -58,21 +58,30 @@ fn tree(project: &Path) -> Result<String, String> {
 
 /// Takes a snapshot of the project folder; None when it is not in git.
 pub fn create(project: &Path) -> Result<Option<String>, String> {
-    if !available(project) {
+    let Some(commit) = snapshot(project, "loc.ai: project before an agent task")? else {
         return Ok(None);
-    }
-    let tree = tree(project)?;
-    let head = git(project, &["rev-parse", "--verify", "-q", "HEAD"], None).ok().map(text);
-    let mut args = vec!["commit-tree", tree.as_str(), "-m", "loc.ai: project before an agent task"];
-    if let Some(head) = &head {
-        args.extend(["-p", head.as_str()]);
-    }
-    let commit = text(git(project, &args, None)?);
+    };
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let name = format!("{REFS}{stamp:015}-{}", &commit[..commit.len().min(8)]);
     git(project, &["update-ref", &name, &commit], None)?;
     prune(project);
     Ok(Some(commit))
+}
+
+/// A snapshot commit that no ref points to: for short-lived points inside
+/// one task (a sub-agent step), so they never push the task snapshots out
+/// of the `KEEP` kept ones. git keeps it until `gc` prunes it (weeks).
+pub fn snapshot(project: &Path, message: &str) -> Result<Option<String>, String> {
+    if !available(project) {
+        return Ok(None);
+    }
+    let tree = tree(project)?;
+    let head = git(project, &["rev-parse", "--verify", "-q", "HEAD"], None).ok().map(text);
+    let mut args = vec!["commit-tree", tree.as_str(), "-m", message];
+    if let Some(head) = &head {
+        args.extend(["-p", head.as_str()]);
+    }
+    Ok(Some(text(git(project, &args, None)?)))
 }
 
 fn prune(project: &Path) {
@@ -109,7 +118,25 @@ pub fn restore(project: &Path, commit: &str) -> Result<(usize, Option<String>), 
         return Ok((0, None));
     }
     let backup = create(project)?;
-    for (status, path) in &list {
+    put_back(project, commit, &list)?;
+    Ok((list.len(), backup))
+}
+
+/// Like `restore`, but the state left behind is kept only as an unreferenced
+/// snapshot (returned), not as a task checkpoint: for undoing one failed
+/// sub-agent step.
+pub fn rollback(project: &Path, commit: &str) -> Result<(usize, Option<String>), String> {
+    let list = changes(project, commit)?;
+    if list.is_empty() {
+        return Ok((0, None));
+    }
+    let backup = snapshot(project, "loc.ai: failed sub-agent step")?;
+    put_back(project, commit, &list)?;
+    Ok((list.len(), backup))
+}
+
+fn put_back(project: &Path, commit: &str, list: &[(char, String)]) -> Result<(), String> {
+    for (status, path) in list {
         let file: PathBuf = project.join(path);
         if *status == 'A' {
             std::fs::remove_file(&file).map_err(|e| format!("{path}: {e}"))?;
@@ -121,7 +148,7 @@ pub fn restore(project: &Path, commit: &str) -> Result<(usize, Option<String>), 
             std::fs::write(&file, content).map_err(|e| format!("{path}: {e}"))?;
         }
     }
-    Ok((list.len(), backup))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -181,6 +208,27 @@ mod tests {
         assert_eq!(read(project.join("src/новое/b.rs")).unwrap(), "fn b() {}\n");
         assert!(!project.join("old.txt").exists());
         assert_eq!(restore(&project, &before).unwrap().0, 3);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_step_snapshot_has_no_ref_and_rolls_back_without_one() {
+        let dir = repo("step");
+        let project = dir.join("proj");
+        let refs = || text(git(&dir, &["for-each-ref", "--format=%(refname)", REFS], None).unwrap());
+        let step = snapshot(&project, "step").unwrap().unwrap();
+        std::fs::write(project.join("src/a.rs"), "fn a() { broken\n").unwrap();
+        std::fs::write(project.join("new.rs"), "x").unwrap();
+        let (count, backup) = rollback(&project, &step).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(read(project.join("src/a.rs")).unwrap(), "fn a() {}\n");
+        assert!(!project.join("new.rs").exists());
+        assert!(refs().is_empty(), "step snapshots never become task checkpoints");
+        // The failed attempt is still reachable through the returned snapshot.
+        rollback(&project, &backup.unwrap()).unwrap();
+        assert!(project.join("new.rs").exists());
+        assert_eq!(rollback(&project, &step).unwrap().0, 2);
+        assert_eq!(rollback(&project, &step).unwrap(), (0, None));
         let _ = std::fs::remove_dir_all(dir);
     }
 

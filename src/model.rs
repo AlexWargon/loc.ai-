@@ -19,6 +19,49 @@ pub enum ReplyBlock {
     Text(std::ops::Range<usize>),
     Thinking(std::ops::Range<usize>),
     Tools(std::ops::Range<usize>),
+    /// A sub-agent's run, shown as one card: `index` into `subagents`, and
+    /// the range of `agent_actions` its tools produced (shown in its sub-chat).
+    SubAgent { index: usize, actions: std::ops::Range<usize> },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SubStatus {
+    #[default]
+    Running,
+    Done,
+    Failed,
+    Blocked,
+    Stopped,
+}
+
+/// One worker of the orchestrator, kept with the answer as its own small
+/// conversation: the step it was given, and what it thought, wrote and did.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubAgent {
+    pub step: usize,
+    pub steps: usize,
+    pub attempt: usize,
+    pub goal: String,
+    /// The step as the worker got it (the request's dynamic part).
+    pub brief: String,
+    pub status: SubStatus,
+    pub turn: usize,
+    pub max_turns: usize,
+    /// What it reported back to the orchestrator.
+    pub summary: String,
+    pub reasoning: String,
+    pub content: String,
+    /// Its own layout; `Tools` ranges index the answer's `agent_actions`.
+    pub blocks: Vec<ReplyBlock>,
+}
+
+/// What the agent reports about the sub-agent in progress.
+#[derive(Clone, Debug)]
+pub enum SubAgentEvent {
+    Start(SubAgent),
+    Turn(usize),
+    End { status: SubStatus, summary: String },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -61,6 +104,9 @@ pub struct Message {
     /// What the agent learned from this answer, proposed or saved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub learned: Vec<crate::memory::Learned>,
+    /// Sub-agent conversations of this answer (sub-agent mode).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<SubAgent>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AnswerVersion {
@@ -76,6 +122,8 @@ pub struct AnswerVersion {
     pub reasoning: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<ReplyBlock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<SubAgent>,
 }
 impl Message {
     pub fn new(role: &str, content: String) -> Self {
@@ -97,10 +145,27 @@ impl Message {
             learned: vec![],
             checkpoint: None,
             restored_from: None,
+            subagents: vec![],
         }
+    }
+    /// The sub-agent whose run is the last block and still going: what the
+    /// agent streams now belongs to it.
+    fn open_subagent(&mut self) -> Option<&mut SubAgent> {
+        let Some(ReplyBlock::SubAgent { index, .. }) = self.blocks.last() else { return None };
+        self.subagents.get_mut(*index).filter(|s| s.status == SubStatus::Running)
     }
     pub fn append_text(&mut self, chunk: &str) {
         if chunk.is_empty() { return; }
+        if let Some(sub) = self.open_subagent() {
+            let start = sub.content.len();
+            sub.content.push_str(chunk);
+            let end = sub.content.len();
+            match sub.blocks.last_mut() {
+                Some(ReplyBlock::Text(r)) => r.end = end,
+                _ => sub.blocks.push(ReplyBlock::Text(start..end)),
+            }
+            return;
+        }
         let start = self.content.len();
         self.content.push_str(chunk);
         let end = self.content.len();
@@ -123,6 +188,16 @@ impl Message {
     }
     pub fn append_thinking(&mut self, chunk: &str) {
         if chunk.is_empty() { return; }
+        if let Some(sub) = self.open_subagent() {
+            let start = sub.reasoning.len();
+            sub.reasoning.push_str(chunk);
+            let end = sub.reasoning.len();
+            match sub.blocks.last_mut() {
+                Some(ReplyBlock::Thinking(r)) => r.end = end,
+                _ => sub.blocks.push(ReplyBlock::Thinking(start..end)),
+            }
+            return;
+        }
         let start = self.reasoning.len();
         self.reasoning.push_str(chunk);
         let end = self.reasoning.len();
@@ -139,31 +214,82 @@ impl Message {
         }
         let start = self.agent_actions.len();
         self.agent_actions.push(action);
+        // A sub-agent's actions stay in the answer (changes panel, undo,
+        // history) but show in its sub-chat, not in the answer's own cards.
+        if self.open_subagent().is_some() {
+            if let Some(ReplyBlock::SubAgent { index, actions }) = self.blocks.last_mut() {
+                actions.end = start + 1;
+                let sub = &mut self.subagents[*index];
+                match sub.blocks.last_mut() {
+                    Some(ReplyBlock::Tools(r)) => r.end = start + 1,
+                    _ => sub.blocks.push(ReplyBlock::Tools(start..start + 1)),
+                }
+            }
+            return;
+        }
         match self.blocks.last_mut() {
             Some(ReplyBlock::Tools(r)) => r.end = start + 1,
             _ => self.blocks.push(ReplyBlock::Tools(start..start + 1)),
+        }
+    }
+    pub fn subagent_event(&mut self, event: SubAgentEvent) {
+        match event {
+            SubAgentEvent::Start(sub) => {
+                self.close_subagents(SubStatus::Stopped);
+                let index = self.subagents.len();
+                self.subagents.push(SubAgent { status: SubStatus::Running, ..sub });
+                let at = self.agent_actions.len();
+                self.blocks.push(ReplyBlock::SubAgent { index, actions: at..at });
+            }
+            SubAgentEvent::Turn(turn) => {
+                if let Some(sub) = self.open_subagent() {
+                    sub.turn = turn;
+                }
+            }
+            SubAgentEvent::End { status, summary } => {
+                if let Some(sub) = self.open_subagent() {
+                    sub.status = if status == SubStatus::Running { SubStatus::Stopped } else { status };
+                    sub.summary = summary;
+                }
+            }
+        }
+    }
+    /// A reply that ended (stopped, failed) while a sub-agent ran.
+    pub fn close_subagents(&mut self, status: SubStatus) {
+        for sub in self.subagents.iter_mut().filter(|s| s.status == SubStatus::Running) {
+            sub.status = status;
         }
     }
     /// Imported data can lack ordering or contain stale offsets. Never slice
     /// partial characters or hide content in either case.
     pub fn reply_blocks(&self) -> std::borrow::Cow<'_, [ReplyBlock]> {
         use ReplyBlock::*;
-        let mut next = [0; 3];
+        let mut next = [0; 4];
         let valid = self.blocks.iter().all(|block| {
             let (i, r, exists) = match block {
                 Text(r) => (0, r, self.content.get(r.clone()).is_some()),
                 Thinking(r) => (1, r, self.reasoning.get(r.clone()).is_some()),
                 Tools(r) => (2, r, self.agent_actions.get(r.clone()).is_some()),
+                SubAgent { index, actions } => {
+                    // May hold no actions; its range continues the tools.
+                    let ok = *index == next[3] && *index < self.subagents.len()
+                        && actions.start == next[2] && actions.end >= actions.start && actions.end <= self.agent_actions.len();
+                    if !ok { return false; }
+                    next[3] += 1;
+                    next[2] = actions.end;
+                    return true;
+                }
             };
             if !exists || r.is_empty() || r.start != next[i] { return false; }
             next[i] = r.end;
             true
         });
-        if valid && next == [self.content.len(), self.reasoning.len(), self.agent_actions.len()] {
+        if valid && next == [self.content.len(), self.reasoning.len(), self.agent_actions.len(), self.subagents.len()] {
             return std::borrow::Cow::Borrowed(&self.blocks);
         }
-        let mut legacy = Vec::with_capacity(3);
+        let mut legacy = Vec::with_capacity(3 + self.subagents.len());
         if !self.reasoning.is_empty() { legacy.push(Thinking(0..self.reasoning.len())); }
+        legacy.extend((0..self.subagents.len()).map(|index| SubAgent { index, actions: 0..0 }));
         if !self.agent_actions.is_empty() { legacy.push(Tools(0..self.agent_actions.len())); }
         if !self.content.is_empty() { legacy.push(Text(0..self.content.len())); }
         std::borrow::Cow::Owned(legacy)
@@ -178,6 +304,7 @@ impl Message {
             interrupted: self.interrupted,
             reasoning: self.reasoning.clone(),
             blocks: self.blocks.clone(),
+            subagents: self.subagents.clone(),
         };
         if let Some(old) = self.versions.get_mut(self.version_index) {
             *old = v;
@@ -200,6 +327,7 @@ impl Message {
         self.agent_wire = v.agent_wire;
         self.reasoning = v.reasoning;
         self.blocks = v.blocks;
+        self.subagents = v.subagents;
         self.version_index = index;
     }
     pub fn regenerate(&mut self, model_name: String) {
@@ -208,6 +336,7 @@ impl Message {
         self.content.clear();
         self.reasoning.clear();
         self.blocks.clear();
+        self.subagents.clear();
         self.model_name = model_name;
         self.stats = None;
         self.interrupted = false;

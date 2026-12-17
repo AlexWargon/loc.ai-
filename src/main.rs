@@ -30,6 +30,7 @@ mod reply_state;
 mod resources;
 mod service;
 mod storage;
+mod subagent;
 mod theme;
 mod ui;
 mod window_state;
@@ -269,6 +270,9 @@ struct App {
     resources: resources::Resources,
     last_activity: Instant,
     editing: Option<(usize, String)>,
+    /// The sub-agent chat shown in place of the conversation: chat id,
+    /// answer index and sub-agent index.
+    subagent_view: Option<(u64, usize, usize)>,
     rename_chat: Option<(u64, String)>,
     delete_chat: Option<u64>,
     agent_pending: Option<agent::Pending>,
@@ -406,6 +410,7 @@ impl App {
             resources: resources::Resources::default(),
             last_activity: Instant::now(),
             editing: None,
+            subagent_view: None,
             rename_chat: None,
             delete_chat: None,
             agent_pending: None,
@@ -938,6 +943,15 @@ impl App {
                         }
                     }
                 }
+                Event::SubAgent(id, event) => {
+                    if self.busy && id == self.request_id {
+                        let i = self.index();
+                        if let Some(message) = self.store.chats[i].messages.last_mut() {
+                            message.subagent_event(event);
+                            self.dirty = true;
+                        }
+                    }
+                }
                 Event::Checkpoint(id, commit) => {
                     if self.busy && id == self.request_id {
                         let i = self.index();
@@ -1063,6 +1077,7 @@ impl App {
                     if let Some(m) = self.store.chats[i].messages.last_mut() {
                         m.interrupted = stopped;
                         agent_tools::recover_interrupted(&mut m.agent_actions);
+                        m.close_subagents(model::SubStatus::Stopped);
                     }
                     self.busy = false;
                     self.last_activity = Instant::now();
@@ -1084,6 +1099,7 @@ impl App {
                         if let Some(m) = self.store.chats[i].messages.last_mut() {
                             m.interrupted = true;
                             agent_tools::recover_interrupted(&mut m.agent_actions);
+                            m.close_subagents(model::SubStatus::Stopped);
                         }
                     }
                     if self.busy {
@@ -1267,6 +1283,7 @@ mod app_tests {
             resources: resources::Resources::default(),
             last_activity: Instant::now(),
             editing: None,
+            subagent_view: None,
             rename_chat: None,
             delete_chat: None,
             agent_pending: None,

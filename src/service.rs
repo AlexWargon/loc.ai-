@@ -24,6 +24,8 @@ pub enum Event {
     AgentApproval(crate::agent::Pending),
     /// A git snapshot of the project taken before the task.
     Checkpoint(u64, String),
+    /// A sub-agent of the reply starts, takes a turn or ends.
+    SubAgent(u64, crate::model::SubAgentEvent),
     /// What a checked solution taught: proposals or already saved items.
     Learned(u64, Vec<crate::memory::Learned>),
     Status(String),

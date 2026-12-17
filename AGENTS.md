@@ -20,6 +20,11 @@ in Russian with English translations in `src/en.json`.
   - `tests.rs` — tests of the window.
 - `src/agent.rs`, `src/agent_tools.rs`, `src/agent_ui.rs`,
   `src/agent_changes.rs` — the coding agent: loop, tools, step cards, changes panel.
+- `src/subagent/` — the "Sub-agents" mode: an orchestrator plans the task
+  (`plan.rs` holds its state), a fresh worker with a small context does each
+  step (`worker.rs`), `guard.rs` blocks repeated calls and stops stagnation,
+  `repo_map.rs` makes the static project map. It reaches the agent only
+  through the `Host` trait, which `Session` in `agent.rs` implements.
 - `src/checkpoint.rs` — git snapshot of the project before each agent task
   (refs under `refs/locai/checkpoints/`), and putting the project back.
 - `src/memory.rs` — what the agent learns from solutions that passed their

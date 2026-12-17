@@ -31,6 +31,15 @@ This file is a quick reference for the code structure. Use it to avoid studying 
 - **`src/agent_tools.rs`** — tool definitions (read, write, search, commands), execution
 - **`src/agent_ui.rs`** — agent step cards, action cancellation, confirmation
 - **`src/agent_changes.rs`** — changes panel, diffs, rollback
+- **`src/subagent/`** — orchestrator + ephemeral workers (the "Sub-agents" option):
+  - `mod.rs` — the `Host` trait (`Session` implements it), `Reply`, context limits
+  - `plan.rs` — `PlanState`, `TaskStep`, `StepStatus`, `StepSummary`; plan/decision JSON parsing
+  - `orchestrator.rs` — planning, one worker per step, retry/split/next/fail, final report
+  - `worker.rs` — one step in a clean context, max 10 turns, `search_replace` + `finish_step`
+  - `guard.rs` — `LoopGuard` (blocks repeated calls), `Stagnation` (unchanged rustc errors)
+  - `output.rs` — tolerant tool-argument parsing and schema checks, log tails
+  - `repo_map.rs` — `RepoMapProvider`, the lexical map in the static prefix
+  - `checkpoint.rs` — step snapshots without refs, rollback
 
 ### Utility Modules
 

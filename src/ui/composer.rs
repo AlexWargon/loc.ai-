@@ -523,7 +523,15 @@ impl App {
                         let status = if cfg.read_only {tr("Только чтение")} else if cfg.auto_approve {tr("Без подтверждений")} else {""};
                         if !status.is_empty() {ui.label(RichText::new(status).size(theme::size::SMALL).color(colors.green));}
                         if cfg.plan_first && !cfg.read_only {ui.small(tr("Сначала план"));}
-                        if cfg.long_run {ui.small(tr("Долгая работа (эксперимент)"));}
+                        if cfg.long_run && !(cfg.subagents && !cfg.read_only) {ui.small(tr("Долгая работа (эксперимент)"));}
+                        // Always in sight: the switch between one long session
+                        // and steps done by sub-agents with a clean context.
+                        let read_only = cfg.read_only;
+                        let subagents = ui.add_enabled(!self.busy && !read_only,
+                            egui::Checkbox::new(&mut self.store.chats[i].agent.subagents, tr("Суб-агенты")))
+                            .on_hover_text(tr("Планировщик делит задачу на 3–7 проверяемых шагов, и каждый шаг делает отдельный суб-агент с чистым контекстом до 16 тыс. токенов и не больше 10 ходов. Перед каждым шагом делается снимок проекта; неудачный шаг откатывается и повторяется с описанием ошибки. Повторы одного и того же действия блокируются. В ответе остаётся только итоговый отчёт по шагам."))
+                            .on_disabled_hover_text(tr("В режиме «Только чтение» суб-агенты не работают: им нужно править файлы."));
+                        if subagents.changed() { self.persist(); }
                         if choose { self.choose_agent_project(); }
                     });
                 }

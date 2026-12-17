@@ -1545,3 +1545,175 @@ mod sidebar_tests {
         assert!((widths[3] - widths[11]).abs() < 2.0, "the chat panel grew: {widths:?}");
     }
 }
+
+#[cfg(test)]
+mod subagent_switch_tests {
+    use super::*;
+    #[test]
+    fn the_sub_agent_switch_sits_under_the_composer_and_is_saved_with_the_chat() {
+        let mut app = crate::app_tests::app();
+        let i = app.index();
+        app.store.chats[i].agent.enabled = true;
+        let ctx = crate::theme::test_context();
+        let mut time = 0.0;
+        let mut frame = |app: &mut App, click: Option<egui::Pos2>| -> Option<egui::Pos2> {
+            time += 0.1;
+            let mut events = vec![];
+            if let Some(pos) = click {
+                events.push(egui::Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    events.push(egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE });
+                }
+            }
+            let output = ctx.run(
+                egui::RawInput { events, time: Some(time), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0))), ..Default::default() },
+                |ctx| app.composer(ctx),
+            );
+            output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == tr("Суб-агенты") => Some(t.pos + t.galley.rect.center().to_vec2()),
+                _ => None,
+            })
+        };
+        frame(&mut app, None);
+        let at = frame(&mut app, None).expect("the switch is shown in agent mode");
+        frame(&mut app, Some(at));
+        assert!(app.store.chats[i].agent.subagents);
+        let saved = crate::model::Store::load(&app.data_file).unwrap();
+        assert!(saved.chats.iter().any(|c| c.id == app.store.chats[i].id && c.agent.subagents), "saved at once");
+        frame(&mut app, Some(at));
+        assert!(!app.store.chats[i].agent.subagents, "a second click turns it off");
+        // Read-only: shown, but it cannot be switched on.
+        app.store.chats[i].agent.read_only = true;
+        frame(&mut app, None);
+        let at = frame(&mut app, None).expect("still shown");
+        frame(&mut app, Some(at));
+        assert!(!app.store.chats[i].agent.subagents);
+        // Chat mode: no switch at all.
+        app.store.chats[i].agent.enabled = false;
+        frame(&mut app, None);
+        assert!(frame(&mut app, None).is_none());
+    }
+}
+#[cfg(test)]
+mod subagent_chat_tests {
+    use super::*;
+    use crate::agent_tools::{Action, State};
+    use crate::model::{ReplyBlock::*, SubAgent, SubAgentEvent, SubStatus};
+
+    /// What a two-step orchestrated answer sends: orchestrator lines, then
+    /// per worker its start, its own thinking, text and tools, and its end.
+    fn orchestrated(app: &mut App) {
+        let id = app.request_id;
+        let tool = |n: u64| Event::AgentAction(id, Action {
+            id: n, state: State::Done, tool: "read_file".into(), project: String::new(),
+            arguments: serde_json::json!({"path":format!("{n}.rs")}),
+            result: String::new(), before: None, after: None, image: None,
+        });
+        let start = |step: usize, goal: &str| Event::SubAgent(id, SubAgentEvent::Start(SubAgent {
+            step, steps: 2, attempt: 1, goal: goal.into(), brief: format!("YOUR STEP ({step} of 2): {goal}"),
+            max_turns: 10, ..Default::default()
+        }));
+        let end = |status, summary: &str| Event::SubAgent(id, SubAgentEvent::End { status, summary: summary.into() });
+        for event in [
+            Event::Reasoning("План: 2 шага\n".into()),
+            start(1, "add A"), Event::SubAgent(id, SubAgentEvent::Turn(1)),
+            Event::Reasoning("worker one thinks".into()), tool(1), Event::Chunk("worker one text".into()),
+            Event::SubAgent(id, SubAgentEvent::Turn(2)), end(SubStatus::Done, "A added"),
+            Event::Reasoning("✓ Шаг 1/2\n".into()),
+            start(2, "use A"), tool(2), end(SubStatus::Failed, "no luck"),
+            Event::Chunk("Отчёт".into()),
+        ] { app.tx.send(event).unwrap(); }
+    }
+
+    #[test]
+    fn a_workers_thinking_text_and_tools_go_to_its_own_sub_chat() {
+        let mut app = crate::app_tests::app();
+        let ctx = theme::test_context();
+        app.store.chats[0].messages.push(Message::new("assistant", String::new()));
+        app.start_reply_tracking();
+        orchestrated(&mut app);
+        app.poll(&ctx);
+        app.persist();
+        let mut store = crate::storage::load(&app.data_file).unwrap();
+        let m = store.chats[0].messages.last_mut().unwrap();
+        assert_eq!(m.content, "Отчёт", "a worker's text stays out of the answer");
+        assert!(!m.reasoning.contains("worker one"), "and so does its thinking");
+        assert_eq!(m.agent_actions.len(), 2, "its actions stay in the answer for undo and the changes panel");
+        let expected = vec![Thinking(0..m.reasoning.find('✓').unwrap()),
+            crate::model::ReplyBlock::SubAgent { index: 0, actions: 0..1 }, Thinking(m.reasoning.find('✓').unwrap()..m.reasoning.len()),
+            crate::model::ReplyBlock::SubAgent { index: 1, actions: 1..2 }, Text(0..m.content.len())];
+        assert_eq!(m.reply_blocks().as_ref(), expected.as_slice());
+        let first = &m.subagents[0];
+        assert_eq!((first.status, first.turn, first.summary.as_str()), (SubStatus::Done, 2, "A added"));
+        assert_eq!(first.content, "worker one text");
+        assert_eq!(first.blocks, [Thinking(0..17), Tools(0..1), Text(0..15)]);
+        assert_eq!(m.subagents[1].status, SubStatus::Failed);
+        assert_eq!(m.subagents[1].blocks, [Tools(1..2)]);
+        // Kept with the answer's version.
+        m.regenerate("retry".into());
+        assert!(m.subagents.is_empty());
+        m.select_version(0);
+        assert_eq!(m.subagents.len(), 2);
+    }
+
+    #[test]
+    fn a_stopped_answer_does_not_leave_a_worker_running() {
+        let mut m = Message::new("assistant", String::new());
+        m.subagent_event(SubAgentEvent::Start(SubAgent { step: 1, steps: 1, ..Default::default() }));
+        m.append_text("half");
+        m.close_subagents(SubStatus::Stopped);
+        assert_eq!(m.subagents[0].status, SubStatus::Stopped);
+        m.append_text("after");
+        assert_eq!((m.content.as_str(), m.subagents[0].content.as_str()), ("after", "half"));
+    }
+
+    #[test]
+    fn the_card_opens_the_sub_chat_and_back_returns_to_the_answer() {
+        let mut app = crate::app_tests::app();
+        let ctx = theme::test_context();
+        app.store.chats[0].messages.push(Message::new("user", "Add A and use it".into()));
+        app.store.chats[0].messages.push(Message::new("assistant", String::new()));
+        app.start_reply_tracking();
+        orchestrated(&mut app);
+        app.poll(&ctx);
+        app.busy = false;
+        let mut time = 0.0;
+        let mut frame = |app: &mut App, click: Option<egui::Pos2>| -> Vec<(String, egui::Pos2)> {
+            time += 0.1;
+            let mut events = vec![];
+            if let Some(pos) = click {
+                events.push(egui::Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    events.push(egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE });
+                }
+            }
+            let output = ctx.run(
+                egui::RawInput { events, time: Some(time), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 900.0))), ..Default::default() },
+                |ctx| app.conversation(ctx),
+            );
+            output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos + t.galley.rect.center().to_vec2())),
+                _ => None,
+            }).collect()
+        };
+        let at = |texts: &[(String, egui::Pos2)], text: &str| texts.iter().find(|(t, _)| t == text).map(|(_, p)| *p);
+        frame(&mut app, None);
+        let texts = frame(&mut app, None);
+        assert!(texts.iter().any(|(t, _)| t == "add A") && texts.iter().any(|(t, _)| t == "use A"), "a card per worker");
+        assert!(!texts.iter().any(|(t, _)| t.contains("worker one text")), "the worker's text is in its chat, not the answer");
+        let open = texts.iter().filter(|(t, _)| t == tr("Открыть чат ›")).map(|(_, p)| *p).next().expect("an open button");
+        frame(&mut app, Some(open));
+        assert_eq!(app.subagent_view, Some((app.store.chats[0].id, 1, 0)));
+        frame(&mut app, None);
+        let texts = frame(&mut app, None);
+        assert!(texts.iter().any(|(t, _)| t == "YOUR STEP (1 of 2): add A"), "the step brief as the first message");
+        assert!(texts.iter().any(|(t, _)| t.contains("worker one text")));
+        assert!(texts.iter().any(|(t, _)| t == "A added"), "its report");
+        assert!(!texts.iter().any(|(t, _)| t == "Отчёт"), "the answer is not shown under it");
+        let back = at(&texts, tr("← К чату")).expect("a way back");
+        frame(&mut app, Some(back));
+        assert_eq!(app.subagent_view, None);
+        let texts = frame(&mut app, None);
+        assert!(texts.iter().any(|(t, _)| t == "Отчёт"));
+    }
+}

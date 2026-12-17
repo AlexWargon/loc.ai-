@@ -85,6 +85,10 @@ pub fn subject(action: &Action) -> (String, String) {
             let name = args["name"].as_str().unwrap_or("").to_string();
             (name.clone(), args["file"].as_str().unwrap_or(&name).to_string())
         }
+        "explore_project" => {
+            let query = args["query"].as_str().unwrap_or("");
+            (crate::agent_tools::clipped(query, 70), query.to_string())
+        }
         "find_symbol" | "search_files" => {
             let query = args["query"].as_str().unwrap_or("");
             (format!("«{query}»"), format!("«{query}» in {}", args["path"].as_str().unwrap_or(".")))
@@ -453,6 +457,54 @@ fn step(ui: &mut egui::Ui, action: &Action, n: usize, busy: bool, undo: &mut Opt
         }
     }
 }
+/// Mark, colour and word for a sub-agent's state.
+pub fn subagent_state(status: crate::model::SubStatus, colors: &theme::Palette) -> (&'static str, egui::Color32, &'static str) {
+    use crate::model::SubStatus::*;
+    match status {
+        Running => ("▶", colors.accent, tr("работает")),
+        Done => ("✓", colors.green, tr("готово")),
+        Failed => ("✗", colors.danger, tr("не удалось")),
+        Blocked => ("⛔", colors.danger, tr("заблокирован")),
+        Stopped => ("■", colors.muted, tr("остановлен")),
+    }
+}
+/// A sub-agent's run as one card in the answer: its step, state and turns.
+/// Returns true when the user opens its chat.
+pub fn subagent_card(ui: &mut egui::Ui, sub: &crate::model::SubAgent, actions: usize) -> bool {
+    let colors = theme::current(ui.ctx());
+    let (mark, color, word) = subagent_state(sub.status, &colors);
+    let running = sub.status == crate::model::SubStatus::Running;
+    let mut open = false;
+    let frame = egui::Frame::new()
+        .fill(colors.surface)
+        .stroke(egui::Stroke::new(1.0, if running { colors.accent } else { colors.line }))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width().min(640.0));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(mark).color(color));
+                ui.label(RichText::new(crate::lformat!("Суб-агент · шаг {} из {}", "Sub-agent · step {} of {}", sub.step, sub.steps)).strong().color(colors.text));
+                if sub.attempt > 1 {
+                    ui.label(RichText::new(crate::lformat!("попытка {}", "attempt {}", sub.attempt)).size(theme::size::SMALL).color(colors.muted));
+                }
+                ui.label(RichText::new(word).size(theme::size::SMALL).color(color));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    open = ui.button(tr("Открыть чат ›")).on_hover_text(tr("Переписка этого суб-агента: задание шага, его размышления, действия и отчёт")).clicked();
+                });
+            });
+            ui.add(egui::Label::new(RichText::new(&sub.goal).color(colors.text)).truncate());
+            let mut details = crate::lformat!("ход {} из {} · действий: {}", "turn {} of {} · actions: {}", sub.turn, sub.max_turns, actions);
+            if !running {
+                if let Some(line) = sub.summary.lines().map(str::trim).find(|l| !l.is_empty()) {
+                    details.push_str(" · ");
+                    details.push_str(line);
+                }
+            }
+            ui.add(egui::Label::new(RichText::new(details).size(theme::size::SMALL).color(colors.muted)).truncate());
+        });
+    open || frame.response.interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
 /// Keep original indices for undo. Failed, pending and cancelled actions always stand alone.
 pub fn cards(ui: &mut egui::Ui, actions: &[Action], busy: bool, times: &std::collections::HashMap<u64, f64>) -> Option<usize> {
     let colors = theme::current(ui.ctx());
@@ -734,6 +786,13 @@ impl App {
                             tr("Долгая работа (эксперимент)"),
                         )
                         .on_hover_text(tr("Агент работает до 300 действий вместо 40. Когда контекст заполняется, он пишет себе сводку прогресса и продолжает с чистого листа. Подробности из начала работы при этом теряются. Остановить можно кнопкой «Стоп»."))
+                        .changed();
+                    changed |= ui
+                        .add_enabled(
+                            !read_only,
+                            egui::Checkbox::new(&mut self.store.chats[i].agent.subagents, tr("Суб-агенты (эксперимент)")),
+                        )
+                        .on_hover_text(tr("Планировщик делит задачу на 3–7 проверяемых шагов, и каждый шаг делает отдельный суб-агент с чистым контекстом до 16 тыс. токенов и не больше 10 ходов. Перед каждым шагом делается снимок проекта; неудачный шаг откатывается и повторяется с описанием ошибки. Повторы одного и того же действия блокируются. В ответе остаётся только итоговый отчёт по шагам."))
                         .changed();
                 }
             });

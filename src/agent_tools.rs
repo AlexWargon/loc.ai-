@@ -47,6 +47,9 @@ pub struct Config {
     /// Plan first: the agent proposes a plan with read-only tools and acts
     /// only after the user approves it.
     pub plan_first: bool,
+    /// Experimental: an orchestrator splits the task into steps and a fresh
+    /// worker with a small context does each one (`crate::subagent`).
+    pub subagents: bool,
     /// What this request is for; set per request, never saved.
     #[serde(skip)]
     pub phase: Phase,
@@ -129,6 +132,7 @@ impl Action {
             "read_skill" => "Открывает навык",
             "check" => "Проверяет сборку",
             "search_files" => "Ищет в проекте",
+            "explore_project" => "Субагент изучает проект",
             "edit_file" => "Редактирует файл",
             "run_and_capture" => "Снимает окно приложения",
             "run_command" => "Запускает команду",
@@ -170,6 +174,14 @@ pub struct Call {
 }
 
 pub fn definitions(read_only: bool, skills: bool, vision: bool) -> Value {
+    tool_set(read_only, skills, vision, true)
+}
+
+pub fn explorer_tools() -> Value {
+    tool_set(true, false, false, false)
+}
+
+fn tool_set(read_only: bool, skills: bool, vision: bool, delegate: bool) -> Value {
     let function = |name: &str, description: &str, properties: Value, required: Value| json!({"type":"function","function":{"name":name,"description":description,"parameters":{"type":"object","properties":properties,"required":required,"additionalProperties":false}}});
     let mut tools = vec![
         function(
@@ -209,6 +221,14 @@ pub fn definitions(read_only: bool, skills: bool, vision: bool) -> Value {
             json!(["query"]),
         ),
     ];
+    if delegate {
+        tools.push(function(
+            "explore_project",
+            "Delegate a focused multi-file question to a read-only subagent with fresh context. Give a self-contained question and relevant paths. Returns a brief report. For single lookups use direct tools. At most two delegations per task.",
+            json!({"query":{"type":"string","maxLength":1000}}),
+            json!(["query"]),
+        ));
+    }
     if skills {
         tools.push(function(
             "read_skill",
@@ -258,7 +278,7 @@ pub fn command_root(root: &Path) -> PathBuf {
     let path = PathBuf::from(std::ffi::OsString::from_wide(&normal));
     if fs::canonicalize(&path).as_deref().ok() == Some(root) { path } else { root.to_owned() }
 }
-fn scoped(root: &Path, path: &str) -> Result<PathBuf, String> {
+pub(crate) fn scoped(root: &Path, path: &str) -> Result<PathBuf, String> {
     let relative = Path::new(path);
     if path.contains(':')
         || relative.components().any(|c| {
@@ -482,6 +502,13 @@ pub fn prepare(config: &Config, call: &Call, id: u64) -> Result<Action, String> 
             let a: List = serde_json::from_value(args).map_err(|e| e.to_string())?;
             scoped(&root, &a.path)?;
         }
+        "explore_project" => {
+            let query = args["query"].as_str().unwrap_or("").trim();
+            if query.is_empty() || query.chars().count() > 1000 {
+                return Err("Provide a focused question of 1 to 1000 characters".into());
+            }
+            action.arguments = json!({"query":query});
+        }
         "find_symbol" | "search_files" => {
             let a: Search = serde_json::from_value(args).map_err(|e| e.to_string())?;
             if call.name == "find_symbol" && (a.query.len() > 192 || a.query.trim().is_empty()
@@ -500,7 +527,7 @@ pub fn prepare(config: &Config, call: &Call, id: u64) -> Result<Action, String> 
 /// Declaration lines of a source file, language-agnostic: Rust, C/C++, C#,
 /// Java, Kotlin, Go, Python, JS/TS, shell functions and Markdown headings.
 /// Only shallow nesting is listed so local helpers don't drown the overview.
-fn outline(path: &str, text: &str) -> String {
+pub(crate) fn outline(path: &str, text: &str) -> String {
     const KEYWORDS: &[&str] = &[
         "fn ", "struct ", "enum ", "impl ", "impl<", "trait ", "mod ", "type ", "union ",
         "macro_rules!", "class ", "interface ", "namespace ", "def ", "function ", "func ",
@@ -1138,6 +1165,7 @@ pub mod tests {
                 auto_approve: false,
                 long_run: false,
                 plan_first: false,
+                subagents: false,
                 phase: Phase::Normal,
                 memory: None,
                 learn_auto: false,
@@ -1390,7 +1418,8 @@ pub mod tests {
             )
             .is_err()
         );
-        assert_eq!(definitions(true, false, false).as_array().unwrap().len(), 6);
+        assert_eq!(definitions(true, false, false).as_array().unwrap().len(), 7);
+        assert_eq!(explorer_tools().as_array().unwrap().len(), 6);
     }
     #[test]
     fn command_results_follow_the_program_not_stderr_noise() {

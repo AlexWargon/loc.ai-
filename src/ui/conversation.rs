@@ -391,6 +391,7 @@ impl App {
             UndoAllAgent(usize),
             Learn(usize, crate::agent_changes::LearnAction),
             Snapshot(usize, crate::agent_changes::SnapshotAction),
+            OpenSubAgent(usize, usize),
         }
         // Discard only the old wheel momentum after an explicit jump. A new
         // wheel event or mouse press gives scrolling back to the user at once.
@@ -424,6 +425,17 @@ impl App {
             .frame(egui::Frame::new().fill(colors.bg).inner_margin(egui::Margin::symmetric(26, 20)))
             .show(ctx, |ui| {
                 let i = self.index();
+                if let Some((chat, n, k)) = self.subagent_view {
+                    // A sub-agent's chat in place of the conversation, while
+                    // it belongs to this chat and still exists.
+                    match (chat == self.store.chats[i].id).then(|| self.subagent_chat(ui, i, n, k)).flatten() {
+                        Some(undo) => {
+                            if let Some(a) = undo { action = Some(Action::UndoAgent(n, a)); }
+                            return;
+                        }
+                        None => self.subagent_view = None,
+                    }
+                }
                 if self.store.chats[i].messages.is_empty() {
                     if let Some(seconds) = self.loading_elapsed(ctx) {
                         self.loading_screen(ui, seconds);
@@ -460,7 +472,7 @@ impl App {
                             && !(self.busy && n+1 == self.store.chats[i].messages.len())
                             && m.attachments.is_empty() && m.agent_actions.is_empty() && !m.content.is_empty() && !m.content.contains("![")
                             // The reasoning card opens and closes, changing the height.
-                            && m.reasoning.is_empty();
+                            && m.reasoning.is_empty() && m.subagents.is_empty();
                         let signature = if cacheable {
                             use std::hash::{Hash, Hasher};
                             let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -527,6 +539,14 @@ impl App {
                                                         let actions = &m.agent_actions[r.clone()];
                                                         if let Some(a) = crate::agent_ui::cards(ui, actions, self.busy, &times) {
                                                             action = Some(Action::UndoAgent(n, r.start + a));
+                                                        }
+                                                    }
+                                                    ReplyBlock::SubAgent { index, actions } => {
+                                                        if let Some(sub) = m.subagents.get(*index) {
+                                                            if crate::agent_ui::subagent_card(ui, sub, actions.len()) {
+                                                                action = Some(Action::OpenSubAgent(n, *index));
+                                                            }
+                                                            ui.add_space(4.0);
                                                         }
                                                     }
                                                     ReplyBlock::Text(r) => {
@@ -660,7 +680,117 @@ impl App {
             Some(Action::UndoAllAgent(n)) => self.undo_all_agent_edits(n),
             Some(Action::Learn(n, a)) => self.learn_action(n, a),
             Some(Action::Snapshot(n, a)) => self.snapshot_action(n, a),
+            Some(Action::OpenSubAgent(n, k)) => {
+                let i = self.index();
+                self.subagent_view = Some((self.store.chats[i].id, n, k));
+            }
             None => {}
         }
+    }
+    /// One sub-agent's conversation of answer `n`, in place of the chat:
+    /// the step it got, then what it thought, did and reported. None when
+    /// it no longer exists (or the user went back); otherwise the action
+    /// to undo, if any.
+    pub(crate) fn subagent_chat(&mut self, ui: &mut egui::Ui, i: usize, n: usize, k: usize) -> Option<Option<usize>> {
+        use crate::model::ReplyBlock;
+        let colors = self.store.settings.theme.palette();
+        let font_size = self.store.settings.font_size;
+        let busy = self.busy;
+        let last = n + 1 == self.store.chats[i].messages.len();
+        let m = self.store.chats[i].messages.get(n)?;
+        let sub = m.subagents.get(k)?;
+        let mut back = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut undo = None;
+        let (mark, color, word) = crate::agent_ui::subagent_state(sub.status, &colors);
+        let full = transcript_width(ui.available_width(), self.store.settings.transcript_width);
+        ui.horizontal(|ui| {
+            back |= ui.button(tr("← К чату")).on_hover_text(tr("Вернуться к ответу агента (Esc)")).clicked();
+            ui.add_space(8.0);
+            ui.label(RichText::new(mark).color(color));
+            ui.label(RichText::new(crate::lformat!("Суб-агент · шаг {} из {}", "Sub-agent · step {} of {}", sub.step, sub.steps)).size(theme::size::TITLE).color(colors.text));
+            if sub.attempt > 1 {
+                ui.label(RichText::new(crate::lformat!("попытка {}", "attempt {}", sub.attempt)).color(colors.muted));
+            }
+            ui.label(RichText::new(word).color(color));
+            ui.label(RichText::new(crate::lformat!("· ход {} из {}", "· turn {} of {}", sub.turn, sub.max_turns)).color(colors.muted));
+        });
+        ui.label(RichText::new(tr("Отдельный контекст: суб-агент видит только задание шага и карту проекта, а не весь чат.")).size(theme::size::SMALL).color(colors.muted));
+        ui.add_space(8.0);
+        ui.separator();
+        egui::ScrollArea::vertical().id_salt(("subagent-chat", self.store.active, n, k))
+            .auto_shrink([false, false]).stick_to_bottom(sub.status == crate::model::SubStatus::Running).show(ui, |ui| {
+            let available = ui.available_width();
+            ui.horizontal(|ui| {
+                ui.add_space(((available - full) * 0.5).max(0.0));
+                ui.vertical(|ui| {
+                    ui.set_width(full);
+                    ui.add_space(10.0);
+                    // The step as the worker was given it.
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                        egui::Frame::new().fill(colors.user).corner_radius(14).inner_margin(16).show(ui, |ui| {
+                            ui.set_max_width((full * 0.78).min(660.0));
+                            ui.label(RichText::new(tr("Задание шага")).size((font_size - 3.0).clamp(14.0, 20.0)).color(colors.accent));
+                            ui.add_space(4.0);
+                            ui.add(egui::Label::new(RichText::new(&sub.brief).size(font_size).color(colors.text)).wrap().selectable(true));
+                        });
+                    });
+                    ui.add_space(10.0);
+                    egui::Frame::new().inner_margin(16).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            crate::icons::model_icon(ui, self.store.settings.model_icon_size, self.store.settings.model_icon, busy && last && sub.status == crate::model::SubStatus::Running);
+                            ui.label(RichText::new(tr("Суб-агент")).size((font_size - 3.0).clamp(14.0, 20.0)).color(colors.muted));
+                        });
+                        ui.add_space(4.0);
+                        let times = m.stats.iter().flat_map(|s| &s.agent_steps)
+                            .filter_map(|s| Some((s.action_id?, s.seconds))).collect();
+                        let running = busy && last && sub.status == crate::model::SubStatus::Running;
+                        for (part, block) in sub.blocks.iter().enumerate() {
+                            let live = running && part + 1 == sub.blocks.len();
+                            ui.push_id(("subagent-block", n, k, part), |ui| match block {
+                                ReplyBlock::Thinking(r) => {
+                                    if let Some(text) = sub.reasoning.get(r.clone()) {
+                                        reasoning_block(ui, ui.id(), text, live, font_size);
+                                    }
+                                }
+                                ReplyBlock::Tools(r) => {
+                                    if let Some(actions) = m.agent_actions.get(r.clone()) {
+                                        if let Some(a) = crate::agent_ui::cards(ui, actions, busy, &times) {
+                                            undo = Some(r.start + a);
+                                        }
+                                    }
+                                }
+                                ReplyBlock::Text(r) => {
+                                    if let Some(text) = sub.content.get(r.clone()) {
+                                        message_text(ui, text, false, font_size, &mut self.cache, live);
+                                    }
+                                }
+                                ReplyBlock::SubAgent { .. } => {}
+                            });
+                        }
+                        if sub.blocks.is_empty() && running {
+                            ui.horizontal(|ui| {
+                                crate::motion::dots(ui, colors.accent, (font_size - 2.0).clamp(14.0, 22.0));
+                                ui.label(RichText::new(tr("Суб-агент думает…")).color(colors.muted));
+                            });
+                        }
+                        if !sub.summary.is_empty() {
+                            ui.add_space(8.0);
+                            egui::Frame::new().fill(colors.surface).stroke(egui::Stroke::new(1.0, colors.line)).corner_radius(10).inner_margin(12).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(mark).color(color));
+                                    ui.label(RichText::new(tr("Отчёт оркестратору")).strong().color(colors.text));
+                                });
+                                ui.add(egui::Label::new(RichText::new(&sub.summary).color(colors.text)).wrap().selectable(true));
+                            });
+                        }
+                    });
+                    ui.add_space(20.0);
+                });
+            });
+        });
+        if back {
+            self.subagent_view = None;
+        }
+        Some(undo)
     }
 }

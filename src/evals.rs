@@ -479,6 +479,8 @@ pub fn run_task(task: &Task, dir: &Path, settings: &Settings, context: u64) -> O
         auto_approve: true,
         long_run: false,
         plan_first: false,
+        // LOCAI_EVAL_SUBAGENTS=1: the same tasks through the orchestrator.
+        subagents: std::env::var("LOCAI_EVAL_SUBAGENTS").is_ok_and(|v| v == "1"),
         phase: crate::agent_tools::Phase::Normal,
         // LOCAI_EVAL_LEARN=1: learning on, its notes kept in the task folder.
         memory: std::env::var("LOCAI_EVAL_LEARN").is_ok_and(|v| v == "1").then(|| dir.join(".learned")),
