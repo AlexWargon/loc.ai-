@@ -16,7 +16,7 @@ use std::path::Path;
 /// The orchestrator's fixed instructions (after the shared static block).
 pub const INSTRUCTIONS: &str = "ROLE: you are the planner (orchestrator) of loc.ai's coding agent. You never edit files: workers with a fresh, small context each carry out one step, one after another, and report back in a sentence or two. You see the project map, the plan and those reports. Answer with JSON only, no prose.";
 
-const PLAN_REQUEST: &str = "Make a plan for the task above. 1 to 7 steps: 3 to 7 for a larger task, 1 or 2 for a small one. Each step must be atomic: one worker can do it in at most 10 turns, touching 1 to 3 files, and it has a checkable criterion (for example \"cargo check passes\" or \"test foo passes\"). Order the steps so each builds only on earlier ones. Name the files each step needs, with paths from the project map. Answer with JSON only:\n{\"steps\":[{\"goal\":\"what to change, and where\",\"done_when\":\"checkable criterion\",\"files\":[\"relative/path.rs\"]}]}";
+const PLAN_REQUEST: &str = "Make a plan for the task above. 1 to 7 steps: 3 to 7 for a larger task, 1 or 2 for a small one. Each step must be small: a worker that sees only this step (not the chat) must finish it in about 6 tool calls (2 or 3 reads, then 1 to 3 edits), so one new function, type or wiring change in 1 or 2 files per step. Each step has a criterion a command checks without a person (for example \"cargo check passes\" or \"cargo test foo passes\"); never a step that only runs, watches or explores the app, since nobody can press keys for it. Order the steps so each builds only on earlier ones. Name the files each step needs, with paths from the project map. Answer with JSON only:\n{\"steps\":[{\"goal\":\"what to change, and where\",\"done_when\":\"checkable criterion\",\"files\":[\"relative/path.rs\"]}]}\nNo plan for a request that is a question, asks to explain, find or run something (a build, the tests), or is one small edit: answer {\"direct\":\"why\"} instead, and the ordinary agent, which sees the whole chat, handles it.";
 
 pub struct Settings {
     pub max_turns: usize,
@@ -43,6 +43,8 @@ pub struct Outcome {
     /// The answer for the user (Markdown).
     pub report: String,
     pub stopped: bool,
+    /// The planner gave the request back: the ordinary agent takes it.
+    pub direct: bool,
 }
 
 /// The static block every request starts with: the same for the planner
@@ -56,6 +58,13 @@ pub fn shared_block(guide: Option<&str>, map: &str) -> String {
     block.push_str("Project map, made when the task started (files and declarations, no bodies, no line numbers):\n");
     block.push_str(map.trim_end());
     block
+}
+
+enum Planned {
+    Steps(Vec<Draft>),
+    /// No plan: the ordinary agent should take it, for this reason.
+    Direct(String),
+    Stopped,
 }
 
 struct Run<'a, H: Host> {
@@ -84,7 +93,7 @@ pub fn run<H: Host>(
         "Оркестратор: карта проекта {} симв., контекст воркера до {} токенов, до {} ходов на шаг",
         "Orchestrator: repo map {} chars, worker context up to {} tokens, up to {} turns a step",
         map.chars().count(),
-        settings.context,
+        settings.context.min(super::MAX_CONTEXT),
         settings.max_turns
     ));
     let mut run = Run {
@@ -100,8 +109,13 @@ pub fn run<H: Host>(
 
 impl<H: Host> Run<'_, H> {
     fn task(&mut self, task: &str, checkpoint: Option<String>) -> Outcome {
-        let Some(drafts) = self.plan(task) else {
-            return Outcome { report: String::new(), plan: PlanState::new(task, vec![]), stopped: true };
+        let drafts = match self.plan(task) {
+            Planned::Steps(drafts) => drafts,
+            Planned::Direct(why) => {
+                self.host.log(&crate::lformat!("План не нужен ({why}): задачу берёт обычный агент", "No plan needed ({why}): the ordinary agent takes it"));
+                return Outcome { report: String::new(), plan: PlanState::new(task, vec![]), stopped: false, direct: true };
+            }
+            Planned::Stopped => return Outcome { report: String::new(), plan: PlanState::new(task, vec![]), stopped: true, direct: false },
         };
         let mut plan = PlanState::new(task, drafts);
         plan.checkpoint = checkpoint;
@@ -117,12 +131,15 @@ impl<H: Host> Run<'_, H> {
                 stopped = true;
                 break;
             }
-            if workers >= self.settings.max_workers {
+            // Every step may need its second attempt.
+            if workers >= self.settings.max_workers.max(plan.steps.len() * plan::MAX_ATTEMPTS + 2) {
                 halted = Some(crate::lformat!("достигнут лимит в {} запусков воркеров", "the limit of {} worker runs was reached", workers));
                 break;
             }
             workers += 1;
-            let snapshot = self.host.snapshot();
+            // Going on from a kept attempt: its checkpoint stays the one
+            // before that attempt, so a rollback undoes both.
+            let snapshot = if plan.get(id).is_some_and(|s| !s.kept.is_empty()) { plan.step_checkpoint.clone() } else { self.host.snapshot() };
             if snapshot.is_none() && workers == 1 {
                 self.host.log(&crate::lformat!("  (проект не в git: откат шагов недоступен)", "  (the project is not in git: steps cannot be rolled back)"));
             }
@@ -190,8 +207,15 @@ impl<H: Host> Run<'_, H> {
                     self.host.log(&crate::lformat!("→ Дальше, изменения шага сохранены: {reason}", "→ Going on, the step's changes kept: {reason}"));
                 }
                 Some(Decision::Retry { hint }) => {
-                    self.rollback(&mut plan, id);
+                    // Out of turns with nothing broken: go on from its work.
+                    let resume = plan.get(id).and_then(|s| s.summary.as_ref()).is_some_and(|s| s.resumable());
+                    if resume {
+                        plan.keep(id);
+                    } else {
+                        self.rollback(&mut plan, id);
+                    }
                     match plan.retry(id, Some(hint.clone())) {
+                        Ok(()) if resume => self.host.log(&crate::lformat!("↻ Повтор шага {k} с его правками: {hint}", "↻ Retrying step {k} from its changes: {hint}")),
                         Ok(()) => self.host.log(&crate::lformat!("↻ Повтор шага {k}: {hint}", "↻ Retrying step {k}: {hint}")),
                         Err(e) => {
                             halted = Some(e);
@@ -200,10 +224,19 @@ impl<H: Host> Run<'_, H> {
                     }
                 }
                 Some(Decision::Split(parts)) => {
-                    self.rollback(&mut plan, id);
+                    // A nearly done step is split from where it got to.
+                    let kept = plan.get(id).and_then(|s| s.summary.as_ref()).filter(|s| s.resumable()).map(|s| s.files_changed.clone());
+                    if kept.is_none() {
+                        self.rollback(&mut plan, id);
+                    }
                     let count = parts.len();
                     match plan.split(id, parts) {
-                        Ok(_) => self.host.log(&crate::lformat!("✂ Шаг {k} разбит на {count}", "✂ Step {k} split into {count}")),
+                        Ok(ids) => {
+                            if let (Some(files), Some(first)) = (kept, ids.first()) {
+                                plan.keep_files(*first, files);
+                            }
+                            self.host.log(&crate::lformat!("✂ Шаг {k} разбит на {count}", "✂ Step {k} split into {count}"));
+                        }
                         Err(e) => {
                             halted = Some(e);
                             break;
@@ -227,12 +260,12 @@ impl<H: Host> Run<'_, H> {
             self.host.run_tool(&crate::agent_tools::Call { id: String::new(), name: "check".into(), arguments: "{}".into() })
         });
         let report = report(&plan, halted.as_deref(), check.as_deref(), stopped);
-        Outcome { plan, report, stopped }
+        Outcome { plan, report, stopped, direct: false }
     }
 
     /// The plan from the model, asked twice at most; one step for the
     /// whole task when it cannot make one. None: stopped.
-    fn plan(&mut self, task: &str) -> Option<Vec<Draft>> {
+    fn plan(&mut self, task: &str) -> Planned {
         let mut turns = vec![
             json!({"role":"system","content":self.planner}),
             json!({"role":"user","content":format!("TASK:\n{}\n\n{PLAN_REQUEST}", clipped(task, 6000))}),
@@ -240,14 +273,17 @@ impl<H: Host> Run<'_, H> {
         for attempt in 0..2 {
             let reply = match self.host.ask(&turns, None, self.settings.max_output) {
                 Ok(Some(reply)) => reply,
-                Ok(None) => return None,
+                Ok(None) => return Planned::Stopped,
                 Err(e) => {
                     self.host.log(&crate::lformat!("План не получен: {e}", "No plan: {e}"));
                     break;
                 }
             };
+            if let Some(why) = plan::direct_in(&reply.text) {
+                return Planned::Direct(why);
+            }
             match plan::parse_plan(&reply.text) {
-                Ok(drafts) => return Some(drafts),
+                Ok(drafts) => return Planned::Steps(drafts),
                 Err(e) if attempt == 0 => {
                     self.host.log(&crate::lformat!("План не разобран ({e}), повторный запрос", "The plan does not parse ({e}); asking again"));
                     turns.push(assistant_message(&reply));
@@ -257,12 +293,12 @@ impl<H: Host> Run<'_, H> {
             }
         }
         if self.host.stopped() {
-            return None;
+            return Planned::Stopped;
         }
         self.host.log(&crate::lformat!("Вся задача пойдёт одним шагом", "The whole task goes as one step"));
         let goal = clipped(task, 500);
         let done_when = if self.settings.cargo { "the task is done and cargo check passes" } else { "the task is done" };
-        Some(vec![Draft { goal, done_when: done_when.into(), files: vec![] }])
+        Planned::Steps(vec![Draft { goal, done_when: done_when.into(), files: vec![] }])
     }
 
     /// The step's own part of the worker request: it goes last, after the
@@ -278,7 +314,14 @@ impl<H: Host> Run<'_, H> {
             out.push_str(&format!("Planner's advice for this attempt: {hint}\n"));
         }
         if let Some(failure) = &step.last_failure {
-            out.push_str(&format!("An earlier attempt failed{}:\n{failure}\nDo not repeat what failed.\n", if self.settings.rollback { " and was rolled back" } else { "" }));
+            if !step.kept.is_empty() {
+                out.push_str(&format!(
+                    "An earlier attempt ran out of turns. Its changes are KEPT in {}: go on from them, do not redo them. Its report:\n{failure}\n",
+                    step.kept.join(", ")
+                ));
+            } else {
+                out.push_str(&format!("An earlier attempt failed{}:\n{failure}\nDo not repeat what failed.\n", if self.settings.rollback { " and was rolled back" } else { "" }));
+            }
         }
         if !step.files.is_empty() {
             let each = 6000 / step.files.len().max(1);
@@ -297,11 +340,16 @@ impl<H: Host> Run<'_, H> {
         let step = plan.get(id).unwrap();
         let (k, _) = plan.position(id);
         let summary = step.summary.clone().unwrap_or_else(|| plan::StepSummary::new(step.status, ""));
-        let can_retry = step.attempts < plan::MAX_ATTEMPTS;
+        let can_retry = step.can_retry();
         let can_split = step.depth < plan::MAX_SPLIT_DEPTH;
+        let retry = match (summary.resumable(), summary.compiles) {
+            (true, Some(false)) => "keeping its changes and going on from them: only the listed compiler errors are left",
+            (true, _) => "keeping its changes, which compile, and going on from them",
+            _ => "from its checkpoint",
+        };
         let yes = |b: bool| if b { "allowed" } else { "NOT allowed" };
         let request = format!(
-            "PLAN:\n{}\nStep {k} ended {} after {} attempt(s).\nWorker report: {}\nFiles it changed: {}\nOpen errors:\n{}\n\nChoose what happens next:\n- {{\"action\":\"retry\",\"hint\":\"what to do differently\"}}: run the step again from its checkpoint ({}).\n- {{\"action\":\"split\",\"steps\":[2 to 4 smaller steps like in the plan]}}: replace it with smaller steps ({}).\n- {{\"action\":\"next\",\"reason\":\"why\"}}: keep its changes and go on, only if the later steps do not depend on it.\n- {{\"action\":\"fail\",\"reason\":\"why\"}}: stop the task.\nAnswer with JSON only.",
+            "PLAN:\n{}\nStep {k} ended {} after {} attempt(s).\nWorker report: {}\nFiles it changed: {}\nOpen errors:\n{}\n\nChoose what happens next:\n- {{\"action\":\"retry\",\"hint\":\"what to do differently\"}}: run the step again, {retry} ({}).\n- {{\"action\":\"split\",\"steps\":[2 to 4 smaller steps like in the plan]}}: replace it with smaller steps ({}).\n- {{\"action\":\"next\",\"reason\":\"why\"}}: keep its changes and go on, only if the later steps do not depend on it.\n- {{\"action\":\"fail\",\"reason\":\"why\"}}: stop the task.\nAnswer with JSON only.",
             plan.render(),
             step.status.word(),
             step.attempts,
@@ -321,7 +369,8 @@ impl<H: Host> Run<'_, H> {
                     break;
                 }
             };
-            let decision = plan::parse_decision(&reply.text).and_then(|d| match &d {
+            let part = if self.settings.cargo { "cargo check passes" } else { step.done_when.as_str() };
+            let decision = plan::parse_decision(&reply.text, (part, &step.done_when)).and_then(|d| match &d {
                 Decision::Retry { .. } if !can_retry => Err("retry is not allowed: the step already ran its attempts".to_string()),
                 Decision::Split(_) if !can_split => Err("split is not allowed: the step is already a part of a split one".to_string()),
                 _ => Ok(d),
@@ -468,6 +517,75 @@ mod tests {
     }
 
     #[test]
+    fn a_step_out_of_turns_with_compiling_edits_goes_on_from_them() {
+        let mut s = Script::default();
+        s.reply(&plan_json(&["build B"]));
+        s.result("edit_file", &format!("Applied edit: src/b.rs{AUTO_CHECK}OK: compiles, 0 warnings."));
+        s.call("search_replace", json!({"path":"src/b.rs","reasoning":"B starts here","search":"x","replace":"y"}));
+        for n in 0..9 {
+            s.call("read_file", json!({"path":format!("{n}.rs")}));
+        }
+        s.reply("{\"action\":\"retry\",\"hint\":\"finish B\"}");
+        done(&mut s, "B built");
+        let out = run(&mut s, root(), "Build B", None, None, &settings(), &NoMap);
+        assert!(out.plan.all_done());
+        assert!(s.rollbacks.is_empty(), "its work is not thrown away");
+        assert_eq!(s.snapshots, 1, "the second attempt keeps the first one's checkpoint");
+        let decision = s.requests.iter().find(|r| r.len() == 2 && r[1]["content"].as_str().unwrap().contains("Choose what happens next")).unwrap();
+        assert!(decision[1]["content"].as_str().unwrap().contains("keeping its changes, which compile"));
+        let retry = &s.requests.last().unwrap()[1]["content"].as_str().unwrap().to_string();
+        assert!(retry.contains("Its changes are KEPT in src/b.rs") && !retry.contains("rolled back"), "{retry}");
+        assert_eq!(out.plan.steps[0].summary.as_ref().unwrap().files_changed, ["src/b.rs"], "the kept file still counts as the step's change");
+        assert!(out.report.contains("src/b.rs"));
+    }
+
+    #[test]
+    fn a_step_that_keeps_getting_closer_is_not_thrown_away() {
+        // The run that gave up: attempt 1 said "failed" on its last turn with
+        // compiling edits, attempt 2 left one compiler error, then the planner
+        // split it without criteria.
+        let mut s = Script::default();
+        s.reply(&plan_json(&["add views"]));
+        s.result("edit_file", &format!("Applied edit: src/v.rs{AUTO_CHECK}OK: compiles, 0 warnings."));
+        s.result("edit_file", &format!("Applied edit: src/v.rs{AUTO_CHECK}src/v.rs:71:5: error[E0308]: `match` arms have incompatible types"));
+        let attempt = |s: &mut Script, n: usize| {
+            s.call("search_replace", json!({"path":"src/v.rs","reasoning":"views","search":format!("x{n}"),"replace":"y"}));
+            for r in 0..8 {
+                s.call("read_file", json!({"path":format!("{n}_{r}.rs")}));
+            }
+            s.call("finish_step", json!({"status":"failed","summary":"not finished"}));
+        };
+        attempt(&mut s, 1);
+        s.reply("{\"action\":\"retry\",\"hint\":\"go on\"}");
+        attempt(&mut s, 2);
+        s.reply("{\"action\":\"split\",\"steps\":[{\"goal\":\"fix v.rs\"},{\"goal\":\"wire it\"}]}");
+        done(&mut s, "fixed");
+        done(&mut s, "wired");
+        let out = run(&mut s, root(), "Add views", None, None, &settings(), &NoMap);
+        assert!(s.rollbacks.is_empty(), "nothing that compiles, or nearly, is rolled back");
+        let part = s.requests.iter().find(|r| r[1]["content"].as_str().unwrap().starts_with("YOUR STEP (1 of 2): fix v.rs")).unwrap();
+        let brief = part[1]["content"].as_str().unwrap();
+        assert!(brief.contains("Its changes are KEPT in src/v.rs") && brief.contains("E0308"), "the first part goes on from the error: {brief}");
+        assert_eq!(out.plan.steps[0].summary.as_ref().unwrap().files_changed, ["src/v.rs"]);
+        let second_decision = s.requests.iter().filter(|r| r.len() == 2 && r[1]["content"].as_str().unwrap().contains("Choose what happens next")).nth(1).unwrap();
+        let text = second_decision[1]["content"].as_str().unwrap();
+        assert!(text.contains("only the listed compiler errors are left (allowed)"), "a third attempt is allowed: {text}");
+        assert!(out.plan.all_done(), "the split parts got criteria and ran: {}", out.report);
+        assert_eq!(out.plan.steps.iter().map(|s| s.done_when.as_str()).collect::<Vec<_>>(), ["cargo check passes", "cargo check passes"]);
+    }
+
+    #[test]
+    fn a_question_goes_back_to_the_ordinary_agent_without_workers() {
+        let mut s = Script::default();
+        s.reply("{\"direct\":\"the user asks how to start it\"}");
+        let out = run(&mut s, root(), "how do I start the TUI?", None, None, &settings(), &NoMap);
+        assert!(out.direct && !out.stopped && out.report.is_empty());
+        assert_eq!(s.requests.len(), 1, "only the planner was asked");
+        assert_eq!((s.snapshots, s.workers.len()), (0, 0));
+        assert!(s.requests[0][1]["content"].as_str().unwrap().contains("{\"direct\":\"why\"}"), "the planner is told it may hand it back");
+    }
+
+    #[test]
     fn a_failed_step_is_rolled_back_and_retried_with_its_failure() {
         let mut s = Script::default();
         s.reply(&plan_json(&["fix B"]));
@@ -479,7 +597,7 @@ mod tests {
         assert_eq!(out.plan.steps[0].attempts, 2);
         assert_eq!(s.rollbacks, ["snap1"], "the failed attempt is undone first");
         let decision = s.requests[2][1]["content"].as_str().unwrap();
-        assert!(decision.contains("E0277") && decision.contains("run the step again from its checkpoint (allowed)"));
+        assert!(decision.contains("E0277") && decision.contains("run the step again, from its checkpoint (allowed)"));
         let retry = s.requests[3][1]["content"].as_str().unwrap();
         assert!(retry.contains("read the trait first") && retry.contains("B's trait bound is wrong") && retry.contains("rolled back"));
         assert!(s.log.iter().any(|l| l.contains("↻")) && s.log.iter().any(|l| l.contains("↩")));

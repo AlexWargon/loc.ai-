@@ -40,6 +40,10 @@ This file is a quick reference for the code structure. Use it to avoid studying 
   - `output.rs` — tolerant tool-argument parsing and schema checks, log tails
   - `repo_map.rs` — `RepoMapProvider`, the lexical map in the static prefix
   - `checkpoint.rs` — step snapshots without refs, rollback
+- **`src/tui/`** — the text-mode interface (`loc.ai.exe --tui` or `LOCAI_TUI=1`):
+  - `mod.rs` — entry, its own console window (the release exe has none), terminal, main loop
+  - `app.rs` — `TuiApp`: chats, input, model, replies, agent approvals, settings; keys and events
+  - `view.rs` — drawing with ratatui; `text.rs` — wrapping, input editing, chat → lines
 
 ### Utility Modules
 

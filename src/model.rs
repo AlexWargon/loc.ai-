@@ -34,6 +34,39 @@ pub enum SubStatus {
     Stopped,
 }
 
+/// The tokens of an agent's model requests: what the user sees per
+/// sub-agent and for the orchestrator.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TokenUse {
+    pub requests: u32,
+    /// The prompt of the latest request: the context it uses now.
+    pub context: u64,
+    /// Prompt tokens of all its requests, and how many of them came from
+    /// the engine's prefix cache.
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+}
+impl TokenUse {
+    pub fn add(&mut self, prompt: Option<u64>, cached: Option<u64>, output: Option<u64>) {
+        self.requests += 1;
+        if let Some(n) = prompt {
+            self.context = n;
+            self.input += n;
+        }
+        self.cached += cached.unwrap_or(0);
+        self.output += output.unwrap_or(0);
+    }
+    pub fn is_empty(&self) -> bool {
+        self.requests == 0
+    }
+    /// Share of the prompt tokens served from the cache.
+    pub fn cache_hit(&self) -> Option<f64> {
+        (self.input > 0).then(|| self.cached as f64 / self.input as f64)
+    }
+}
+
 /// One worker of the orchestrator, kept with the answer as its own small
 /// conversation: the step it was given, and what it thought, wrote and did.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -54,6 +87,7 @@ pub struct SubAgent {
     pub content: String,
     /// Its own layout; `Tools` ranges index the answer's `agent_actions`.
     pub blocks: Vec<ReplyBlock>,
+    pub tokens: TokenUse,
 }
 
 /// What the agent reports about the sub-agent in progress.
@@ -62,6 +96,9 @@ pub enum SubAgentEvent {
     Start(SubAgent),
     Turn(usize),
     End { status: SubStatus, summary: String },
+    /// One model request finished: a worker's (`worker`) or the
+    /// orchestrator's own.
+    Usage { worker: bool, prompt: Option<u64>, cached: Option<u64>, output: Option<u64> },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -107,6 +144,9 @@ pub struct Message {
     /// Sub-agent conversations of this answer (sub-agent mode).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<SubAgent>,
+    /// The orchestrator's own requests in sub-agent mode.
+    #[serde(default, skip_serializing_if = "TokenUse::is_empty")]
+    pub orchestrator: TokenUse,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AnswerVersion {
@@ -124,6 +164,8 @@ pub struct AnswerVersion {
     pub blocks: Vec<ReplyBlock>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<SubAgent>,
+    #[serde(default, skip_serializing_if = "TokenUse::is_empty")]
+    pub orchestrator: TokenUse,
 }
 impl Message {
     pub fn new(role: &str, content: String) -> Self {
@@ -146,6 +188,7 @@ impl Message {
             checkpoint: None,
             restored_from: None,
             subagents: vec![],
+            orchestrator: TokenUse::default(),
         }
     }
     /// The sub-agent whose run is the last block and still going: what the
@@ -252,6 +295,12 @@ impl Message {
                     sub.summary = summary;
                 }
             }
+            SubAgentEvent::Usage { worker, prompt, cached, output } => {
+                match self.open_subagent() {
+                    Some(sub) if worker => sub.tokens.add(prompt, cached, output),
+                    _ => self.orchestrator.add(prompt, cached, output),
+                }
+            }
         }
     }
     /// A reply that ended (stopped, failed) while a sub-agent ran.
@@ -305,6 +354,7 @@ impl Message {
             reasoning: self.reasoning.clone(),
             blocks: self.blocks.clone(),
             subagents: self.subagents.clone(),
+            orchestrator: self.orchestrator,
         };
         if let Some(old) = self.versions.get_mut(self.version_index) {
             *old = v;
@@ -328,6 +378,7 @@ impl Message {
         self.reasoning = v.reasoning;
         self.blocks = v.blocks;
         self.subagents = v.subagents;
+        self.orchestrator = v.orchestrator;
         self.version_index = index;
     }
     pub fn regenerate(&mut self, model_name: String) {
@@ -337,6 +388,7 @@ impl Message {
         self.reasoning.clear();
         self.blocks.clear();
         self.subagents.clear();
+        self.orchestrator = TokenUse::default();
         self.model_name = model_name;
         self.stats = None;
         self.interrupted = false;

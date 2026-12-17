@@ -105,9 +105,49 @@ pub fn install_and_restart(exe: &Path, build: &Path) -> Result<(), String> {
 /// to let go of the data lock.
 pub const RESTARTED: &str = "--updated";
 
+/// The window and text mode hand over to each other: this exe again, in
+/// text mode or not, waiting for this process to let go of the data lock.
+fn relaunch_command(exe: &Path, text_mode: bool) -> std::process::Command {
+    let mut command = std::process::Command::new(exe);
+    command.arg(RESTARTED).env_remove("LOCAI_TUI").current_dir(exe.parent().unwrap_or(Path::new(".")));
+    if text_mode {
+        command.arg("--tui");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Text mode in a console of its own, the window in none (it would
+        // keep the closing text mode's console open in a debug build).
+        const CREATE_NEW_CONSOLE: u32 = 0x10;
+        const DETACHED_PROCESS: u32 = 0x8;
+        command.creation_flags(if text_mode { CREATE_NEW_CONSOLE } else { DETACHED_PROCESS });
+    }
+    command
+}
+/// Starts the other interface; the caller then closes this one, keeping
+/// the model loaded.
+pub fn relaunch(text_mode: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    relaunch_command(&exe, text_mode)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| crate::lformat!("Не удалось запустить loc.ai заново: {}", "Could not start loc.ai again: {}", e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_and_text_mode_start_each_other_waiting_for_the_lock() {
+        let exe = Path::new("C:/Strata2/desktop/loc.ai.exe");
+        let args = |text_mode| relaunch_command(exe, text_mode).get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(args(true), [RESTARTED, "--tui"]);
+        assert_eq!(args(false), [RESTARTED]);
+        let command = relaunch_command(exe, false);
+        assert!(command.get_envs().any(|(k, v)| k == "LOCAI_TUI" && v.is_none()), "LOCAI_TUI=1 does not send the window back to text mode");
+        assert_eq!(command.get_current_dir(), Some(Path::new("C:/Strata2/desktop")));
+    }
     fn dir() -> PathBuf {
         let d = std::env::temp_dir().join(format!("lcl-update-{}-{}", std::process::id(), crate::model::now()));
         fs::create_dir_all(&d).unwrap();

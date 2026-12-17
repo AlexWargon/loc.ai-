@@ -1657,6 +1657,26 @@ mod subagent_chat_tests {
     }
 
     #[test]
+    fn tokens_go_to_the_open_worker_or_to_the_orchestrator() {
+        let mut m = Message::new("assistant", String::new());
+        let usage = |worker, prompt, cached, output| SubAgentEvent::Usage { worker, prompt: Some(prompt), cached: Some(cached), output: Some(output) };
+        m.subagent_event(usage(false, 3000, 0, 200));
+        m.subagent_event(SubAgentEvent::Start(SubAgent { step: 1, steps: 2, ..Default::default() }));
+        m.subagent_event(usage(true, 6000, 4000, 300));
+        m.subagent_event(usage(true, 8100, 6000, 150));
+        m.subagent_event(SubAgentEvent::End { status: SubStatus::Done, summary: "ok".into() });
+        m.subagent_event(usage(false, 3500, 3000, 100));
+        let sub = m.subagents[0].tokens;
+        assert_eq!((sub.requests, sub.context, sub.input, sub.cached, sub.output), (2, 8100, 14100, 10000, 450));
+        assert_eq!((m.orchestrator.requests, m.orchestrator.context, m.orchestrator.output), (2, 3500, 300), "outside a worker: the orchestrator's");
+        m.save_version();
+        m.regenerate("x".into());
+        assert!(m.orchestrator.is_empty());
+        m.select_version(0);
+        assert_eq!(m.orchestrator.requests, 2, "kept with its version");
+    }
+
+    #[test]
     fn a_stopped_answer_does_not_leave_a_worker_running() {
         let mut m = Message::new("assistant", String::new());
         m.subagent_event(SubAgentEvent::Start(SubAgent { step: 1, steps: 1, ..Default::default() }));
@@ -1691,6 +1711,12 @@ mod subagent_chat_tests {
                 egui::RawInput { events, time: Some(time), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 900.0))), ..Default::default() },
                 |ctx| app.conversation(ctx),
             );
+            if let Some(t) = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text.starts_with("YOUR STEP") => Some(t.clone()),
+                _ => None,
+            }) {
+                assert_eq!(t.galley.job.halign, egui::Align::LEFT, "the brief reads from the left, like a chat message");
+            }
             output.shapes.iter().filter_map(|s| match &s.shape {
                 egui::Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos + t.galley.rect.center().to_vec2())),
                 _ => None,

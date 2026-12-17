@@ -91,6 +91,7 @@ pub(crate) enum HeaderIcon {
     Theme,
     Panels,
     Inspector(bool),
+    Terminal,
 }
 /// A compact painted icon button; `label` is its tooltip and accessible name.
 pub(crate) fn header_icon(ui: &mut egui::Ui, icon: HeaderIcon, label: &str) -> egui::Response {
@@ -125,6 +126,14 @@ pub(crate) fn header_icon(ui: &mut egui::Ui, icon: HeaderIcon, label: &str) -> e
                 })
                 .collect();
             painter.add(egui::Shape::convex_polygon(half, color, egui::Stroke::NONE));
+        }
+        HeaderIcon::Terminal => {
+            let frame = egui::Rect::from_center_size(c, egui::vec2(16.0, 12.0));
+            painter.rect_stroke(frame, 2, stroke, egui::StrokeKind::Middle);
+            let (x, y) = (frame.left() + 3.5, c.y);
+            painter.line_segment([egui::pos2(x, y - 2.5), egui::pos2(x + 3.0, y)], stroke);
+            painter.line_segment([egui::pos2(x + 3.0, y), egui::pos2(x, y + 2.5)], stroke);
+            painter.line_segment([egui::pos2(x + 5.0, y + 3.0), egui::pos2(x + 9.0, y + 3.0)], stroke);
         }
         HeaderIcon::Panels => {
             let frame = egui::Rect::from_center_size(c, egui::vec2(16.0, 12.0));
@@ -191,6 +200,22 @@ impl App {
                 }
                 Err(error) => self.error = Some(error),
             }
+        }
+    }
+    /// The terminal icon: loc.ai starts again in text mode (`--tui`) and
+    /// this window closes; the model stays loaded, as after an update.
+    pub(crate) fn open_text_mode(&mut self, ctx: &egui::Context) {
+        if self.busy {
+            self.error = Some(tr("Дождитесь конца ответа, затем переходите в терминальный режим.").into());
+            return;
+        }
+        self.persist();
+        match crate::update::relaunch(true) {
+            Ok(()) => {
+                self.updating = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(error) => self.error = Some(error),
         }
     }
     pub(crate) fn instruments(&self, ui: &mut egui::Ui) {
@@ -311,7 +336,7 @@ impl App {
                         .collect();
                     // The title gives way to the instruments: it is cut with
                     // "…" (full on hover) before any gauge is dropped.
-                    let icons = 4.0 * 25.0 + 18.0;
+                    let icons = 5.0 * 25.0 + 18.0;
                     let title_room = (ui.available_width() - icons - INSTRUMENTS_FULL - 24.0).max(90.0);
                     ui.scope(|ui| {
                         ui.set_max_width(title_room);
@@ -323,6 +348,9 @@ impl App {
                         if header_icon(ui, HeaderIcon::Search, tr("Поиск в открытом чате · Ctrl+F")).clicked() {
                             self.find.open = true;
                             self.find.focus = true;
+                        }
+                        if header_icon(ui, HeaderIcon::Terminal, tr("Терминальный режим: loc.ai откроется в окне консоли с теми же чатами, модель останется загруженной. Обратно в окно — F4")).clicked() {
+                            self.open_text_mode(ctx);
                         }
                         let themes = header_icon(ui, HeaderIcon::Theme, tr("Темы"));
                         egui::Popup::menu(&themes).show(|ui| {

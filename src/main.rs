@@ -32,6 +32,7 @@ mod service;
 mod storage;
 mod subagent;
 mod theme;
+mod tui;
 mod ui;
 mod window_state;
 use backends::ModelChoice;
@@ -135,6 +136,12 @@ fn run() -> Result<(), String> {
     }
     let lock = lock.map_err(|_| "loc.ai уже открыт. Переключитесь на существующее окно.".to_string())?;
     let store = Store::load(&data.join("chats.json"))?;
+    // Text mode: `loc.ai --tui` (or LOCAI_TUI=1) runs the terminal
+    // interface instead of the window, on the same chats; it holds the same
+    // lock, so the two never write the history at once.
+    if tui::wanted() {
+        return tui::run(root, data.join("chats.json"), store, lock);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(window_title(None))
@@ -229,6 +236,8 @@ struct App {
     new_build: Option<std::time::SystemTime>,
     update_checked: f64,
     /// Closing for an update: the model stays loaded for the new version.
+    /// Closing to hand over to another loc.ai process (an update, text
+    /// mode): the model stays loaded.
     updating: bool,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,

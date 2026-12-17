@@ -729,9 +729,12 @@ impl App {
                     ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                         egui::Frame::new().fill(colors.user).corner_radius(14).inner_margin(16).show(ui, |ui| {
                             ui.set_max_width((full * 0.78).min(660.0));
-                            ui.label(RichText::new(tr("Задание шага")).size((font_size - 3.0).clamp(14.0, 20.0)).color(colors.accent));
-                            ui.add_space(4.0);
-                            ui.add(egui::Label::new(RichText::new(&sub.brief).size(font_size).color(colors.text)).wrap().selectable(true));
+                            // The bubble sits on the right; its text reads from the left.
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.label(RichText::new(tr("Задание шага")).size((font_size - 3.0).clamp(14.0, 20.0)).color(colors.accent));
+                                ui.add_space(4.0);
+                                ui.add(egui::Label::new(RichText::new(&sub.brief).size(font_size).color(colors.text)).wrap().selectable(true));
+                            });
                         });
                     });
                     ui.add_space(10.0);

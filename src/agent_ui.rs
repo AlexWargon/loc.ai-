@@ -495,6 +495,10 @@ pub fn subagent_card(ui: &mut egui::Ui, sub: &crate::model::SubAgent, actions: u
             });
             ui.add(egui::Label::new(RichText::new(&sub.goal).color(colors.text)).truncate());
             let mut details = crate::lformat!("ход {} из {} · действий: {}", "turn {} of {} · actions: {}", sub.turn, sub.max_turns, actions);
+            if !sub.tokens.is_empty() {
+                let t = sub.tokens;
+                details.push_str(&crate::lformat!(" · контекст {} · написано {}", " · context {} · wrote {}", crate::ui::compact_tokens(t.context), crate::ui::compact_tokens(t.output)));
+            }
             if !running {
                 if let Some(line) = sub.summary.lines().map(str::trim).find(|l| !l.is_empty()) {
                     details.push_str(" · ");

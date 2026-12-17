@@ -8,6 +8,11 @@ use std::collections::BTreeSet;
 pub const MAX_STEPS: usize = 7;
 /// Runs of one step, the first included.
 pub const MAX_ATTEMPTS: usize = 2;
+/// A step that keeps making progress (it ran out of turns, its changes
+/// kept) may get this many attempts.
+pub const MAX_RESUMED_ATTEMPTS: usize = 3;
+/// Compiler errors a kept attempt may leave for the next one to fix.
+pub const RESUMABLE_ERRORS: usize = 3;
 /// How many times a step's parts may be split again.
 pub const MAX_SPLIT_DEPTH: usize = 1;
 
@@ -56,10 +61,23 @@ pub struct StepSummary {
     pub turns: usize,
     /// The user denied an action: retrying would only ask again.
     pub denied: bool,
+    /// It ran out of turns or context, not into a wall: a next attempt can
+    /// go on from its changes.
+    pub exhausted: bool,
+    /// Whether its edits compile, by the last cargo check (None: no edit or
+    /// no check).
+    pub compiles: Option<bool>,
+    /// Compiler errors of the last check when it failed.
+    pub errors: usize,
 }
 impl StepSummary {
     pub fn new(status: StepStatus, result: impl Into<String>) -> Self {
-        Self { status, files_changed: vec![], result: result.into(), remaining: vec![], turns: 0, denied: false }
+        Self { status, files_changed: vec![], result: result.into(), remaining: vec![], turns: 0, denied: false, exhausted: false, compiles: None, errors: 0 }
+    }
+    /// A step that ran out of turns with its changes compiling, or nearly:
+    /// worth going on from rather than starting again.
+    pub fn resumable(&self) -> bool {
+        self.exhausted && !self.files_changed.is_empty() && (self.compiles != Some(false) || (1..=RESUMABLE_ERRORS).contains(&self.errors))
     }
     /// The short failure text a retry gets.
     pub fn failure(&self) -> String {
@@ -96,6 +114,17 @@ pub struct TaskStep {
     pub summary: Option<StepSummary>,
     /// 0 for a planned step, 1 for a part of a split one.
     pub depth: usize,
+    /// Files an earlier attempt changed and left in place for this one.
+    pub kept: Vec<String>,
+}
+
+impl TaskStep {
+    /// Another attempt is allowed: within the normal limit, or a little
+    /// past it while every attempt leaves work to go on from.
+    pub fn can_retry(&self) -> bool {
+        let resumable = self.summary.as_ref().is_some_and(StepSummary::resumable);
+        self.attempts < MAX_ATTEMPTS || (resumable && self.attempts < MAX_RESUMED_ATTEMPTS)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -133,6 +162,7 @@ impl PlanState {
             hint: None,
             summary: None,
             depth,
+            kept: vec![],
         }
     }
     fn index(&self, id: usize) -> Result<usize, String> {
@@ -174,9 +204,15 @@ impl PlanState {
         Ok(())
     }
     /// InProgress → Done, Failed or Blocked, by the worker's summary.
-    pub fn finish(&mut self, id: usize, summary: StepSummary) -> Result<(), String> {
+    pub fn finish(&mut self, id: usize, mut summary: StepSummary) -> Result<(), String> {
         let i = self.index(id)?;
         let step = &mut self.steps[i];
+        // What an earlier attempt left in place is this step's change too.
+        for (n, file) in step.kept.iter().enumerate() {
+            if !summary.files_changed.contains(file) {
+                summary.files_changed.insert(n.min(summary.files_changed.len()), file.clone());
+            }
+        }
         if step.status != StepStatus::InProgress {
             return Err(format!("step {id} is {}, not in progress", step.status.word()));
         }
@@ -201,12 +237,26 @@ impl PlanState {
         if !matches!(step.status, StepStatus::Failed | StepStatus::Blocked) {
             return Err(format!("step {id} is {}: only a failed step is retried", step.status.word()));
         }
-        if step.attempts >= MAX_ATTEMPTS {
+        if !step.can_retry() {
             return Err(format!("step {id} already ran {} times", step.attempts));
         }
         step.status = StepStatus::Pending;
         step.hint = hint.filter(|h| !h.trim().is_empty());
         Ok(())
+    }
+    /// Before a retry that goes on from the failed attempt: its changes
+    /// stay, and the next attempt is told so.
+    pub fn keep(&mut self, id: usize) {
+        if let Ok(i) = self.index(id) {
+            let step = &mut self.steps[i];
+            step.kept = step.summary.as_ref().map(|s| s.files_changed.clone()).unwrap_or_default();
+        }
+    }
+    /// The files a kept attempt changed, handed to the step that goes on.
+    pub fn keep_files(&mut self, id: usize, files: Vec<String>) {
+        if let Ok(i) = self.index(id) {
+            self.steps[i].kept = files;
+        }
     }
     /// Replaces a failed step with 2–4 smaller ones in its place. They keep
     /// its failure so the first of them knows what went wrong.
@@ -235,6 +285,7 @@ impl PlanState {
     /// The step's changes were undone: its files no longer count as touched.
     pub fn rolled_back(&mut self, id: usize) {
         if let Ok(i) = self.index(id) {
+            self.steps[i].kept.clear();
             if let Some(summary) = &mut self.steps[i].summary {
                 if !summary.files_changed.is_empty() {
                     summary.files_changed.clear();
@@ -311,14 +362,21 @@ fn text_field(item: &Value, keys: &[&str]) -> String {
     keys.iter().find_map(|k| item[*k].as_str()).unwrap_or("").trim().to_string()
 }
 
-fn drafts(items: &[Value]) -> Result<Vec<Draft>, String> {
+/// `fallback`: for a split, the criteria of parts that name none (the
+/// last part gets the split step's own).
+fn drafts(items: &[Value], fallback: Option<(&str, &str)>) -> Result<Vec<Draft>, String> {
     let mut out = vec![];
     for (n, item) in items.iter().enumerate() {
         let goal = if let Some(text) = item.as_str() { text.trim().to_string() } else { text_field(item, &["goal", "step", "title", "description"]) };
         if goal.is_empty() {
             return Err(format!("step {} has no goal", n + 1));
         }
-        let done_when = text_field(item, &["done_when", "done", "check", "criterion"]);
+        let mut done_when = text_field(item, &["done_when", "done", "check", "criterion", "done_when_check", "verify"]);
+        if done_when.is_empty() {
+            if let Some((part, whole)) = fallback {
+                done_when = if n + 1 == items.len() { whole } else { part }.to_string();
+            }
+        }
         if done_when.is_empty() {
             return Err(format!("step {} has no done_when: say how to check it is finished (for example: cargo check passes)", n + 1));
         }
@@ -345,7 +403,20 @@ pub fn parse_plan(text: &str) -> Result<Vec<Draft>, String> {
     if items.len() > MAX_STEPS {
         return Err(format!("the plan has {} steps; use at most {MAX_STEPS}", items.len()));
     }
-    drafts(items)
+    drafts(items, None)
+}
+
+/// The planner's `{"direct": "why"}`: no plan, the ordinary agent takes it.
+pub fn direct_in(text: &str) -> Option<String> {
+    let value = json_in(text).ok()?;
+    if value.get("steps").is_some() {
+        return None;
+    }
+    match &value["direct"] {
+        Value::String(why) => Some(why.trim().to_string()),
+        Value::Bool(true) => Some(text_field(&value, &["reason", "why"])),
+        _ => None,
+    }
 }
 
 /// What the orchestrator does after a step that did not get done.
@@ -361,7 +432,9 @@ pub enum Decision {
     Fail { reason: String },
 }
 
-pub fn parse_decision(text: &str) -> Result<Decision, String> {
+/// `criteria`: what a split's parts are checked by when they name nothing:
+/// (an inner part, the last part).
+pub fn parse_decision(text: &str, criteria: (&str, &str)) -> Result<Decision, String> {
     let value = json_in(text)?;
     let reason = text_field(&value, &["hint", "reason", "why"]);
     match value["action"].as_str().unwrap_or("").trim().to_lowercase().as_str() {
@@ -371,7 +444,7 @@ pub fn parse_decision(text: &str) -> Result<Decision, String> {
             if !(2..=4).contains(&items.len()) {
                 return Err("split needs 2 to 4 steps".into());
             }
-            Ok(Decision::Split(drafts(items)?))
+            Ok(Decision::Split(drafts(items, Some(criteria))?))
         }
         "next" | "skip" | "continue" => Ok(Decision::Next { reason }),
         "fail" | "stop" | "abort" => Ok(Decision::Fail { reason }),
@@ -459,9 +532,19 @@ mod tests {
         assert!(parse_plan("no json").is_err());
         let many: Vec<Value> = (0..8).map(|i| serde_json::json!({"goal":i.to_string(),"done_when":"x"})).collect();
         assert!(parse_plan(&serde_json::json!({ "steps": many }).to_string()).unwrap_err().contains("at most 7"));
-        assert_eq!(parse_decision("{\"action\":\"retry\",\"hint\":\"h\"}").unwrap(), Decision::Retry { hint: "h".into() });
-        assert_eq!(parse_decision("ok {\"action\":\"FAIL\",\"reason\":\"r\"}").unwrap(), Decision::Fail { reason: "r".into() });
-        assert!(matches!(parse_decision("{\"action\":\"split\",\"steps\":[{\"goal\":\"a\",\"done_when\":\"b\"},{\"goal\":\"c\",\"done_when\":\"d\"}]}").unwrap(), Decision::Split(s) if s.len() == 2));
-        assert!(parse_decision("{\"action\":\"dance\"}").is_err());
+        assert_eq!(parse_decision("{\"action\":\"retry\",\"hint\":\"h\"}", ("p", "w")).unwrap(), Decision::Retry { hint: "h".into() });
+        assert_eq!(parse_decision("ok {\"action\":\"FAIL\",\"reason\":\"r\"}", ("p", "w")).unwrap(), Decision::Fail { reason: "r".into() });
+        assert!(matches!(parse_decision("{\"action\":\"split\",\"steps\":[{\"goal\":\"a\",\"done_when\":\"b\"},{\"goal\":\"c\",\"done_when\":\"d\"}]}", ("p", "w")).unwrap(), Decision::Split(s) if s.len() == 2));
+        assert!(parse_decision("{\"action\":\"dance\"}", ("p", "w")).is_err());
+        assert_eq!(direct_in("```json\n{\"direct\":\"a question about running it\"}\n```").as_deref(), Some("a question about running it"));
+        assert_eq!(direct_in("{\"direct\":true,\"reason\":\"a build\"}").as_deref(), Some("a build"));
+        assert!(direct_in("{\"steps\":[{\"goal\":\"a\",\"done_when\":\"b\"}],\"direct\":false}").is_none());
+        // A split whose parts name no criterion: the planner forgot them, the
+        // task should not end over it.
+        let parts = parse_decision("{\"action\":\"split\",\"steps\":[{\"goal\":\"a\"},{\"goal\":\"b\"},{\"goal\":\"c\",\"verify\":\"test c\"}]}", ("cargo check passes", "the step's own")).unwrap();
+        let Decision::Split(parts) = parts else { panic!() };
+        assert_eq!(parts.iter().map(|d| d.done_when.as_str()).collect::<Vec<_>>(), ["cargo check passes", "cargo check passes", "test c"]);
+        let parts = parse_decision("{\"action\":\"split\",\"steps\":[{\"goal\":\"a\"},{\"goal\":\"b\"}]}", ("p", "w")).unwrap();
+        assert!(matches!(parts, Decision::Split(p) if p[1].done_when == "w"), "the last part keeps the step's criterion");
     }
 }

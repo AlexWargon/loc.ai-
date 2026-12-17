@@ -25,6 +25,11 @@ in Russian with English translations in `src/en.json`.
   step (`worker.rs`), `guard.rs` blocks repeated calls and stops stagnation,
   `repo_map.rs` makes the static project map. It reaches the agent only
   through the `Host` trait, which `Session` in `agent.rs` implements.
+- `src/tui/` — the text-mode interface, `loc.ai.exe --tui`: the same chats,
+  models, chat and agent modes and settings in a terminal (ratatui). `app.rs`
+  holds the state and handles keys and events, `view.rs` only draws it, so
+  test `app.rs` with keys and events and `view.rs` with ratatui's
+  `TestBackend`.
 - `src/checkpoint.rs` — git snapshot of the project before each agent task
   (refs under `refs/locai/checkpoints/`), and putting the project back.
 - `src/memory.rs` — what the agent learns from solutions that passed their
@@ -58,7 +63,9 @@ and read the lines around it first. Run the full tests once at the end.
 Run cargo in `desktop-src` (where `Cargo.toml` is), not in a parent folder.
 `.cargo\config.toml` sends every build to `..\build-cache\target`, so no
 `target` folder appears inside `desktop-src`. Chain commands with `;`,
-never `&&`:
+never `&&`. The crates of the text mode (ratatui, crossterm) are in the cargo
+cache `..\build-cache\cargo`: the agent's commands already use it; in a
+terminal of your own, set `$env:CARGO_HOME = "..\build-cache\cargo"` first:
 
 ```powershell
 cargo test --offline

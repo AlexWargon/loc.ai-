@@ -430,6 +430,36 @@ fn approved_task(messages: &[Message], budget: usize) -> Option<Value> {
     Some(json!({"role":"user","content":format!("Original request:\n{goal}\nApproved plan (within the original scope):\n{steps}\n{}", approval.content)}))
 }
 
+/// The orchestrator's task: the last request first (workers see only the
+/// start), then the chat before it, so "finish what failed" or "make it
+/// work" still says what about.
+fn orchestrated_task(messages: &[Message]) -> Option<String> {
+    let (at, request) = messages.iter().enumerate().rev().find(|(_, m)| m.role == "user")?;
+    let mut earlier = vec![];
+    let mut size = 0;
+    for m in messages[..at].iter().rev() {
+        let limit = if m.role == "user" { 600 } else { 1500 };
+        let text = agent_tools::clipped(m.content.trim(), limit);
+        if text.is_empty() {
+            continue;
+        }
+        size += text.len();
+        if size > 5000 || earlier.len() >= 6 {
+            break;
+        }
+        earlier.push(format!("{}: {text}", if m.role == "user" { "User" } else { "Assistant" }));
+    }
+    if earlier.is_empty() {
+        return Some(request.content.clone());
+    }
+    earlier.reverse();
+    Some(format!(
+        "REQUEST (the user's last message):\n{}\n\nEarlier in this chat, for context (oldest first):\n{}",
+        request.content.trim(),
+        earlier.join("\n\n")
+    ))
+}
+
 fn unfinished(text: &str) -> bool {
     let lower = text.to_lowercase();
     let has = |patterns: &[&str]| patterns.iter().any(|p| lower.contains(p));
@@ -1214,7 +1244,11 @@ impl Session {
             .min(self.choice.context / 4)
             .clamp(if self.settings.thinking.enabled() { 4096 } else { 256 }, if self.settings.thinking.enabled() { 12288 } else { 4096 });
         if self.config.subagents && !self.config.read_only {
-            return self.run_orchestrated(&messages, &root, max_output, task_checkpoint);
+            // None: the planner handed it to the ordinary loop (a question,
+            // a command, one small edit).
+            if let Some(done) = self.run_orchestrated(&messages, &root, max_output, task_checkpoint)? {
+                return Ok(done);
+            }
         }
         let budget = self
             .choice
@@ -1383,21 +1417,21 @@ impl Session {
     /// Sub-agent mode: the orchestrator plans the task and runs one worker
     /// per step, each in a clean context of at most 16k tokens (see
     /// `crate::subagent`). The chat keeps only the final report.
-    fn run_orchestrated(&mut self, messages: &[Message], root: &std::path::Path, max_output: u64, checkpoint: Option<String>) -> Result<bool, String> {
+    fn run_orchestrated(&mut self, messages: &[Message], root: &std::path::Path, max_output: u64, checkpoint: Option<String>) -> Result<Option<bool>, String> {
         use crate::subagent::{self, orchestrator};
         let approved = if self.config.phase == agent_tools::Phase::Execute {
             approved_task(messages, 16_000).and_then(|t| t["content"].as_str().map(str::to_string))
         } else {
             None
         };
-        let task = approved
-            .or_else(|| messages.iter().rev().find(|m| m.role == "user").map(|m| m.content.clone()))
-            .ok_or("No task to work on")?;
+        let task = approved.or_else(|| orchestrated_task(messages)).ok_or("No task to work on")?;
         // The start of the guide only: it sits in every request's static block.
         let guide = project_guide(root).map(|g| agent_tools::clipped(&g, 3000));
         let context = self.choice.context.min(subagent::MAX_CONTEXT);
         let settings = orchestrator::Settings {
-            context,
+            // The model's own context: the worker keeps its requests within
+            // MAX_CONTEXT and the answer fits after them.
+            context: self.choice.context,
             max_output: max_output.min(context / 4).max(1024),
             cargo: agent_tools::is_cargo_project(root),
             ..Default::default()
@@ -1409,7 +1443,10 @@ impl Session {
         // The reflection continues the last request, which was a worker's.
         self.last_request = None;
         if self.stopped() || (outcome.stopped && outcome.report.is_empty()) {
-            return Ok(true);
+            return Ok(Some(true));
+        }
+        if outcome.direct {
+            return Ok(None);
         }
         if self.visible_text {
             self.emit(Event::Chunk("\n\n".into()));
@@ -1418,7 +1455,7 @@ impl Session {
         self.emit(Event::Chunk(outcome.report.clone()));
         self.wire.push(json!({"role":"assistant","content":outcome.report}));
         self.publish_wire();
-        Ok(false)
+        Ok(Some(false))
     }
     /// Experimental long-run loop: like `run`, but instead of answering
     /// when the context fills, the model writes a progress note and the
@@ -1597,7 +1634,14 @@ impl crate::subagent::Host for Session {
         self.tool_override = tools.cloned();
         let reply = self.request_candidate(turns, max_output, tools.is_some());
         self.tool_override = None;
-        Ok(reply?.map(|r| crate::subagent::Reply { text: r.text, calls: r.calls.into_values().collect(), truncated: r.truncated }))
+        let reply = reply?;
+        if let Some(r) = &reply {
+            // The tokens go to the open worker, or to the orchestrator.
+            let s = &r.stats;
+            let usage = crate::model::SubAgentEvent::Usage { worker: self.worker_open, prompt: s.prompt_tokens, cached: s.cached_tokens, output: s.output_tokens };
+            self.emit(Event::SubAgent(self.id, usage));
+        }
+        Ok(reply.map(|r| crate::subagent::Reply { text: r.text, calls: r.calls.into_values().collect(), truncated: r.truncated }))
     }
     fn run_tool(&mut self, call: &Call) -> String {
         self.tool(call)
@@ -1836,6 +1880,18 @@ mod tests {
             },
             rx,
         )
+    }
+    #[test]
+    fn a_follow_up_reaches_the_orchestrator_with_the_chat_before_it() {
+        let m = |role: &str, text: &str| Message::new(role, text.into());
+        assert_eq!(orchestrated_task(&[m("user", "add a TUI")]).unwrap(), "add a TUI");
+        let chat = [m("user", "add a TUI mode"), m("assistant", "Task not finished: 2 of 7 steps. 3. views.rs fails"), m("user", "finish what failed")];
+        let task = orchestrated_task(&chat).unwrap();
+        assert!(task.starts_with("REQUEST (the user's last message):\nfinish what failed\n"), "workers see the start: {task}");
+        let (tui, report) = (task.find("User: add a TUI mode").unwrap(), task.find("Assistant: Task not finished").unwrap());
+        assert!(tui < report, "oldest first");
+        let long: Vec<Message> = (0..40).map(|n| m(if n % 2 == 0 { "user" } else { "assistant" }, &"x".repeat(1500))).chain([m("user", "go")]).collect();
+        assert!(orchestrated_task(&long).unwrap().len() < 7000, "the history is bounded");
     }
     #[test]
     fn worker_requests_carry_worker_tools_and_pin_their_static_prefix() {
