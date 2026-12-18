@@ -45,12 +45,22 @@ pub struct Settings {
     /// The planner lists the task's rules in every step, and the workers
     /// leave notes for the later steps.
     pub rules: bool,
+    /// What the main agent is asked with (its instructions with the
+    /// project's guide, the user's system prompt) and the user's request,
+    /// no earlier chat: every worker starts with these same turns and gets
+    /// its step after them. Empty: a worker starts with a system turn of its
+    /// own and the task in its step.
+    pub lead: Vec<Value>,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { max_turns: worker::MAX_TURNS, max_workers: 12, context: super::MAX_CONTEXT, max_output: 4096, cargo: false, rollback: true, strategy: ContextStrategy::Shared, tests: None, review: false, rules: false }
+        Self { max_turns: worker::MAX_TURNS, max_workers: 12, context: super::MAX_CONTEXT, max_output: 4096, cargo: false, rollback: true, strategy: ContextStrategy::Shared, tests: None, review: false, rules: false, lead: vec![] }
     }
 }
+
+/// The planner retells the task in its own words, and retelling loses or
+/// changes details: the task's text is what the code must match.
+const TASK_WINS: &str = "Where your step's text and the task's text differ, the task's text wins: its exact names, signatures, kinds (a method of a type is not a free function) and values.";
 
 /// Reviews of one task: the fixes a review asks for are not reviewed again.
 const MAX_REVIEWS: usize = 1;
@@ -128,7 +138,8 @@ pub fn run<H: Host>(
         root,
         settings,
         planner: format!("{shared}\n\n{INSTRUCTIONS}"),
-        worker: format!("{shared}\n\n{}", worker::INSTRUCTIONS),
+        // After the main agent's turns the guide is there already.
+        worker: if settings.lead.is_empty() { format!("{shared}\n\n{}", worker::INSTRUCTIONS) } else { format!("{}\n\n{}", worker::INSTRUCTIONS, shared_block(None, &map)) },
         tools: worker::tools(settings.cargo, settings.rules),
         baseline: None,
     };
@@ -206,6 +217,7 @@ impl<H: Host> Run<'_, H> {
                     strategy: self.settings.strategy,
                     protected: plan.protected_files(),
                     read_only: false,
+                    lead: self.settings.lead.clone(),
                 };
                 self.host.worker_started(&super::WorkerInfo {
                     step: k,
@@ -404,16 +416,27 @@ impl<H: Host> Run<'_, H> {
 
     /// The step's own part of the worker request: it goes last, after the
     /// static block, and is the only thing that differs between workers.
+    /// The worker starts with the main agent's turns, which end with the task.
+    fn task_above(&self) -> bool {
+        !self.settings.lead.is_empty()
+    }
+
     fn brief(&self, plan: &PlanState, id: usize) -> String {
         let step = plan.get(id).unwrap();
         let (k, n) = plan.position(id);
         let mut out = format!("YOUR STEP ({k} of {n}): {}\nDone when: {}\n", step.goal, step.done_when);
         // All of it, in both strategies: the names, signatures and rules the
         // step must keep are rarely at its start.
-        out.push_str(&format!(
-            "The whole task, exactly as the user gave it. Other workers do the other steps; keep to its names, signatures and rules in yours:\n{}\n",
-            clipped(&plan.goal, 8000)
-        ));
+        if self.task_above() {
+            out.push_str("The task is the user's request above. Other workers do the other steps; keep to its names, signatures and rules in yours.\n");
+        } else {
+            out.push_str(&format!(
+                "The whole task, exactly as the user gave it. Other workers do the other steps; keep to its names, signatures and rules in yours:\n{}\n",
+                clipped(&plan.goal, 8000)
+            ));
+        }
+        out.push_str(TASK_WINS);
+        out.push('\n');
         let completed = plan.completed();
         out.push_str(&format!("Done so far:\n{}\n", if completed.is_empty() { "nothing yet".into() } else { completed }));
         if self.settings.rules && !plan.lessons.is_empty() {
@@ -549,7 +572,11 @@ impl<H: Host> Run<'_, H> {
     /// None: it gave no answer to go by. `failed`: the task stopped at this
     /// step, for this reason; the steps after it have not run.
     fn review(&mut self, plan: &PlanState, failed: Option<(usize, &str)>) -> Option<Vec<String>> {
-        let mut task = format!("{REVIEW}\nThe whole task, exactly as the user gave it:\n{}\n", clipped(&plan.goal, 8000));
+        let mut task = if self.task_above() {
+            format!("{REVIEW}\nThe whole task is the user's request above.\n")
+        } else {
+            format!("{REVIEW}\nThe whole task, exactly as the user gave it:\n{}\n", clipped(&plan.goal, 8000))
+        };
         match failed {
             None => task.push_str("Every step reports done.\n"),
             Some((id, reason)) => {
@@ -598,6 +625,7 @@ impl<H: Host> Run<'_, H> {
             strategy: self.settings.strategy,
             protected: vec![],
             read_only: true,
+            lead: self.settings.lead.clone(),
         };
         let n = plan.steps.len();
         self.host.log(&crate::lformat!("◎ Проверка результата по условию задачи", "◎ Reviewing the result against the task"));
@@ -1027,6 +1055,27 @@ mod tests {
         assert!(s.log.iter().any(|l| l.contains("разбить нельзя") || l.contains("cannot split")));
         let retry = s.requests.iter().filter_map(|r| r.get(1)?["content"].as_str()).find(|t| t.contains("part by part")).expect("the retry is told the parts");
         assert!(retry.starts_with("YOUR STEP (5 of 10): s2") && retry.contains("1) q1 2) q2 3) q3"), "{retry}");
+    }
+
+    #[test]
+    fn workers_start_with_what_the_main_agent_is_asked_with() {
+        let mut s = Script::default();
+        s.reply(&plan_json(&["add A", "use A"]));
+        done(&mut s, "A added");
+        done(&mut s, "A used");
+        let lead = vec![json!({"role":"system","content":"MAIN AGENT INSTRUCTIONS AND GUIDE"}), json!({"role":"user","content":"THE USER'S REQUEST"})];
+        let settings = Settings { lead: lead.clone(), ..Default::default() };
+        run(&mut s, root(), "THE USER'S REQUEST", Some("GUIDE"), None, &settings, &NoMap);
+        let workers: Vec<&Vec<Value>> = s.requests.iter().skip(1).collect();
+        assert_eq!(workers.len(), 2);
+        for turns in &workers {
+            assert_eq!(turns[..2], lead[..], "the same turns as the main agent, the request included");
+            let step = turns[2]["content"].as_str().unwrap();
+            assert!(step.starts_with(worker::INSTRUCTIONS) && step.contains("YOUR STEP") && step.contains("Project map"), "{step}");
+            assert!(step.contains("the user's request above") && !step.contains("exactly as the user gave it"), "the task is not repeated");
+            assert!(step.contains(TASK_WINS));
+            assert!(!step.contains("GUIDE"), "the guide is in the main agent's instructions already");
+        }
     }
 
     #[test]

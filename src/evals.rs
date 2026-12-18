@@ -746,6 +746,45 @@ mod tests {
         }
     }
 
+    /// One of the tasks for another coding agent, set up and judged exactly
+    /// as for loc.ai (`evals/opencode.py` drives it). LOCAI_EVAL_DIR: the
+    /// project folder; LOCAI_EVAL_TASK: the task (default crypt-roguelike).
+    /// LOCAI_EVAL_STEP=prepare: a fresh project, and the task's text in
+    /// `<folder>.prompt.txt`, beside the project so the agent does not see
+    /// it. judge: the hidden tests and the task's check, the verdict in
+    /// `<folder>.result.json`.
+    #[test]
+    #[ignore = "a step of evals/opencode.py"]
+    fn external() {
+        let dir = PathBuf::from(std::env::var("LOCAI_EVAL_DIR").expect("LOCAI_EVAL_DIR: the project folder"));
+        let name = std::env::var("LOCAI_EVAL_TASK").unwrap_or_else(|_| "crypt-roguelike".into());
+        let task = TASKS.iter().chain(BIG_TASKS).find(|t| t.name == name).unwrap_or_else(|| panic!("no task {name}"));
+        let beside = |ext: &str| dir.with_file_name(format!("{}.{ext}", dir.file_name().unwrap().to_string_lossy()));
+        match std::env::var("LOCAI_EVAL_STEP").as_deref() {
+            Ok("prepare") => {
+                prepare(task, &dir);
+                std::fs::write(beside("prompt.txt"), task.prompt).unwrap();
+            }
+            Ok("judge") => {
+                let verdict = judge(task, &dir, "");
+                let total = task.hidden.matches("#[test]").count();
+                // A pass has them all; a failure before them (it does not build) none.
+                let passed = match &verdict {
+                    Ok(()) => total,
+                    Err(_) if task.hidden.is_empty() => 0,
+                    Err(_) => {
+                        let n = hidden_passed(&dir);
+                        let _ = std::fs::remove_dir_all(dir.join("target"));
+                        n
+                    }
+                };
+                let result = serde_json::json!({"task": name, "ok": verdict.is_ok(), "why": verdict.err().unwrap_or_default(), "hidden_passed": passed, "hidden_total": total});
+                std::fs::write(beside("result.json"), serde_json::to_string_pretty(&result).unwrap()).unwrap();
+            }
+            other => panic!("LOCAI_EVAL_STEP: prepare or judge, not {other:?}"),
+        }
+    }
+
     #[test]
     #[ignore = "runs the agent on the model loaded in Strata; takes minutes"]
     fn run() {
@@ -792,9 +831,10 @@ mod tests {
             }
         }
         let subagents = if std::env::var("LOCAI_EVAL_SUBAGENTS").is_ok_and(|v| v == "1") {
-            if std::env::var("LOCAI_EVAL_CONTEXT").as_deref() == Ok("isolated") { "Isolated" } else { "Shared" }
+            let context = if std::env::var("LOCAI_EVAL_CONTEXT").as_deref() == Ok("shared") { "Shared" } else { "Isolated" };
+            if std::env::var("LOCAI_EVAL_CHECKS").is_ok_and(|v| v == "1") { format!("{context} + проверки") } else { context.to_string() }
         } else {
-            "выкл"
+            "выкл".to_string()
         };
         let long_run = if std::env::var("LOCAI_EVAL_LONG_RUN").is_ok_and(|v| v == "1") { "вкл" } else { "выкл" };
         let header = format!("{stamp} · сборка {} · размышления: {:?} · контекст {context} · ускорение навигации {} · суб-агенты: {subagents} · долгая работа: {long_run}", env!("LOCAI_COMMIT"), settings.thinking, settings.fast_navigation);
