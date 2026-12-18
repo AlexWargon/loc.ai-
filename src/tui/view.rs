@@ -5,7 +5,7 @@
 
 use super::app::{FIELDS, Field, Focus, Hit, Screen, TuiApp, git_branch};
 use super::look::{Mode, Palette, Tab};
-use super::text::{self, clip, width};
+use super::text::{self, clip, project_name, width};
 use crate::i18n::tr;
 use crate::model::{Message, SubStatus};
 use ratatui::Frame;
@@ -214,7 +214,7 @@ fn draw_header(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: 
     let place = if project.is_empty() {
         tr("без папки проекта").to_string()
     } else {
-        let shown = clip(project, (area.width as usize / 2).max(20));
+        let shown = clip(&project_name(project), (area.width as usize / 2).max(20));
         if branch.is_empty() { shown } else { format!("{shown} · {branch}") }
     };
     pen.put(frame, hits, &place, fg(p.muted), None);
@@ -717,7 +717,7 @@ fn settings(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &Pa
             frame.buffer_mut().set_style(row, Style::default().bg(p.select));
         }
         let label = TuiApp::label(*field);
-        let chat_row = matches!(field, Field::Mode | Field::Project | Field::ReadOnly | Field::AutoApprove | Field::PlanFirst | Field::SubAgents);
+        let chat_row = matches!(field, Field::Mode | Field::Project | Field::ReadOnly | Field::AutoApprove | Field::PlanFirst | Field::SubAgents | Field::SubContext | Field::SubChecks);
         let tui_row = matches!(field, Field::Layout | Field::Theme | Field::Mouse);
         let color = if chat_row { p.aqua } else if tui_row { p.orange } else { p.fg };
         let mut pen = Pen::at(row, 0);

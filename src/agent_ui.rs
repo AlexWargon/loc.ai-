@@ -7,6 +7,25 @@ use crate::{
 };
 use eframe::egui::{self, RichText};
 
+/// The Shared / Isolated switch of the sub-agent mode. True when it changed.
+pub(crate) fn subagent_context_switch(ui: &mut egui::Ui, strategy: &mut crate::subagent::ContextStrategy, enabled: bool) -> bool {
+    use crate::subagent::ContextStrategy::{Isolated, Shared};
+    let mut changed = false;
+    ui.add_enabled_ui(enabled, |ui| {
+        for (value, hint) in [(Shared, tr("Каждый шаг — отдельный чат суб-агента, но не больше 16 тыс. токенов: старые результаты инструментов сжимаются после 12 тыс. Кеш модели остаётся маленьким, это бережёт видеопамять.")), (Isolated, tr("Каждый шаг — новый чат суб-агента со всем контекстом модели и своей историей. Суб-агенты работают по очереди на одной модели; главному агенту возвращается только короткий итог шага."))] {
+            changed |= ui.selectable_value(strategy, value, value.word()).on_hover_text(hint).changed();
+        }
+    });
+    changed
+}
+
+/// The sub-agents' extra checks. True when it changed.
+pub(crate) fn subagent_checks_box(ui: &mut egui::Ui, checks: &mut bool, enabled: bool) -> bool {
+    ui.add_enabled(enabled, egui::Checkbox::new(checks, tr("Проверки")))
+        .on_hover_text(tr("Добавки к суб-агентам: тесты проекта до и после каждого шага (шаг, сломавший прошедший тест, не засчитывается), проверяющий результата по условию задачи, правила задачи в каждом шаге и заметки для следующих шагов. Работает дольше. Выключено: каждый суб-агент получает полное условие и свой шаг."))
+        .changed()
+}
+
 #[cfg(test)]
 pub fn diff(action: &Action) -> String {
     let old: Vec<_> = action.before.as_deref().unwrap_or("").lines().collect();
@@ -796,8 +815,15 @@ impl App {
                             !read_only,
                             egui::Checkbox::new(&mut self.store.chats[i].agent.subagents, tr("Суб-агенты (эксперимент)")),
                         )
-                        .on_hover_text(tr("Планировщик делит задачу на 3–7 проверяемых шагов, и каждый шаг делает отдельный суб-агент с чистым контекстом до 16 тыс. токенов и не больше 10 ходов. Перед каждым шагом делается снимок проекта; неудачный шаг откатывается и повторяется с описанием ошибки. Повторы одного и того же действия блокируются. В ответе остаётся только итоговый отчёт по шагам."))
+                        .on_hover_text(tr("Планировщик делит задачу на 3–7 проверяемых шагов, и каждый шаг делает отдельный суб-агент в своём чистом чате, не больше 10 ходов. Контекст суб-агента: Shared — до 16 тыс. токенов, Isolated — весь контекст модели. Перед каждым шагом делается снимок проекта; неудачный шаг откатывается и повторяется с описанием ошибки. Повторы одного и того же действия блокируются. В ответе остаётся только итоговый отчёт по шагам."))
                         .changed();
+                    if self.store.chats[i].agent.subagents {
+                        ui.horizontal(|ui| {
+                            ui.label(tr("Контекст суб-агента:"));
+                            changed |= subagent_context_switch(ui, &mut self.store.chats[i].agent.subagent_context, !read_only);
+                        });
+                        changed |= subagent_checks_box(ui, &mut self.store.chats[i].agent.subagent_checks, !read_only);
+                    }
                 }
             });
         });

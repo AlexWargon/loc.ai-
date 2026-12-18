@@ -1415,8 +1415,9 @@ impl Session {
         Err("Agent reached the step limit; completed actions are saved".into())
     }
     /// Sub-agent mode: the orchestrator plans the task and runs one worker
-    /// per step, each in a clean context of at most 16k tokens (see
-    /// `crate::subagent`). The chat keeps only the final report.
+    /// per step, each in a clean context: at most 16k tokens (Shared) or the
+    /// model's whole context (Isolated), see `crate::subagent`. The chat
+    /// keeps only the final report.
     fn run_orchestrated(&mut self, messages: &[Message], root: &std::path::Path, max_output: u64, checkpoint: Option<String>) -> Result<Option<bool>, String> {
         use crate::subagent::{self, orchestrator};
         let approved = if self.config.phase == agent_tools::Phase::Execute {
@@ -1427,13 +1428,18 @@ impl Session {
         let task = approved.or_else(|| orchestrated_task(messages)).ok_or("No task to work on")?;
         // The start of the guide only: it sits in every request's static block.
         let guide = project_guide(root).map(|g| agent_tools::clipped(&g, 3000));
-        let context = self.choice.context.min(subagent::MAX_CONTEXT);
+        let strategy = self.config.subagent_context;
+        let context = strategy.context(self.choice.context);
         let settings = orchestrator::Settings {
             // The model's own context: the worker keeps its requests within
-            // MAX_CONTEXT and the answer fits after them.
+            // what the strategy allows and the answer fits after them.
             context: self.choice.context,
             max_output: max_output.min(context / 4).max(1024),
             cargo: agent_tools::is_cargo_project(root),
+            strategy,
+            tests: self.config.subagent_checks.then(|| subagent::verify::test_command(root)).flatten(),
+            review: self.config.subagent_checks,
+            rules: self.config.subagent_checks,
             ..Default::default()
         };
         self.quiet = true;
@@ -1902,7 +1908,7 @@ mod tests {
             json!({"role":"user","content":"YOUR STEP (1 of 1)"}),
         ];
         s.quiet = true;
-        let tools = crate::subagent::worker::tools(true);
+        let tools = crate::subagent::worker::tools(true, false);
         s.tool_override = Some(tools.clone());
         let (payload, _) = s.request_payload(&turns, 1024, true, ThinkingLevel::Off);
         assert_eq!(payload["tools"], tools);

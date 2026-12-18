@@ -1,7 +1,7 @@
 //! The ephemeral worker: one step, a clean context, a hard turn limit.
 //! Its turns exist only inside `run`; the orchestrator gets the summary.
 use super::{
-    Host, Reply, assistant_message,
+    ContextStrategy, Host, Reply, assistant_message,
     guard::{self, LoopGuard, Stagnation, Verdict},
     output,
     plan::{StepStatus, StepSummary},
@@ -21,6 +21,8 @@ const KEEP_RESULTS: usize = 2;
 const TOOLS_RESERVE: u64 = 1792;
 /// Calls blocked by the loop guard before the worker is stopped.
 const MAX_BLOCKED: usize = 3;
+/// Lines of the attempt's journal kept for the next attempt.
+const JOURNAL_LINES: usize = 30;
 const TRIMMED: &str = "[older tool output trimmed to keep the context small; call the tool again if you need it]";
 
 /// The worker's fixed instructions. The same text in every worker request,
@@ -34,16 +36,22 @@ pub struct Brief {
     /// The step: goal, criterion, files, earlier failure. Goes last.
     pub task: String,
     pub max_turns: usize,
-    /// Context of one request, in tokens.
+    /// The model's context, in tokens.
     pub context: u64,
     pub max_output: u64,
     /// A Cargo project: edits are compile-checked.
     pub cargo: bool,
+    pub strategy: ContextStrategy,
+    /// Test files a tests step wrote from the task: never changed here.
+    pub protected: Vec<String>,
+    /// A reviewer: it reads and runs, and changes no file.
+    pub read_only: bool,
 }
 
 /// The worker's tools: the agent's own, with `search_replace` in place of
 /// `edit_file`, `finish_step` to end, and no delegation or screenshots.
-pub fn tools(cargo: bool) -> Value {
+/// `notes`: finish_step takes notes for the later steps.
+pub fn tools(cargo: bool, notes: bool) -> Value {
     let keep = ["list_files", "read_file", "read_files", "file_outline", "find_symbol", "search_files", "create_file", "check", "run_command"];
     let mut tools: Vec<Value> = agent_tools::definitions(false, false, false)
         .as_array()
@@ -59,12 +67,13 @@ pub fn tools(cargo: bool) -> Value {
         json!({"path":{"type":"string"},"reasoning":{"type":"string","maxLength":400},"search":{"type":"string"},"replace":{"type":"string"}}),
         json!(["path", "reasoning", "search", "replace"]),
     ));
-    tools.push(function(
-        "finish_step",
-        "End this step. status: done (the criterion holds and the last check passes), failed (you could not make it work) or blocked (something outside the step stops you). summary: what changed and what is left, one to three sentences. remaining: errors or blockers still open.",
-        json!({"status":{"type":"string","enum":["done","failed","blocked"]},"summary":{"type":"string","maxLength":800},"remaining":{"type":"array","items":{"type":"string"},"maxItems":8}}),
-        json!(["status", "summary"]),
-    ));
+    let mut finish = "End this step. status: done (the criterion holds and the last check passes), failed (you could not make it work) or blocked (something outside the step stops you). summary: what changed and what is left, one to three sentences. remaining: errors or blockers still open.".to_string();
+    let mut properties = json!({"status":{"type":"string","enum":["done","failed","blocked"]},"summary":{"type":"string","maxLength":800},"remaining":{"type":"array","items":{"type":"string"},"maxItems":10}});
+    if notes {
+        finish.push_str(" notes: what the workers of the later steps must know, up to 4 short lines: exact names and signatures you made or found, where things live, a pitfall you hit.");
+        properties["notes"] = json!({"type":"array","items":{"type":"string"},"maxItems":4});
+    }
+    tools.push(function("finish_step", &finish, properties, json!(["status", "summary"])));
     Value::Array(tools)
 }
 
@@ -82,6 +91,8 @@ struct Worker<'a, H: Host> {
     turn: usize,
     /// What it read in this step, to point at instead of reading again.
     reads: Vec<Read>,
+    /// What it did, one line per call, for a next attempt.
+    journal: Vec<String>,
 }
 
 /// A read_file result in the worker's context.
@@ -94,16 +105,40 @@ struct Read {
     turn: usize,
 }
 
+/// The lines a read_file result really holds whole, from its "N: " prefixes:
+/// a result cut by a limit ends before its last, maybe cut, line; a whole
+/// one that reaches the file's end covers whatever lies past it too.
+fn read_span(result: &str) -> Option<(u64, u64)> {
+    let number = |line: &str| line.split_once(": ").and_then(|(n, _)| n.parse::<u64>().ok());
+    let first = result.lines().find_map(number)?;
+    let last = result.lines().rev().find_map(number)?;
+    let last = if result.ends_with("[output truncated]") {
+        last.checked_sub(1)?
+    } else {
+        let total = result.lines().next().and_then(|h| h.rsplit_once(" (")?.1.strip_suffix(" lines total)")?.parse::<u64>().ok());
+        if total.is_some_and(|t| last >= t) { u64::MAX } else { last }
+    };
+    (first <= last).then_some((first, last))
+}
+
 fn read_key(path: &str) -> String {
     path.trim().replace('\\', "/").trim_start_matches("./").to_lowercase()
 }
 
-/// The soft and hard limits of the worker's turns, in tokens: the request
-/// stays within `super::MAX_CONTEXT` with its tools, and leaves room for
-/// the answer in the model's own context.
-fn budget(context: u64, max_output: u64) -> (usize, usize) {
-    let hard = context.saturating_sub(max_output + TOOLS_RESERVE).min(super::MAX_CONTEXT - TOOLS_RESERVE) as usize;
-    (hard.min(super::TARGET_CONTEXT), hard)
+/// The soft and hard limits of the worker's turns, in tokens, for a model
+/// with `context`: the request leaves room for its tools and the answer in
+/// the model's context. Shared keeps the request within `super::MAX_CONTEXT`
+/// and trims past `super::TARGET_CONTEXT`; Isolated has the whole context
+/// and trims only in its last quarter.
+fn budget(context: u64, max_output: u64, strategy: ContextStrategy) -> (usize, usize) {
+    let hard = context.saturating_sub(max_output + TOOLS_RESERVE);
+    match strategy {
+        ContextStrategy::Shared => {
+            let hard = hard.min(super::MAX_CONTEXT - TOOLS_RESERVE) as usize;
+            (hard.min(super::TARGET_CONTEXT), hard)
+        }
+        ContextStrategy::Isolated => (hard as usize - hard as usize / 4, hard as usize),
+    }
 }
 
 /// Runs one step to its end and returns the worker's summary. Never fails:
@@ -121,10 +156,12 @@ pub fn run<H: Host>(host: &mut H, tools: &Value, brief: &Brief) -> StepSummary {
         checked_since_edit: false,
         turn: 0,
         reads: vec![],
+        journal: vec![],
     };
     let mut summary = worker.work();
     summary.turns = worker.turn;
     summary.files_changed = worker.files;
+    summary.journal = worker.journal;
     summary
 }
 
@@ -135,7 +172,7 @@ impl<H: Host> Worker<'_, H> {
             json!({"role":"user","content":self.brief.task}),
         ];
         let mut nudged = false;
-        let (soft, hard) = budget(self.brief.context, self.brief.max_output);
+        let (soft, hard) = budget(self.brief.context, self.brief.max_output, self.brief.strategy);
         // Halfway with nothing changed: small models keep reading otherwise.
         let halfway = self.brief.max_turns / 2 + 1;
         for turn in 1..=self.brief.max_turns {
@@ -238,6 +275,18 @@ impl<H: Host> Worker<'_, H> {
             return (String::new(), Some(self.finish(&args)));
         }
         let path = args["path"].as_str().unwrap_or("").to_string();
+        if matches!(name, "search_replace" | "create_file") && self.brief.read_only {
+            self.note(format!("tried to change {path} while reviewing"));
+            return ("You are the reviewer: you change no file. Put what is wrong in finish_step (failed, with `remaining`); a worker fixes it after you.".into(), None);
+        }
+        if matches!(name, "search_replace" | "create_file") && self.brief.protected.iter().any(|p| read_key(p) == read_key(&path)) {
+            self.host.log(&crate::lformat!("    {path}: тесты из условия не меняются", "    {path}: the tests from the task stay as they are"));
+            self.note(format!("tried to change the fixed tests in {path}"));
+            return (
+                format!("{path} holds the tests written from the task before the code: it is fixed. Do not change the tests; change the code so they pass. If a test contradicts the task, end the step with finish_step (failed) and say which test and why."),
+                None,
+            );
+        }
         let exec = match name {
             "search_replace" => {
                 let reasoning = args["reasoning"].as_str().unwrap_or("").trim();
@@ -254,6 +303,7 @@ impl<H: Host> Worker<'_, H> {
             _ => Call { id: call.id.clone(), name: call.name.clone(), arguments: args.to_string() },
         };
         if let Verdict::Block(text) = self.guard.check(name, &args) {
+            self.note(format!("repeated {name} blocked"));
             self.host.log(&crate::lformat!(
                 "    LoopGuard: повтор {name} заблокирован ({}/{MAX_BLOCKED})",
                 "    LoopGuard: repeated {name} blocked ({}/{MAX_BLOCKED})",
@@ -273,6 +323,7 @@ impl<H: Host> Worker<'_, H> {
             }
         }
         let mut result = self.host.run_tool(&exec);
+        self.record(name, &args, &result);
         let denied = result.starts_with("User denied");
         let failed = denied || result.starts_with("Tool error");
         let edited = matches!(name, "search_replace" | "create_file") && result.starts_with("Applied edit:");
@@ -283,13 +334,14 @@ impl<H: Host> Worker<'_, H> {
             return (result, Some(end));
         }
         if name == "read_file" && !failed && !result.starts_with("Validation error") {
-            self.reads.push(Read {
-                path: read_key(&path),
-                start: args["start_line"].as_u64().unwrap_or(1),
-                end: args["end_line"].as_u64().unwrap_or(u64::MAX),
-                at: turns.len(),
-                turn: self.turn,
-            });
+            // What the worker gets, not what it asked for: a long file is cut.
+            // No numbered lines (an empty file) and nothing cut: what it asked for.
+            let got = agent_tools::clipped(&result, RESULT_CHARS);
+            let asked = (args["start_line"].as_u64().unwrap_or(1), args["end_line"].as_u64().unwrap_or(u64::MAX));
+            let span = read_span(&got).or_else(|| (!got.ends_with("[output truncated]")).then_some(asked));
+            if let Some((start, end)) = span {
+                self.reads.push(Read { path: read_key(&path), start, end, at: turns.len(), turn: self.turn });
+            }
         }
         if edited {
             // What was read of it before is stale now.
@@ -377,6 +429,7 @@ impl<H: Host> Worker<'_, H> {
             .as_array()
             .map(|a| a.iter().filter_map(Value::as_str).map(|s| agent_tools::clipped(s, 300)).collect())
             .unwrap_or_default();
+        summary.notes = args["notes"].as_array().map(|a| a.iter().filter_map(Value::as_str).take(4).map(|s| agent_tools::clipped(s.trim(), 240)).collect()).unwrap_or_default();
         // Giving up on the last turn is running out of turns, not a wall.
         summary.exhausted = status != StepStatus::Done && self.turn >= self.brief.max_turns;
         self.note_errors(&mut summary);
@@ -413,6 +466,55 @@ impl<H: Host> Worker<'_, H> {
             summary.remaining = self.check.as_ref().map(|(_, c)| guard::error_lines(c)).unwrap_or_default();
         }
         summary
+    }
+
+    fn note(&mut self, what: String) {
+        if self.journal.len() >= JOURNAL_LINES {
+            // The first lines say how it began; the rest, how it went on.
+            self.journal.remove(5);
+        }
+        self.journal.push(format!("turn {}: {what}", self.turn));
+    }
+
+    /// One line of the journal for a call that ran.
+    fn record(&mut self, name: &str, args: &Value, result: &str) {
+        let path = args["path"].as_str().unwrap_or("");
+        let failed = result.starts_with("Tool error") || result.starts_with("User denied") || result.starts_with("Validation error");
+        let first_error = || -> String {
+            let line = result.lines().find(|l| l.contains("error") || l.contains("FAILED") || l.contains("panicked")).or_else(|| result.lines().next()).unwrap_or("");
+            agent_tools::clipped(line.trim(), 160)
+        };
+        let what = match name {
+            "read_file" => {
+                let (start, end) = (args["start_line"].as_u64(), args["end_line"].as_u64());
+                match (start, end) {
+                    (None, None) => format!("read {path}"),
+                    (s, e) => format!("read {path} lines {}-{}", s.unwrap_or(1), e.map_or("end".into(), |e| e.to_string())),
+                }
+            }
+            "search_replace" | "create_file" => {
+                let verb = if name == "create_file" { "created" } else { "edited" };
+                let why = args["reasoning"].as_str().map(|r| format!(" ({})", agent_tools::clipped(r.trim(), 120))).unwrap_or_default();
+                let outcome = if failed {
+                    format!("failed: {}", first_error())
+                } else if let Some(at) = result.find(AUTO_CHECK) {
+                    match guard::error_lines(&result[at + AUTO_CHECK.len()..]).first() {
+                        Some(error) => format!("does not compile: {}", agent_tools::clipped(error, 160)),
+                        None => "compiles".into(),
+                    }
+                } else {
+                    "applied".into()
+                };
+                format!("{verb} {path}{why} → {outcome}")
+            }
+            "run_command" => {
+                let command = agent_tools::clipped(args["command"].as_str().unwrap_or(""), 100);
+                format!("ran `{command}` → {}", if failed { first_error() } else { "ok".into() })
+            }
+            "check" => format!("check → {}", if failed { first_error() } else { "ok".into() }),
+            _ => format!("{name} {}", agent_tools::clipped(&args.to_string(), 100)),
+        };
+        self.note(what);
     }
 
     /// Clips old tool results, oldest first and only as many as it takes
@@ -460,7 +562,7 @@ mod tests {
     use crate::subagent::testing::Script;
 
     fn brief(cargo: bool) -> Brief {
-        Brief { prefix: "PREFIX".into(), task: "STEP: add X".into(), max_turns: MAX_TURNS, context: 16_384, max_output: 2048, cargo }
+        Brief { prefix: "PREFIX".into(), task: "STEP: add X".into(), max_turns: MAX_TURNS, context: 16_384, max_output: 2048, cargo, strategy: ContextStrategy::Shared, protected: vec![], read_only: false }
     }
     fn edit(path: &str) -> Value {
         json!({"path":path,"reasoning":"X is needed","search":"a","replace":"b"})
@@ -468,11 +570,12 @@ mod tests {
 
     #[test]
     fn tools_replace_edit_file_and_drop_delegation() {
-        let names: Vec<String> = tools(true).as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect();
+        let names: Vec<String> = tools(true, true).as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect();
         assert!(names.contains(&"search_replace".into()) && names.contains(&"finish_step".into()) && names.contains(&"check".into()));
         assert!(!names.iter().any(|n| matches!(n.as_str(), "edit_file" | "explore_project" | "run_and_capture" | "read_skill")));
-        assert!(!tools(false).to_string().contains("\"check\""), "no check outside Cargo projects");
-        assert_eq!(tools(true), tools(true), "the same definitions every time, for the prefix cache");
+        assert!(!tools(false, true).to_string().contains("\"check\""), "no check outside Cargo projects");
+        assert_eq!(tools(true, true), tools(true, true), "the same definitions every time, for the prefix cache");
+        assert!(tools(true, true).to_string().contains("\"notes\"") && !tools(true, false).to_string().contains("\"notes\""), "notes only with the checks on");
     }
 
     #[test]
@@ -481,7 +584,7 @@ mod tests {
         s.result("edit_file", &format!("Applied edit: src/a.rs{AUTO_CHECK}OK: compiles, 0 warnings."));
         s.call("search_replace", edit("src/a.rs"));
         s.call("finish_step", json!({"status":"done","summary":"added X","remaining":[]}));
-        let summary = run(&mut s, &tools(true), &brief(true));
+        let summary = run(&mut s, &tools(true, true), &brief(true));
         assert_eq!(summary.status, StepStatus::Done);
         assert_eq!(summary.files_changed, ["src/a.rs"]);
         assert_eq!(summary.turns, 2);
@@ -500,7 +603,7 @@ mod tests {
         s.result("edit_file", &format!("Applied edit: src/a.rs{AUTO_CHECK}1 errors, 0 warnings.\nsrc/a.rs:3:5: error[E0308]: mismatched types"));
         s.call("search_replace", edit("src/a.rs"));
         s.call("finish_step", json!({"status":"done","summary":"all good"}));
-        let summary = run(&mut s, &tools(true), &brief(true));
+        let summary = run(&mut s, &tools(true, true), &brief(true));
         assert_eq!(summary.status, StepStatus::Failed);
         assert_eq!(summary.remaining, ["src/a.rs: error[E0308]: mismatched types"]);
         assert!(summary.result.contains("cargo check fails"));
@@ -513,7 +616,7 @@ mod tests {
         s.result("check", "Tool error: 1 errors, 0 warnings.\nsrc/main.rs:1:1: error: unresolved import");
         s.call("search_replace", edit("Cargo.toml"));
         s.call("finish_step", json!({"status":"done","summary":"dep added"}));
-        let summary = run(&mut s, &tools(true), &brief(true));
+        let summary = run(&mut s, &tools(true, true), &brief(true));
         assert_eq!(s.calls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["edit_file", "check"]);
         assert_eq!(summary.status, StepStatus::Failed);
         assert!(s.tool_results()[0].contains("unresolved import"), "the check comes back in the edit's own result");
@@ -525,7 +628,7 @@ mod tests {
         for _ in 0..6 {
             s.call("read_file", json!({"path":"src/a.rs"}));
         }
-        let summary = run(&mut s, &tools(true), &brief(true));
+        let summary = run(&mut s, &tools(true, true), &brief(true));
         assert_eq!(summary.status, StepStatus::Blocked);
         assert!(summary.result.contains("LoopGuard"));
         assert_eq!(s.calls.len(), 1, "a re-read and blocked calls never reach the tools");
@@ -543,7 +646,7 @@ mod tests {
             args["search"] = json!(format!("try {n}"));
             s.call("search_replace", args);
         }
-        let summary = run(&mut s, &tools(true), &brief(true));
+        let summary = run(&mut s, &tools(true, true), &brief(true));
         assert_eq!(summary.status, StepStatus::Failed);
         assert!(summary.result.contains("same compiler errors"));
         assert_eq!(summary.remaining, ["src/a.rs: error[E0425]: cannot find value `x`"]);
@@ -557,7 +660,7 @@ mod tests {
         s.call("search_replace", json!({"path":"a.rs","search":"a","replace":"b"}));
         s.call("finish_step", json!({"status":"maybe","summary":"x"}));
         s.call("finish_step", json!({"status":"blocked","summary":"needs the API key","remaining":["no key"]}));
-        let summary = run(&mut s, &tools(true), &brief(true));
+        let summary = run(&mut s, &tools(true, true), &brief(true));
         assert!(s.calls.is_empty());
         let results = s.requests.last().unwrap().iter().filter(|t| t["role"] == "tool").map(|t| t["content"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert!(results[0].contains("not valid JSON"));
@@ -574,7 +677,7 @@ mod tests {
         for n in 0..MAX_TURNS {
             s.call("read_file", json!({"path":"a.rs","start_line":n + 1}));
         }
-        let summary = run(&mut s, &tools(true), &brief(true));
+        let summary = run(&mut s, &tools(true, true), &brief(true));
         assert_eq!(summary.status, StepStatus::Failed);
         assert!(summary.result.contains("Turn limit"));
         assert_eq!(s.requests.len(), MAX_TURNS);
@@ -587,14 +690,14 @@ mod tests {
         s.result("edit_file", "User denied this action. Do not retry it unless the user explicitly asks.");
         s.reply("I will now edit the file.");
         s.call("search_replace", edit("a.rs"));
-        let summary = run(&mut s, &tools(true), &brief(true));
+        let summary = run(&mut s, &tools(true, true), &brief(true));
         assert!(summary.denied);
         assert_eq!(summary.status, StepStatus::Blocked);
         assert!(s.requests[1].last().unwrap()["content"].as_str().unwrap().contains("finish_step"));
         let mut s = Script::default();
         s.reply("Nothing to change, X already exists.");
         s.reply("Really, nothing to change.");
-        assert_eq!(run(&mut s, &tools(true), &brief(true)).status, StepStatus::Done);
+        assert_eq!(run(&mut s, &tools(true, true), &brief(true)).status, StepStatus::Done);
     }
 
     #[test]
@@ -607,7 +710,7 @@ mod tests {
         s.call("finish_step", json!({"status":"done","summary":"read"}));
         let mut small = brief(true);
         small.context = 2048 + TOOLS_RESERVE + 4200;
-        run(&mut s, &tools(true), &small);
+        run(&mut s, &tools(true, true), &small);
         let last = s.requests.last().unwrap();
         let tool_sizes: Vec<usize> = last.iter().filter(|t| t["role"] == "tool").map(|t| t["content"].as_str().unwrap().len()).collect();
         assert!(tool_sizes[0] < 500, "{tool_sizes:?}");
@@ -623,10 +726,33 @@ mod tests {
         s.call("search_replace", edit("src/a.rs"));
         s.call("read_file", json!({"path":"src/a.rs","start_line":10,"end_line":20}));
         s.call("finish_step", json!({"status":"done","summary":"ok"}));
-        run(&mut s, &tools(false), &brief(false));
+        run(&mut s, &tools(false, true), &brief(false));
         let reads = s.calls.iter().filter(|c| c.name == "read_file").count();
         assert_eq!(reads, 2, "the second read is answered from the context, the one after the edit is real");
         assert!(s.tool_results()[1].contains("your turn 1 above"));
+    }
+
+    #[test]
+    fn a_cut_read_lets_the_rest_of_the_file_be_read() {
+        let numbered = |from: usize, to: usize| (from..=to).map(|n| format!("{n}: let line_{n} = {n};")).collect::<Vec<_>>().join("\n");
+        let mut s = Script::default();
+        // 600 lines: more than one result holds, so it is cut.
+        s.result("read_file", &format!("src/a.rs (600 lines total)\n{}", numbered(1, 600)));
+        s.result("read_file", &format!("src/a.rs (600 lines total)\n{}", numbered(400, 410)));
+        s.call("read_file", json!({"path":"src/a.rs"}));
+        s.call("read_file", json!({"path":"src/a.rs","start_line":400,"end_line":410}));
+        s.call("read_file", json!({"path":"src/a.rs","start_line":5,"end_line":10}));
+        s.call("read_file", json!({"path":"src/a.rs","start_line":405,"end_line":408}));
+        s.call("finish_step", json!({"status":"done","summary":"read"}));
+        run(&mut s, &tools(false, true), &brief(false));
+        assert_eq!(s.calls.len(), 2, "lines past the cut are read for real; the ones already there are not");
+        let results = s.tool_results();
+        assert!(results[0].ends_with("[output truncated]"));
+        assert!(results[2].starts_with("Already in your context: the read_file result of your turn 1"), "{}", results[2]);
+        assert!(results[3].starts_with("Already in your context: the read_file result of your turn 2"), "{}", results[3]);
+        assert_eq!(read_span("src/a.rs (20 lines total)\n15: a\n20: b"), Some((15, u64::MAX)), "up to the end of the file");
+        assert_eq!(read_span("src/a.rs (20 lines total)\n1: a\n2: b"), Some((1, 2)));
+        assert_eq!(read_span("Tool error: no such file"), None);
     }
 
     #[test]
@@ -636,11 +762,45 @@ mod tests {
             s.call("read_file", json!({"path":format!("{n}.rs")}));
         }
         s.call("finish_step", json!({"status":"failed","summary":"no time"}));
-        let summary = run(&mut s, &tools(false), &brief(false));
+        let summary = run(&mut s, &tools(false, true), &brief(false));
         let sixth = &s.requests[5];
         assert!(sixth.last().unwrap()["content"].as_str().unwrap().starts_with("Turn 6 of 10: nothing is changed yet"));
         assert_eq!(s.requests[4].iter().filter(|t| t["content"].as_str().is_some_and(|c| c.contains("nothing is changed yet"))).count(), 0);
         assert!(!summary.exhausted, "it ended by itself");
+    }
+
+    #[test]
+    fn shared_stays_within_16k_and_isolated_gets_the_whole_context() {
+        use crate::subagent::{MAX_CONTEXT, TARGET_CONTEXT};
+        let shared = budget(49_152, 4096, ContextStrategy::Shared);
+        assert_eq!(shared, (TARGET_CONTEXT, (MAX_CONTEXT - TOOLS_RESERVE) as usize), "Shared as before");
+        let (soft, hard) = budget(49_152, 4096, ContextStrategy::Isolated);
+        assert_eq!(hard, (49_152 - 4096 - TOOLS_RESERVE) as usize, "the model's whole context but the tools and the answer");
+        assert!(soft > MAX_CONTEXT as usize && soft < hard, "{soft}");
+        // A model with a small context: the same hard limit both ways.
+        assert_eq!(budget(8192, 2048, ContextStrategy::Shared).1, budget(8192, 2048, ContextStrategy::Isolated).1);
+    }
+
+    #[test]
+    fn an_isolated_worker_keeps_whole_what_a_shared_one_trims() {
+        let run_with = |strategy: ContextStrategy| {
+            let mut s = Script::default();
+            for n in 0..9 {
+                s.result("read_file", &n.to_string().repeat(5900));
+                s.call("read_file", json!({"path":format!("{n}.rs")}));
+            }
+            s.call("finish_step", json!({"status":"done","summary":"read"}));
+            let brief = Brief { context: 49_152, strategy, ..brief(false) };
+            run(&mut s, &tools(false, true), &brief);
+            let last = s.requests.last().unwrap();
+            let trimmed = last.iter().filter(|t| t["role"] == "tool" && t["content"].as_str().unwrap().ends_with(TRIMMED)).count();
+            (trimmed, s.tokens(last))
+        };
+        let (shared, size) = run_with(ContextStrategy::Shared);
+        assert!(shared > 0 && size <= super::super::TARGET_CONTEXT, "Shared trims older output past 12k: {shared}, {size}");
+        let (isolated, size) = run_with(ContextStrategy::Isolated);
+        assert_eq!(isolated, 0, "Isolated keeps every result whole");
+        assert!(size > super::super::TARGET_CONTEXT, "{size}");
     }
 
     #[test]
@@ -651,7 +811,7 @@ mod tests {
         for n in 0..9 {
             s.call("read_file", json!({"path":format!("{n}.rs")}));
         }
-        let summary = run(&mut s, &tools(true), &brief(true));
+        let summary = run(&mut s, &tools(true, true), &brief(true));
         assert!(summary.exhausted && summary.compiles == Some(true) && summary.resumable(), "{summary:?}");
     }
 }

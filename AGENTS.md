@@ -49,7 +49,7 @@ files. New items used from another `ui/` file need `pub(crate)`.
 `src/evals.rs` holds a fixed set of small tasks on the test project
 `evals/project`, judged by hidden tests. Do not change the tasks or the
 project to make a run look better. The user runs them on the loaded model:
-`cargo test --offline evals::run -- --ignored --nocapture`.
+`cargo test --offline evals::tests::run -- --ignored --nocapture`.
 
 ## Checking your edits
 

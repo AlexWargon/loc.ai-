@@ -23,6 +23,7 @@ pub mod orchestrator;
 pub mod output;
 pub mod plan;
 pub mod repo_map;
+pub mod verify;
 pub mod worker;
 
 use crate::agent_tools::Call;
@@ -33,6 +34,35 @@ pub const MAX_CONTEXT: u64 = 16_384;
 /// Context a worker aims to stay within; older tool output is trimmed
 /// past it.
 pub const TARGET_CONTEXT: usize = 12_288;
+
+/// How big a sub-agent's chat may grow. Either way every worker is a chat
+/// of its own (its turns never reach the planner or the next worker) and
+/// the workers run one after another on the one loaded model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ContextStrategy {
+    /// Every request stays within `MAX_CONTEXT`, older tool output is
+    /// trimmed past `TARGET_CONTEXT`: the KV cache stays small on 8 GB.
+    Shared,
+    /// Every worker gets the model's whole context. The default: it did as
+    /// well as everything else on the evals, in half the time.
+    #[default]
+    Isolated,
+}
+impl ContextStrategy {
+    /// Context of one request, in tokens, for a model with this context.
+    pub fn context(self, model: u64) -> u64 {
+        match self {
+            Self::Shared => model.min(MAX_CONTEXT),
+            Self::Isolated => model,
+        }
+    }
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Shared => "Shared",
+            Self::Isolated => "Isolated",
+        }
+    }
+}
 
 /// One model reply, as this layer sees it.
 #[derive(Clone, Debug, Default)]
@@ -93,6 +123,28 @@ pub fn assistant_message(reply: &Reply) -> Value {
             .collect();
     }
     message
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_tools::Config;
+
+    #[test]
+    fn the_context_strategy_is_saved_with_the_chat_and_isolated_is_the_default() {
+        let old: Config = serde_json::from_str(r#"{"enabled":true,"subagents":true}"#).unwrap();
+        assert_eq!(old.subagent_context, ContextStrategy::Isolated);
+        // Saved when Shared was the default: that was no choice, it is read as the new default.
+        let old: Config = serde_json::from_str(r#"{"enabled":true,"subagents":true,"subagent_context":"Shared"}"#).unwrap();
+        assert_eq!(old.subagent_context, ContextStrategy::Isolated);
+        assert!(!old.subagent_checks, "no extra checks by default");
+        let config = Config { subagents: true, subagent_context: ContextStrategy::Shared, ..Default::default() };
+        let back: Config = serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(back.subagent_context, ContextStrategy::Shared, "a choice made now is kept");
+        assert_eq!(ContextStrategy::Shared.context(49_152), MAX_CONTEXT);
+        assert_eq!(ContextStrategy::Isolated.context(49_152), 49_152);
+        assert_eq!(ContextStrategy::Shared.context(8192), 8192);
+    }
 }
 
 #[cfg(test)]

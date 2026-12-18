@@ -6,13 +6,18 @@
 //! Run on the model loaded in Strata (takes minutes):
 //!
 //! ```powershell
-//! cargo test --offline evals::run -- --ignored --nocapture
+//! cargo test --offline evals::tests::run -- --ignored --nocapture
 //! ```
 //!
 //! Environment: `LOCAI_EVAL_TASKS=word-count,rename` (a subset),
 //! `LOCAI_EVAL_LEARN=1` (learning on),
 //! `LOCAI_EVAL_LEVEL=1` or `2` (small or hard tasks only),
-//! `LOCAI_EVAL_THINKING=off|low|high|max`, `LOCAI_EVAL_REPEAT=2`.
+//! `LOCAI_EVAL_THINKING=off|low|high|max`, `LOCAI_EVAL_REPEAT=2`,
+//! `LOCAI_EVAL_SET=big` (a whole roguelike from an empty project; `all`:
+//! both sets), `LOCAI_EVAL_LONG_RUN=1` (the long run, without sub-agents),
+//! `LOCAI_EVAL_SUBAGENTS=1` (through the orchestrator) with
+//! `LOCAI_EVAL_CONTEXT=isolated` (each sub-agent with the whole context;
+//! Shared otherwise): run the same tasks both ways to compare them.
 //! Each run goes to `..\build-cache\evals\<time>\`: the project of every
 //! task as the agent left it, `report.md`; one line per run is added to
 //! `..\build-cache\evals\history.csv`.
@@ -30,11 +35,14 @@ use std::{
 
 /// How long one task may take.
 const TASK_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long one of `BIG_TASKS` may take.
+const BIG_TIMEOUT: Duration = Duration::from_secs(1800);
 
 pub struct Task {
     pub name: &'static str,
     /// 1: small, clear jobs; 2: harder ones (long files, rules in
-    /// AGENTS.md, changes across files, vague reports).
+    /// AGENTS.md, changes across files, vague reports); 3: a whole small
+    /// program (`BIG_TASKS`).
     pub level: u8,
     pub prompt: &'static str,
     /// Questions run read only.
@@ -398,6 +406,82 @@ fn hidden_vec_tags() {
     },
 ];
 
+/// Larger tasks, run with `LOCAI_EVAL_SET=big` (or `all`): a whole small
+/// program from an empty project, enough work for several sub-agent steps
+/// whose contexts grow past a few thousand tokens.
+pub const BIG_TASKS: &[Task] = &[Task {
+    name: "crypt-roguelike",
+    level: 3,
+    prompt: "Сделай в этом пустом проекте (крейт crypt) пошаговую консольную игру-рогалик «Склеп» с врагами и оружием.\n\nУровень — текст, по строке на ряд: `#` стена, `.` пол, `@` игрок (ровно один), враги `r` крыса, `z` зомби, `s` стрелок, предметы `!` аптечка, `p` пистолет, `h` дробовик, `a` патроны. За краем уровня — стена.\n\nБиблиотека: не пиши всё в один файл. В src/lib.rs только объявления модулей и `pub use`, а код раздели на модули по смыслу (типы, разбор уровня, действия игрока, враги, отрисовка), каждый файл не длиннее 150 строк. Создавай и меняй файлы по одному, небольшими правками.\n- `Dir { Up, Down, Left, Right }`, `Weapon { Fist, Pistol, Shotgun }`, `Action { Move(Dir), Shoot(Dir), Wait }` — все с `#[derive(Clone, Copy, Debug, PartialEq, Eq)]`;\n- `Game::parse(text: &str) -> Result<Game, String>`: ошибка, если игрока нет или их больше одного, ряды разной длины или встретился другой символ;\n- `act(&mut self, action: Action)` — ход игрока, затем ход врагов;\n- `select(&mut self, weapon: Weapon) -> bool` — взять оружие в руки, ход не тратит; false и ничего не меняет, если оружия ещё нет (кулак есть всегда);\n- `hp() -> i32`, `ammo() -> u32`, `weapon() -> Weapon`, `score() -> u32`, `turn() -> u32` (сколько ходов потрачено), `player() -> (usize, usize)` (столбец, ряд с нуля), `enemies() -> Vec<(char, usize, usize, i32)>` (буква, столбец, ряд, здоровье — по рядам сверху вниз, в ряду слева направо), `won() -> bool`, `dead() -> bool`;\n- `render() -> String` — уровень в том же виде: игрок `@`, живые враги своими буквами, несобранные предметы; ряды через `\\n`, без `\\n` в конце.\n\nПравила:\n- Игрок: 10 HP (больше 10 не бывает), 0 патронов, в руках кулак.\n- Move: если в клетке враг — удар кулаком на 1 (каким бы ни было оружие), игрок стоит на месте. В стену или за край — ничего не происходит и ход не тратится. Иначе шаг; предмет подбирается и исчезает: аптечка +5 HP, пистолет — пистолет и 6 патронов, дробовик — дробовик и 4 патрона, патроны +6.\n- Shoot: с кулаком, без нужных патронов — ничего не происходит, ход не тратится. Пистолет: 1 патрон, попадает в первого врага по направлению не дальше 8 клеток, урон 3. Дробовик: 2 патрона, первый враг не дальше 4 клеток, урон 6 вплотную, 4 через клетку (расстояние 2), 2 на расстоянии 3–4. Стена останавливает выстрел. Промах тоже тратит патроны и ход.\n- Wait: просто тратит ход.\n- Враг при здоровье 0 и меньше умирает и даёт очки. Когда убит последний враг — победа. После победы или смерти (HP 0 и меньше) act ничего не меняет.\n- После каждого потраченного хода (turn() уже увеличен) действует каждый живой враг, по порядку чтения позиций в начале хода врагов (ряд сверху вниз, затем слева направо). Если игрок умер, враги дальше не действуют. Если убит последний враг, враги не действуют.\n- Крыса: 2 HP, урон 1, 10 очков. Зомби: 6 HP, урон 3, 30 очков, действует только когда turn() чётный. Оба: если стоят вплотную к игроку (по горизонтали или вертикали) — бьют; иначе шагают к игроку: сначала по оси, где разница больше (при равной — по горизонтали); если та клетка занята (стена, другой враг) — по другой оси, если разница по ней не 0; иначе стоят. Враг может встать на предмет, предмет остаётся.\n- Стрелок: 4 HP, урон 2, 20 очков, никогда не ходит. Если игрок в том же ряду или столбце не дальше 6 клеток и между ними нет стены и другого врага — стреляет.\n\nsrc/main.rs: уровень из файла, путь — первый аргумент (без аргумента — встроенный уровень). Рисует поле и строку `HP: X, патроны: Y, очки: Z`. Читает команды по одной в строке из stdin: w/a/s/d — Move, fw/fa/fs/fd — Shoot, `.` — Wait, 1/2/3 — select кулак/пистолет/дробовик, неизвестные пропускает; q или конец ввода — выход. После каждой команды рисует поле и строку состояния. При победе печатает `Победа! Очки: N, ходов: T` (T = turn()) и завершается, при смерти — `Игра окончена. Очки: N`.\n\nДобавь тесты на правила игры.",
+    read_only: false,
+    setup: |d| {
+        for file in ["src/notes.rs", "src/settings.rs", "src/text.rs"] {
+            let _ = std::fs::remove_file(d.join(file));
+        }
+        write(d, "Cargo.toml", "[package]\nname = \"crypt\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n");
+        write(d, "AGENTS.md", "# crypt — a small console roguelike\n\nThe library goes in `src/lib.rs` and its modules, the game loop in `src/main.rs`.\nNo dependencies: there is no network.\n\nCheck with `cargo check`, test with `cargo test`.\n");
+        write(d, "src/lib.rs", "//! A small turn-based console roguelike.\n");
+        write(d, "src/main.rs", "fn main() {\n    println!(\"TODO\");\n}\n");
+    },
+    hidden: include_str!("../evals/big/hidden_game.rs"),
+    check: |d, _| {
+        let own = sources(d).matches("#[test]").count()
+            + std::fs::read_dir(d.join("tests")).into_iter().flatten().flatten().filter(|e| e.file_name() != "hidden.rs").map(|e| std::fs::read_to_string(e.path()).unwrap_or_default().matches("#[test]").count()).sum::<usize>();
+        if own < 3 {
+            return Err(format!("only {own} tests of its own"));
+        }
+        let won = play(d, "#@p..r#", "d\nx\n2\nfd\n")?;
+        if !won.contains("Победа! Очки: 10, ходов: 2") {
+            return Err(format!("no win line: {}", won.lines().last().unwrap_or("")));
+        }
+        let lost = play(d, "#@z#", &".\n".repeat(8))?;
+        if !lost.contains("Игра окончена. Очки: 0") {
+            return Err(format!("no game over line: {}", lost.lines().last().unwrap_or("")));
+        }
+        if !lost.contains("HP: 10, патроны: 0, очки: 0") {
+            return Err("no status line".into());
+        }
+        Ok(())
+    },
+    solve: |d| {
+        write(d, "src/lib.rs", include_str!("../evals/big/game/lib.rs"));
+        write(d, "src/main.rs", include_str!("../evals/big/game/main.rs"));
+    },
+}];
+
+/// Builds the game and plays it: `level` from a file, `keys` on stdin.
+/// Its output; an error when it does not build or does not end by itself.
+fn play(d: &Path, level: &str, keys: &str) -> Result<String, String> {
+    use std::io::Write;
+    write(d, "level.txt", level);
+    let target = d.join("target");
+    let build = Command::new("cargo").args(["build", "--offline", "-q"]).current_dir(d).env("CARGO_TARGET_DIR", &target).output().map_err(|e| e.to_string())?;
+    if !build.status.success() {
+        return Err(format!("the game does not build: {}", String::from_utf8_lossy(&build.stderr).lines().next().unwrap_or("")));
+    }
+    let mut child = Command::new(target.join("debug").join("crypt.exe"))
+        .arg(d.join("level.txt"))
+        .current_dir(d)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("the game does not start: {e}"))?;
+    let _ = child.stdin.take().unwrap().write_all(keys.as_bytes());
+    let start = Instant::now();
+    while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+        if start.elapsed() > Duration::from_secs(20) {
+            let _ = child.kill();
+            return Err("the game does not end when the input does".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_dir_all(&target);
+    let _ = std::fs::remove_file(d.join("level.txt"));
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// The test project, copied fresh for a task.
 fn template() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("evals").join("project")
@@ -446,13 +530,33 @@ pub fn judge(task: &Task, dir: &Path, answer: &str) -> Result<(), String> {
         .env("CARGO_TARGET_DIR", dir.join("target"))
         .output()
         .map_err(|e| format!("cargo: {e}"))?;
-    let _ = std::fs::remove_dir_all(dir.join("target"));
     if !out.status.success() {
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let first = text.lines().find(|l| l.contains("error") || l.contains("panicked") || l.contains("FAILED")).unwrap_or("cargo test failed");
-        return Err(first.trim().chars().take(200).collect());
+        let mut why: String = first.trim().chars().take(200).collect();
+        // A big task is rarely all right: how far it got.
+        if task.level >= 3 && !task.hidden.is_empty() {
+            why = format!("скрытых тестов пройдено {} из {}; {why}", hidden_passed(dir), task.hidden.matches("#[test]").count());
+        }
+        let _ = std::fs::remove_dir_all(dir.join("target"));
+        return Err(why);
     }
+    let _ = std::fs::remove_dir_all(dir.join("target"));
     (task.check)(dir, answer)
+}
+
+/// How many of the hidden tests pass: 0 when they do not compile.
+fn hidden_passed(dir: &Path) -> usize {
+    let Ok(out) = Command::new("cargo").args(["test", "--offline", "-q", "--test", "hidden"]).current_dir(dir).env("CARGO_TARGET_DIR", dir.join("target")).output() else { return 0 };
+    passed_in(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The passed count of a `test result:` line.
+fn passed_in(output: &str) -> usize {
+    output
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("test result: ")?.split("; ").next()?.split_whitespace().rev().nth(1)?.parse().ok())
+        .unwrap_or(0)
 }
 
 /// What one run of a task did.
@@ -467,20 +571,33 @@ pub struct Outcome {
     pub agent_error: Option<String>,
 }
 
-/// Runs the agent on one task in `dir` with the loaded Strata model.
-pub fn run_task(task: &Task, dir: &Path, settings: &Settings, context: u64) -> Outcome {
+/// Runs the agent on one task in `dir` with the loaded Strata model, named
+/// `model` (the built-in one or a model of the user's own).
+pub fn run_task(task: &Task, dir: &Path, settings: &Settings, context: u64, model: &str) -> Outcome {
     prepare(task, dir);
     let mut choice = crate::backends::ModelChoice::strata();
     choice.context = context;
+    choice.model_id = model.into();
     let config = Config {
         enabled: true,
         project: dir.to_string_lossy().into(),
         read_only: task.read_only,
         auto_approve: true,
-        long_run: false,
+        // LOCAI_EVAL_LONG_RUN=1: the experimental long run, folding the
+        // context into a progress note instead of stopping.
+        long_run: std::env::var("LOCAI_EVAL_LONG_RUN").is_ok_and(|v| v == "1"),
         plan_first: false,
         // LOCAI_EVAL_SUBAGENTS=1: the same tasks through the orchestrator.
         subagents: std::env::var("LOCAI_EVAL_SUBAGENTS").is_ok_and(|v| v == "1"),
+        // LOCAI_EVAL_CONTEXT=shared: every sub-agent within 16k tokens, to
+        // compare with the default Isolated on the same tasks.
+        subagent_context: match std::env::var("LOCAI_EVAL_CONTEXT").as_deref() {
+            Ok("shared") => crate::subagent::ContextStrategy::Shared,
+            _ => crate::subagent::ContextStrategy::Isolated,
+        },
+        // LOCAI_EVAL_CHECKS=1: with the sub-agents' extra checks (tests
+        // around every step, a reviewer, rules and notes).
+        subagent_checks: std::env::var("LOCAI_EVAL_CHECKS").is_ok_and(|v| v == "1"),
         phase: crate::agent_tools::Phase::Normal,
         // LOCAI_EVAL_LEARN=1: learning on, its notes kept in the task folder.
         memory: std::env::var("LOCAI_EVAL_LEARN").is_ok_and(|v| v == "1").then(|| dir.join(".learned")),
@@ -495,7 +612,7 @@ pub fn run_task(task: &Task, dir: &Path, settings: &Settings, context: u64) -> O
     let mut stats = GenerationStats::default();
     let mut agent_error = None;
     loop {
-        if start.elapsed() > TASK_TIMEOUT {
+        if start.elapsed() > if task.level >= 3 { BIG_TIMEOUT } else { TASK_TIMEOUT } {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             agent_error = Some("timed out".into());
             break;
@@ -507,6 +624,7 @@ pub fn run_task(task: &Task, dir: &Path, settings: &Settings, context: u64) -> O
             },
             // Risky commands still ask: the control tasks never need one.
             Ok(Event::AgentApproval(pending)) => {
+                println!("    отклонено: {} {}", pending.action.tool, crate::agent_tools::clipped(&pending.action.arguments.to_string(), 300));
                 let _ = pending.decision.send(false);
             }
             Ok(Event::Chunk(text)) => answer.push_str(&text),
@@ -524,6 +642,14 @@ pub fn run_task(task: &Task, dir: &Path, settings: &Settings, context: u64) -> O
     let seconds = start.elapsed().as_secs_f64();
     let verdict = judge(task, dir, &answer);
     let _ = std::fs::write(dir.join("ANSWER.md"), &answer);
+    // What the agent did, call by call, to see why a run went as it did.
+    let log: Vec<serde_json::Value> = actions
+        .iter()
+        .map(|a| serde_json::json!({"tool": a.tool, "arguments": a.arguments, "state": format!("{:?}", a.state), "result": crate::agent_tools::clipped(&a.result, 1500)}))
+        .collect();
+    if let Ok(data) = serde_json::to_vec_pretty(&log) {
+        let _ = std::fs::write(dir.join("actions.json"), data);
+    }
     if let Ok(data) = serde_json::to_vec_pretty(&stats) {
         let _ = std::fs::write(dir.join("timings.json"), data);
     }
@@ -546,7 +672,7 @@ pub fn report(outcomes: &[Outcome], header: &str) -> String {
         let ok = outcomes.iter().filter(|o| o.level == l && o.verdict.is_ok()).count();
         if all == 0 { String::new() } else { format!(" · уровень {l}: {ok} из {all}") }
     };
-    let mut out = format!("# Контрольные задачи агента\n\n{header}\n\nРешено: **{passed} из {}**{}{}\n\n| Задача | Уровень | Итог | Время, с | Шагов | Ошибок шагов | Токенов | Почему |\n|---|---:|---|---:|---:|---:|---:|---|\n", outcomes.len(), by_level(1), by_level(2));
+    let mut out = format!("# Контрольные задачи агента\n\n{header}\n\nРешено: **{passed} из {}**{}{}{}\n\n| Задача | Уровень | Итог | Время, с | Шагов | Ошибок шагов | Токенов | Почему |\n|---|---:|---|---:|---:|---:|---:|---|\n", outcomes.len(), by_level(1), by_level(2), by_level(3));
     for o in outcomes {
         let why = match (&o.verdict, &o.agent_error) {
             (Ok(()), _) => String::new(),
@@ -566,13 +692,31 @@ mod tests {
         std::env::temp_dir().join(format!("locai-evals-{}-{name}", std::process::id()))
     }
 
+    #[test]
+    fn a_partly_done_big_task_says_how_many_hidden_tests_pass() {
+        assert_eq!(passed_in("running 14 tests\ntest result: FAILED. 9 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out"), 9);
+        assert_eq!(passed_in("test result: ok. 14 passed; 0 failed"), 14);
+        assert_eq!(passed_in("error[E0432]: unresolved import"), 0);
+        let task = &BIG_TASKS[0];
+        let dir = scratch("partial");
+        prepare(task, &dir);
+        (task.solve)(&dir);
+        // Break one rule: zombies hit for 1 instead of 3.
+        replace(&dir, "src/lib.rs", "'z' => 3,", "'z' => 1,");
+        let why = judge(task, &dir, "").unwrap_err();
+        let total = task.hidden.matches("#[test]").count();
+        assert!(why.starts_with("скрытых тестов пройдено ") && why.contains(&format!("из {total}")) && !why.contains(&format!("пройдено {total} ")) && !why.contains("пройдено 0 "), "{why}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The checks themselves: an untouched project fails each task, the
     /// reference solution passes it.
     #[test]
     fn every_task_fails_before_and_passes_after_its_solution() {
-        let mut names: Vec<&str> = TASKS.iter().map(|t| t.name).collect();
+        let mut names: Vec<&str> = TASKS.iter().chain(BIG_TASKS).map(|t| t.name).collect();
+        names.sort();
         names.dedup();
-        assert_eq!(names.len(), TASKS.len(), "task names are unique");
+        assert_eq!(names.len(), TASKS.len() + BIG_TASKS.len(), "task names are unique");
         // A checkout with Windows line endings must not change the result.
         let crlf = scratch("crlf");
         copy_dir(&template(), &crlf);
@@ -583,7 +727,7 @@ mod tests {
         assert!(!read(&copy, "src/text.rs").contains('\r'));
         let _ = std::fs::remove_dir_all(crlf);
         let _ = std::fs::remove_dir_all(copy);
-        for task in TASKS {
+        for task in TASKS.iter().chain(BIG_TASKS) {
             let dir = scratch(task.name);
             prepare(task, &dir);
             if !task.read_only {
@@ -606,7 +750,10 @@ mod tests {
     #[ignore = "runs the agent on the model loaded in Strata; takes minutes"]
     fn run() {
         let health = crate::service::health().expect("Strata is not running: load the model in loc.ai first");
-        let context = crate::service::ready_context(&health).ok().flatten().expect("the model is not loaded in Strata");
+        // Whatever model loc.ai loaded: the built-in one or a model of one's own.
+        let model = health["model"].as_str().unwrap_or(crate::service::MODEL).to_string();
+        let context = crate::service::ready_context_for(&health, &model).ok().flatten().expect("the model is not loaded in Strata");
+        println!("Модель: {model}, контекст {context}");
         let mut settings = Settings::default();
         settings.fast_navigation = std::env::var("LOCAI_EVAL_FAST_NAV").is_ok_and(|v| v == "1");
         settings.thinking = match std::env::var("LOCAI_EVAL_THINKING").unwrap_or_default().as_str() {
@@ -620,18 +767,37 @@ mod tests {
         let repeat: usize = std::env::var("LOCAI_EVAL_REPEAT").ok().and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
         let stamp = std::process::Command::new("powershell").args(["-NoProfile", "-Command", "Get-Date -Format yyyy-MM-dd_HH-mm"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_else(|_| "run".into());
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("build-cache").join("evals");
-        let folder = base.join(&stamp);
+        // Two runs in one minute get folders of their own.
+        let mut folder = base.join(&stamp);
+        for n in 2.. {
+            if !folder.exists() {
+                break;
+            }
+            folder = base.join(format!("{stamp}-{n}"));
+        }
+        // LOCAI_EVAL_SET=big: the larger tasks only; all: both sets.
+        let set: Vec<&Task> = match std::env::var("LOCAI_EVAL_SET").as_deref() {
+            Ok("big") => BIG_TASKS.iter().collect(),
+            Ok("all") => TASKS.iter().chain(BIG_TASKS).collect(),
+            _ => TASKS.iter().collect(),
+        };
         let mut outcomes = vec![];
         for round in 0..repeat {
-            for task in TASKS.iter().filter(|t| (only.is_empty() || only.iter().any(|o| o == t.name)) && level.is_none_or(|l| t.level == l)) {
+            for task in set.iter().copied().filter(|t| (only.is_empty() || only.iter().any(|o| o == t.name)) && level.is_none_or(|l| t.level == l)) {
                 let dir = folder.join(if repeat > 1 { format!("{}-{}", task.name, round + 1) } else { task.name.to_string() });
                 println!("… {}", task.name);
-                let outcome = run_task(task, &dir, &settings, context);
+                let outcome = run_task(task, &dir, &settings, context, &model);
                 println!("{} {} ({:.0} s, {} steps){}", if outcome.verdict.is_ok() { "✅" } else { "❌" }, outcome.task, outcome.seconds, outcome.tools, outcome.verdict.as_ref().err().map(|e| format!(": {e}")).unwrap_or_default());
                 outcomes.push(outcome);
             }
         }
-        let header = format!("{stamp} · сборка {} · размышления: {:?} · контекст {context} · ускорение навигации {}", env!("LOCAI_COMMIT"), settings.thinking, settings.fast_navigation);
+        let subagents = if std::env::var("LOCAI_EVAL_SUBAGENTS").is_ok_and(|v| v == "1") {
+            if std::env::var("LOCAI_EVAL_CONTEXT").as_deref() == Ok("isolated") { "Isolated" } else { "Shared" }
+        } else {
+            "выкл"
+        };
+        let long_run = if std::env::var("LOCAI_EVAL_LONG_RUN").is_ok_and(|v| v == "1") { "вкл" } else { "выкл" };
+        let header = format!("{stamp} · сборка {} · размышления: {:?} · контекст {context} · ускорение навигации {} · суб-агенты: {subagents} · долгая работа: {long_run}", env!("LOCAI_COMMIT"), settings.thinking, settings.fast_navigation);
         let text = report(&outcomes, &header);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("report.md"), &text).unwrap();

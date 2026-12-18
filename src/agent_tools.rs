@@ -50,6 +50,16 @@ pub struct Config {
     /// Experimental: an orchestrator splits the task into steps and a fresh
     /// worker with a small context does each one (`crate::subagent`).
     pub subagents: bool,
+    /// How much context each sub-agent gets (sub-agent mode only). Saved
+    /// under a new key: what was saved as `subagent_context` was the old
+    /// default Shared, not a choice, and is read as the new default.
+    #[serde(rename = "context_strategy")]
+    pub subagent_context: crate::subagent::ContextStrategy,
+    /// The extra checks of the sub-agent mode: the project's tests before
+    /// and after every step, a reviewer of the result, the task's rules in
+    /// every step and notes between steps. Off: each worker gets the whole
+    /// task and its step, nothing more.
+    pub subagent_checks: bool,
     /// What this request is for; set per request, never saved.
     #[serde(skip)]
     pub phase: Phase,
@@ -1166,6 +1176,8 @@ pub mod tests {
                 long_run: false,
                 plan_first: false,
                 subagents: false,
+                subagent_context: Default::default(),
+                subagent_checks: false,
                 phase: Phase::Normal,
                 memory: None,
                 learn_auto: false,

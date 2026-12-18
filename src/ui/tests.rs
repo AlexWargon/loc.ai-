@@ -1556,7 +1556,7 @@ mod subagent_switch_tests {
         app.store.chats[i].agent.enabled = true;
         let ctx = crate::theme::test_context();
         let mut time = 0.0;
-        let mut frame = |app: &mut App, click: Option<egui::Pos2>| -> Option<egui::Pos2> {
+        let mut frame_of = |app: &mut App, click: Option<egui::Pos2>, label: &str| -> Option<egui::Pos2> {
             time += 0.1;
             let mut events = vec![];
             if let Some(pos) = click {
@@ -1570,16 +1570,29 @@ mod subagent_switch_tests {
                 |ctx| app.composer(ctx),
             );
             output.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.job.text == tr("Суб-агенты") => Some(t.pos + t.galley.rect.center().to_vec2()),
+                egui::Shape::Text(t) if t.galley.job.text == label => Some(t.pos + t.galley.rect.center().to_vec2()),
                 _ => None,
             })
         };
+        let mut frame = |app: &mut App, click: Option<egui::Pos2>| frame_of(app, click, tr("Суб-агенты"));
         frame(&mut app, None);
         let at = frame(&mut app, None).expect("the switch is shown in agent mode");
         frame(&mut app, Some(at));
         assert!(app.store.chats[i].agent.subagents);
         let saved = crate::model::Store::load(&app.data_file).unwrap();
         assert!(saved.chats.iter().any(|c| c.id == app.store.chats[i].id && c.agent.subagents), "saved at once");
+        // With sub-agents on, Shared / Isolated sit next to the switch.
+        use crate::subagent::ContextStrategy;
+        drop(frame);
+        assert_eq!(app.store.chats[i].agent.subagent_context, ContextStrategy::Isolated, "Isolated by default");
+        frame_of(&mut app, None, "Shared");
+        let shared = frame_of(&mut app, None, "Shared").expect("the context switch is shown");
+        frame_of(&mut app, Some(shared), "Shared");
+        assert_eq!(app.store.chats[i].agent.subagent_context, ContextStrategy::Shared);
+        let saved = crate::model::Store::load(&app.data_file).unwrap();
+        assert!(saved.chats.iter().any(|c| c.id == app.store.chats[i].id && c.agent.subagent_context == ContextStrategy::Shared), "saved at once");
+        let mut frame = |app: &mut App, click: Option<egui::Pos2>| frame_of(app, click, tr("Суб-агенты"));
+        let at = frame(&mut app, None).unwrap();
         frame(&mut app, Some(at));
         assert!(!app.store.chats[i].agent.subagents, "a second click turns it off");
         // Read-only: shown, but it cannot be switched on.

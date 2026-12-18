@@ -124,6 +124,16 @@ pub(crate) mod edit {
     }
 }
 
+/// The project folder as the header shows it: `~` and the folder's own
+/// name, not the whole path. A drive root stays as it is.
+pub(crate) fn project_name(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    match trimmed.rsplit(['/', '\\']).next().filter(|name| !name.is_empty() && !name.ends_with(':')) {
+        Some(name) => format!("~{name}"),
+        None => path.to_string(),
+    }
+}
+
 /// `text` cut to `max` columns, with "…" when it was longer.
 pub(crate) fn clip(text: &str, max: usize) -> String {
     if width(text) <= max {
@@ -380,6 +390,14 @@ mod tests {
         edit::delete_word(&mut text, &mut at);
         assert_eq!((text.as_str(), at), ("один ", "один ".len()));
         edit::backspace(&mut String::new(), &mut 0);
+    }
+
+    #[test]
+    fn the_project_is_shown_by_its_folder_name() {
+        assert_eq!(project_name(r"D:\Program Files (x86)\LMStudio\Strata2"), "~Strata2");
+        assert_eq!(project_name("/home/me/game/"), "~game");
+        assert_eq!(project_name("crypt"), "~crypt");
+        assert_eq!(project_name(r"D:\"), r"D:\", "a drive root has no name of its own");
     }
 
     #[test]

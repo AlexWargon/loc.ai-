@@ -6,15 +6,28 @@ use std::collections::BTreeSet;
 
 /// Steps in one plan, at most.
 pub const MAX_STEPS: usize = 7;
-/// Runs of one step, the first included.
-pub const MAX_ATTEMPTS: usize = 2;
+/// Runs of one step, the first included. Each retry knows what the
+/// earlier attempts did and why they failed (`TaskStep::history`).
+pub const MAX_ATTEMPTS: usize = 3;
 /// A step that keeps making progress (it ran out of turns, its changes
 /// kept) may get this many attempts.
-pub const MAX_RESUMED_ATTEMPTS: usize = 3;
+pub const MAX_RESUMED_ATTEMPTS: usize = 4;
+/// Longest record of one attempt a retry gets, in characters.
+const HISTORY_CHARS: usize = 1800;
+/// Notes from earlier steps every later worker gets, newest kept.
+const MAX_LESSONS: usize = 16;
+/// Rules of the task one step lists, at most.
+const MAX_RULES: usize = 10;
 /// Compiler errors a kept attempt may leave for the next one to fix.
 pub const RESUMABLE_ERRORS: usize = 3;
 /// How many times a step's parts may be split again.
 pub const MAX_SPLIT_DEPTH: usize = 1;
+/// How the goal of a step made from a review starts: such steps are never
+/// merged as repeats, their goals share this text.
+pub const FIX_GOAL: &str = "Fix what the review";
+/// Share of the shorter goal's words the longer one must have for the two
+/// to count as the same step.
+const SAME_STEP: f64 = 0.8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StepStatus {
@@ -69,10 +82,16 @@ pub struct StepSummary {
     pub compiles: Option<bool>,
     /// Compiler errors of the last check when it failed.
     pub errors: usize,
+    /// What the worker did, turn by turn, as Rust saw it (reads, edits and
+    /// their checks, commands): for the next attempt, not from its words.
+    pub journal: Vec<String>,
+    /// What the worker says later steps must know: names it made, where
+    /// things are, pitfalls it hit.
+    pub notes: Vec<String>,
 }
 impl StepSummary {
     pub fn new(status: StepStatus, result: impl Into<String>) -> Self {
-        Self { status, files_changed: vec![], result: result.into(), remaining: vec![], turns: 0, denied: false, exhausted: false, compiles: None, errors: 0 }
+        Self { status, files_changed: vec![], result: result.into(), remaining: vec![], turns: 0, denied: false, exhausted: false, compiles: None, errors: 0, journal: vec![], notes: vec![] }
     }
     /// A step that ran out of turns with its changes compiling, or nearly:
     /// worth going on from rather than starting again.
@@ -91,13 +110,19 @@ impl StepSummary {
 }
 
 /// A step as the orchestrator proposes it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Draft {
     pub goal: String,
     /// The checkable criterion: when this holds, the step is done.
     pub done_when: String,
     /// Files the step is likely to touch or need.
     pub files: Vec<String>,
+    /// The tests step: tests of the task's rules, written before the code;
+    /// the later steps must make them pass and may not change them.
+    pub tests: bool,
+    /// The task's exact rules, names and values this step implements,
+    /// copied from the task: the worker checks each before it finishes.
+    pub rules: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -116,6 +141,10 @@ pub struct TaskStep {
     pub depth: usize,
     /// Files an earlier attempt changed and left in place for this one.
     pub kept: Vec<String>,
+    pub tests: bool,
+    pub rules: Vec<String>,
+    /// One record per failed attempt: how it ended and what it did.
+    pub history: Vec<String>,
 }
 
 impl TaskStep {
@@ -139,6 +168,8 @@ pub struct PlanState {
     pub step_checkpoint: Option<String>,
     /// The last failure in the task, short.
     pub last_failure: Option<String>,
+    /// Notes the workers left for the later steps, oldest first.
+    pub lessons: Vec<String>,
     next_id: usize,
 }
 
@@ -163,6 +194,9 @@ impl PlanState {
             summary: None,
             depth,
             kept: vec![],
+            tests: draft.tests,
+            rules: draft.rules,
+            history: vec![],
         }
     }
     fn index(&self, id: usize) -> Result<usize, String> {
@@ -221,14 +255,40 @@ impl PlanState {
         }
         step.status = summary.status;
         step.attempts += 1;
+        let at = i + 1;
+        for note in summary.notes.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+            let line = format!("step {at}: {}", crate::agent_tools::clipped(note, 240));
+            if !self.lessons.contains(&line) {
+                self.lessons.push(line);
+            }
+        }
+        if self.lessons.len() > MAX_LESSONS {
+            self.lessons.drain(..self.lessons.len() - MAX_LESSONS);
+        }
+        let step = &mut self.steps[i];
         self.touched_files.extend(summary.files_changed.iter().cloned());
         if summary.status != StepStatus::Done {
             let failure = summary.failure();
+            let mut record = format!("Attempt {} ended {} after {} turn(s): {failure}", step.attempts, summary.status.word(), summary.turns);
+            if !summary.journal.is_empty() {
+                record.push_str("\nWhat it did:\n");
+                record.push_str(&summary.journal.join("\n"));
+            }
+            step.history.push(crate::agent_tools::clipped(&record, HISTORY_CHARS));
             step.last_failure = Some(failure.clone());
             self.last_failure = Some(failure);
         }
         step.summary = Some(summary);
         Ok(())
+    }
+    /// Test files written by a finished tests step: fixed for the later steps.
+    pub fn protected_files(&self) -> Vec<String> {
+        self.steps
+            .iter()
+            .filter(|s| s.tests && s.status == StepStatus::Done)
+            .filter_map(|s| s.summary.as_ref())
+            .flat_map(|s| s.files_changed.iter().filter(|f| super::verify::is_test_file(f)).cloned())
+            .collect()
     }
     /// Failed or Blocked → Pending again, with the orchestrator's hint.
     pub fn retry(&mut self, id: usize, hint: Option<String>) -> Result<(), String> {
@@ -277,9 +337,61 @@ impl PlanState {
         }
         let mut new: Vec<TaskStep> = parts.into_iter().map(|d| self.step(d, step.depth + 1)).collect();
         new[0].last_failure = step.last_failure.clone();
+        new[0].history = step.history.clone();
         let ids = new.iter().map(|s| s.id).collect();
         self.steps.splice(i..=i, new);
         Ok(ids)
+    }
+
+    /// Steps added at the end, past the plan's limit: the fixes a review
+    /// of the finished task asks for.
+    pub fn append(&mut self, drafts: Vec<Draft>) -> Vec<usize> {
+        let at = self.steps.len();
+        self.insert_at(at, drafts)
+    }
+    /// Steps put right after another one, past the plan's limit: the fixes
+    /// for a failed step come before the steps that build on it.
+    pub fn insert_after(&mut self, id: usize, drafts: Vec<Draft>) -> Vec<usize> {
+        let at = self.index(id).map_or(self.steps.len(), |i| i + 1);
+        self.insert_at(at, drafts)
+    }
+    fn insert_at(&mut self, at: usize, drafts: Vec<Draft>) -> Vec<usize> {
+        let new: Vec<TaskStep> = drafts.into_iter().map(|d| self.step(d, 0)).collect();
+        let ids = new.iter().map(|s| s.id).collect();
+        self.steps.splice(at..at, new);
+        ids
+    }
+
+    /// A pending step that repeats an earlier pending one (the planner
+    /// wrote it twice, or a split made a part of a later step) is dropped;
+    /// its rules and files go to the earlier one. The goals dropped.
+    pub fn dedupe(&mut self) -> Vec<String> {
+        let mut dropped = vec![];
+        let mut j = 1;
+        while j < self.steps.len() {
+            let same = (0..j).find(|&i| {
+                let (a, b) = (&self.steps[i], &self.steps[j]);
+                a.status == StepStatus::Pending && b.status == StepStatus::Pending && a.tests == b.tests && same_step(&a.goal, &b.goal)
+            });
+            let Some(i) = same else {
+                j += 1;
+                continue;
+            };
+            let gone = self.steps.remove(j);
+            let keeper = &mut self.steps[i];
+            for rule in gone.rules {
+                if keeper.rules.len() < MAX_RULES && !keeper.rules.contains(&rule) {
+                    keeper.rules.push(rule);
+                }
+            }
+            for file in gone.files {
+                if keeper.files.len() < 6 && !keeper.files.contains(&file) {
+                    keeper.files.push(file);
+                }
+            }
+            dropped.push(gone.goal);
+        }
+        dropped
     }
 
     /// The step's changes were undone: its files no longer count as touched.
@@ -328,6 +440,43 @@ impl PlanState {
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+/// The words a goal is compared by: lower case, plurals made singular,
+/// short and filler words left out (numbers stay: part 1 is not part 2).
+fn goal_words(goal: &str) -> BTreeSet<String> {
+    const FILLER: [&str; 21] = ["src", "and", "the", "with", "for", "into", "from", "that", "this", "its", "are", "all", "each", "per", "via", "using", "use", "then", "also", "not", "any"];
+    goal.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| (w.chars().count() >= 3 || (!w.is_empty() && w.chars().all(|c| c.is_ascii_digit()))) && !FILLER.contains(w))
+        .map(|w| {
+            if let Some(stem) = w.strip_suffix("ies") {
+                format!("{stem}y")
+            } else if w.len() > 3 && w.ends_with('s') && !w.ends_with("ss") {
+                w[..w.len() - 1].to_string()
+            } else {
+                w.to_string()
+            }
+        })
+        .collect()
+}
+
+/// Two goals for the same work: nearly every word of the shorter one is in
+/// the longer one. Tests of a thing are not the thing; review fixes and
+/// goals of a few words are never the same.
+fn same_step(a: &str, b: &str) -> bool {
+    if a.starts_with(FIX_GOAL) || b.starts_with(FIX_GOAL) {
+        return false;
+    }
+    let (x, y) = (goal_words(a), goal_words(b));
+    if x.contains("test") != y.contains("test") {
+        return false;
+    }
+    if x == y && !x.is_empty() {
+        return true;
+    }
+    let shorter = x.len().min(y.len());
+    shorter >= 4 && x.intersection(&y).count() as f64 >= SAME_STEP * shorter as f64
 }
 
 /// The JSON object in a reply: inside a ```json fence, or the outermost
@@ -388,6 +537,11 @@ fn drafts(items: &[Value], fallback: Option<(&str, &str)>) -> Result<Vec<Draft>,
             goal: crate::agent_tools::clipped(&goal, 500),
             done_when: crate::agent_tools::clipped(&done_when, 300),
             files,
+            tests: item["tests"].as_bool().unwrap_or(false),
+            rules: item["rules"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).take(MAX_RULES).map(|s| crate::agent_tools::clipped(s, 240)).collect())
+                .unwrap_or_default(),
         });
     }
     Ok(out)
@@ -456,7 +610,7 @@ pub fn parse_decision(text: &str, criteria: (&str, &str)) -> Result<Decision, St
 mod tests {
     use super::*;
     fn draft(goal: &str) -> Draft {
-        Draft { goal: goal.into(), done_when: "cargo check passes".into(), files: vec![] }
+        Draft { goal: goal.into(), done_when: "cargo check passes".into(), ..Default::default() }
     }
     fn plan(n: usize) -> PlanState {
         PlanState::new("goal", (1..=n).map(|i| draft(&format!("step {i}"))).collect())
@@ -500,8 +654,32 @@ mod tests {
         assert_eq!(p.get(1).unwrap().hint.as_deref(), Some("read the signature first"));
         assert!(p.get(1).unwrap().last_failure.is_some(), "the retry still knows what failed");
         p.start(1, None).unwrap();
-        p.finish(1, StepSummary::new(StepStatus::Blocked, "still")).unwrap();
-        assert!(p.retry(1, None).unwrap_err().contains("already ran 2 times"));
+        let mut second = StepSummary::new(StepStatus::Blocked, "still");
+        second.journal = vec!["turn 1: edited src/a.rs (X is needed) → does not compile: E0599".into()];
+        p.finish(1, second).unwrap();
+        let history = &p.get(1).unwrap().history;
+        assert_eq!(history.len(), 2, "every attempt is kept, not only the last");
+        assert!(history[0].starts_with("Attempt 1 ended failed") && history[0].contains("E0308"));
+        assert!(history[1].contains("Attempt 2 ended blocked") && history[1].contains("What it did:\nturn 1: edited src/a.rs"));
+        p.retry(1, None).unwrap();
+        p.start(1, None).unwrap();
+        p.finish(1, StepSummary::new(StepStatus::Failed, "and again")).unwrap();
+        assert!(p.retry(1, None).unwrap_err().contains("already ran 3 times"));
+    }
+
+    #[test]
+    fn rules_come_with_the_plan_and_notes_reach_the_later_steps() {
+        let steps = parse_plan(r#"{"steps":[{"goal":"a","done_when":"x","rules":["zombie: 6 HP"," ",""]},{"goal":"b","done_when":"y"}]}"#).unwrap();
+        assert_eq!(steps[0].rules, ["zombie: 6 HP"]);
+        assert!(steps[1].rules.is_empty());
+        let mut p = PlanState::new("task", steps);
+        p.start(1, None).unwrap();
+        let mut summary = StepSummary::new(StepStatus::Done, "ok");
+        summary.notes = vec!["Game::render is a method".into(), "  ".into()];
+        p.finish(1, summary).unwrap();
+        assert_eq!(p.lessons, ["step 1: Game::render is a method"]);
+        let ids = p.append(vec![draft("fix")]);
+        assert_eq!(p.position(ids[0]), (3, 3), "a fix goes after the plan");
     }
 
     #[test]
@@ -527,7 +705,7 @@ mod tests {
     fn plans_and_decisions_parse_from_prose_and_fences_and_reject_bad_ones() {
         let text = "Here is the plan:\n```json\n{\"steps\":[{\"goal\":\"Add X to Y\",\"done_when\":\"cargo check passes\",\"files\":[\"src\\\\y.rs\"]},]}\n```";
         let steps = parse_plan(text).unwrap();
-        assert_eq!(steps, vec![Draft { goal: "Add X to Y".into(), done_when: "cargo check passes".into(), files: vec!["src/y.rs".into()] }]);
+        assert_eq!(steps, vec![Draft { goal: "Add X to Y".into(), done_when: "cargo check passes".into(), files: vec!["src/y.rs".into()], ..Default::default() }]);
         assert!(parse_plan("{\"steps\":[{\"goal\":\"a\"}]}").unwrap_err().contains("done_when"));
         assert!(parse_plan("no json").is_err());
         let many: Vec<Value> = (0..8).map(|i| serde_json::json!({"goal":i.to_string(),"done_when":"x"})).collect();
@@ -546,5 +724,38 @@ mod tests {
         assert_eq!(parts.iter().map(|d| d.done_when.as_str()).collect::<Vec<_>>(), ["cargo check passes", "cargo check passes", "test c"]);
         let parts = parse_decision("{\"action\":\"split\",\"steps\":[{\"goal\":\"a\"},{\"goal\":\"b\"}]}", ("p", "w")).unwrap();
         assert!(matches!(parts, Decision::Split(p) if p[1].done_when == "w"), "the last part keeps the step's criterion");
+    }
+
+    #[test]
+    fn a_step_written_twice_is_done_once_with_the_rules_of_both() {
+        let draft = |goal: &str, rules: &[&str]| Draft { goal: goal.into(), done_when: "cargo check passes".into(), rules: rules.iter().map(|r| r.to_string()).collect(), ..Default::default() };
+        // The goals of the «Склеп» run that did the same work twice.
+        let mut plan = PlanState::new("game", vec![
+            draft("Implement Game::act Shoot logic (pistol and shotgun raycasting)", &["pistol: 1 ammo"]),
+            draft("Implement enemy movement and attack logic (rat, zombie, shooter) after player turn", &[]),
+            draft("Add tests for enemy movement and attack logic (rat, zombie, shooter)", &[]),
+            draft("Implement player Shoot logic in act (pistol and shotgun raycasting with walls and enemies blocking)", &["walls stop shots", "pistol: 1 ammo"]),
+            draft("Implement enemy movement and attack logic (rat, zombie, shooter) after player turn", &["zombies act on even turns"]),
+            draft("Create src/render.rs with render function", &[]),
+            draft("Create src/main.rs with main function", &[]),
+            draft(&format!("{FIX_GOAL}: a"), &[]),
+            draft(&format!("{FIX_GOAL}: a"), &[]),
+        ]);
+        let dropped = plan.dedupe();
+        assert_eq!(dropped.len(), 2, "{dropped:?}");
+        let goals: Vec<&str> = plan.steps.iter().map(|s| s.goal.as_str()).collect();
+        assert!(goals[0].starts_with("Implement Game::act Shoot") && goals[1].starts_with("Implement enemy movement"), "{goals:?}");
+        assert!(goals[2].starts_with("Add tests"), "tests of a thing are not the thing");
+        assert!(goals[3].contains("render.rs") && goals[4].contains("main.rs"), "different files are different steps");
+        assert_eq!(goals.len(), 7, "review fixes are never merged");
+        assert_eq!(plan.steps[0].rules, ["pistol: 1 ammo", "walls stop shots"]);
+        assert_eq!(plan.steps[1].rules, ["zombies act on even turns"]);
+        // Only steps still to do: one already done is not repeated by a later one.
+        let mut plan = PlanState::new("game", vec![draft("Implement enemy movement for rats", &[]), draft("Implement enemy movement for rats", &[])]);
+        plan.steps[0].status = StepStatus::Done;
+        assert!(plan.dedupe().is_empty());
+        // The fixes for a failed step go right after it.
+        let ids = plan.insert_after(plan.steps[0].id, vec![draft("fix", &[])]);
+        assert_eq!(plan.steps[1].id, ids[0]);
     }
 }

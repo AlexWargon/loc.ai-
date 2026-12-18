@@ -48,12 +48,14 @@ pub(crate) enum Field {
     AutoApprove,
     PlanFirst,
     SubAgents,
+    SubContext,
+    SubChecks,
     Language,
     Layout,
     Theme,
     Mouse,
 }
-pub(crate) const FIELDS: [Field; 16] = [
+pub(crate) const FIELDS: [Field; 18] = [
     Field::Model,
     Field::Load,
     Field::Temperature,
@@ -66,6 +68,8 @@ pub(crate) const FIELDS: [Field; 16] = [
     Field::AutoApprove,
     Field::PlanFirst,
     Field::SubAgents,
+    Field::SubContext,
+    Field::SubChecks,
     Field::Language,
     Field::Layout,
     Field::Theme,
@@ -1101,6 +1105,11 @@ impl TuiApp {
             Field::AutoApprove => on(agent.auto_approve),
             Field::PlanFirst => on(agent.plan_first),
             Field::SubAgents => on(agent.subagents),
+            Field::SubContext => match agent.subagent_context {
+                crate::subagent::ContextStrategy::Shared => format!("Shared — {}", tr("до 16 тыс. токенов на шаг")),
+                crate::subagent::ContextStrategy::Isolated => format!("Isolated — {}", tr("весь контекст модели на шаг")),
+            },
+            Field::SubChecks => if agent.subagent_checks { tr("вкл: тесты вокруг шагов, проверяющий, правила, заметки") } else { tr("выкл: только полное условие и шаг") }.into(),
             Field::Language => if crate::i18n::english() { "English".into() } else { "Русский".into() },
             Field::Layout => self.prefs.mode.label().into(),
             Field::Theme => self.theme_label(),
@@ -1122,6 +1131,8 @@ impl TuiApp {
             Field::AutoApprove => "Агент: не спрашивать разрешения",
             Field::PlanFirst => "Агент: сначала план",
             Field::SubAgents => "Агент: суб-агенты",
+            Field::SubContext => "Агент: контекст суб-агента",
+            Field::SubChecks => "Агент: проверки суб-агентов",
             Field::Language => "Язык интерфейса",
             Field::Layout => "Раскладка терминала",
             Field::Theme => "Тема терминала",
@@ -1189,7 +1200,7 @@ impl TuiApp {
 
     /// Enter on a settings row.
     pub(crate) fn activate(&mut self, field: Field) {
-        if self.busy && matches!(field, Field::Mode | Field::Project | Field::ReadOnly | Field::AutoApprove | Field::PlanFirst | Field::SubAgents) {
+        if self.busy && matches!(field, Field::Mode | Field::Project | Field::ReadOnly | Field::AutoApprove | Field::PlanFirst | Field::SubAgents | Field::SubContext | Field::SubChecks) {
             self.status = tr("Пока идёт ответ, режим агента не меняется").into();
             return;
         }
@@ -1204,6 +1215,11 @@ impl TuiApp {
             Field::AutoApprove => agent.auto_approve = !agent.auto_approve,
             Field::PlanFirst => agent.plan_first = !agent.plan_first,
             Field::SubAgents => agent.subagents = !agent.subagents,
+            Field::SubContext => {
+                use crate::subagent::ContextStrategy::{Isolated, Shared};
+                agent.subagent_context = if agent.subagent_context == Shared { Isolated } else { Shared };
+            }
+            Field::SubChecks => agent.subagent_checks = !agent.subagent_checks,
             Field::SystemPrompt | Field::Project => {
                 let text = if field == Field::Project { self.chat().agent.project.clone() } else { self.store.settings.system_prompt.clone() };
                 self.editing = Some(Editing { field, cursor: text.len(), text });
@@ -1421,6 +1437,19 @@ pub(crate) mod tests {
         app.setting = row(Field::SubAgents);
         app.key(key(KeyCode::Enter));
         assert!(app.chat().agent.subagents);
+        app.setting = row(Field::SubContext);
+        assert!(app.value(Field::SubContext).starts_with("Isolated"), "Isolated by default");
+        app.key(key(KeyCode::Right));
+        assert_eq!(app.chat().agent.subagent_context, crate::subagent::ContextStrategy::Shared);
+        assert!(app.value(Field::SubContext).starts_with("Shared"));
+        app.key(key(KeyCode::Enter));
+        assert_eq!(app.chat().agent.subagent_context, crate::subagent::ContextStrategy::Isolated, "Enter switches back");
+        app.setting = row(Field::SubChecks);
+        assert!(!app.chat().agent.subagent_checks && app.value(Field::SubChecks).starts_with("выкл"), "off by default");
+        app.key(key(KeyCode::Enter));
+        assert!(app.chat().agent.subagent_checks);
+        app.setting = row(Field::SubContext);
+        app.key(key(KeyCode::Right));
         app.setting = row(Field::SystemPrompt);
         app.key(key(KeyCode::Enter));
         assert!(app.editing.is_some());
