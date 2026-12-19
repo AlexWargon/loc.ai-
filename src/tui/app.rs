@@ -54,8 +54,9 @@ pub(crate) enum Field {
     Layout,
     Theme,
     Mouse,
+    ResetView,
 }
-pub(crate) const FIELDS: [Field; 18] = [
+pub(crate) const FIELDS: [Field; 19] = [
     Field::Model,
     Field::Load,
     Field::Temperature,
@@ -74,6 +75,7 @@ pub(crate) const FIELDS: [Field; 18] = [
     Field::Layout,
     Field::Theme,
     Field::Mouse,
+    Field::ResetView,
 ];
 
 /// What a click on a part of the screen does; `view` records where each
@@ -83,6 +85,7 @@ pub(crate) enum Hit {
     Tab(Tab),
     Mode(Mode),
     Theme,
+    Update,
     Model,
     Chats,
     Chat(usize),
@@ -168,6 +171,11 @@ pub(crate) struct TuiApp {
     pub quit: bool,
     /// Quitting to open the window (F4): the model stays loaded.
     pub to_window: bool,
+    /// A newer build is ready (F6 or the header button): restart on it.
+    pub to_update: bool,
+    /// When the newer build was made, if there is one; checked every 5 s.
+    pub new_build: Option<std::time::SystemTime>,
+    update_checked: Option<Instant>,
     /// Layout, theme, mouse: the text mode's own settings (`tui.json`).
     pub prefs: Prefs,
     pub tab: Tab,
@@ -255,6 +263,9 @@ impl TuiApp {
             stats: GenerationStats::default(),
             quit: false,
             to_window: false,
+            to_update: false,
+            new_build: None,
+            update_checked: None,
             prefs: Prefs::load(&prefs_path(&data_file_for_prefs)),
             tab: Tab::Session,
             resources: Default::default(),
@@ -977,12 +988,37 @@ impl TuiApp {
             Hit::RunPlan => self.execute_plan(),
             Hit::AgentMode => self.toggle_mode(),
             Hit::Window => self.open_window(),
+            Hit::Update => self.update(),
             Hit::Title | Hit::Minimize | Hit::Maximize | Hit::Edge(_) | Hit::Close => {}
             Hit::Allow | Hit::Deny | Hit::DeleteYes | Hit::DeleteNo => {}
         }
     }
 
     /// F4: back to the window. The run loop quits and `mod.rs` starts it.
+    /// Looks for a newer build of loc.ai every few seconds.
+    pub(crate) fn check_update(&mut self) {
+        if crate::TEST_BUILD.load(Ordering::Relaxed) || self.update_checked.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+            return;
+        }
+        self.update_checked = Some(Instant::now());
+        let exe = std::env::current_exe().unwrap_or_default();
+        self.new_build = crate::update::newer_build(&crate::update::build_path(&self.root), &exe);
+    }
+
+    /// Installs the newer build and restarts the text mode on it.
+    pub(crate) fn update(&mut self) {
+        if self.new_build.is_none() {
+            return;
+        }
+        if self.busy {
+            self.status = tr("Дождитесь конца ответа, затем обновите.").into();
+            return;
+        }
+        self.store.last_mode = crate::model::Mode::Tui;
+        self.to_update = true;
+        self.quit = true;
+    }
+
     pub(crate) fn open_window(&mut self) {
         if self.busy {
             self.status = tr("Дождитесь конца ответа, затем переходите в окно (или Esc — остановить)").into();
@@ -1124,6 +1160,7 @@ impl TuiApp {
             Field::Language => if crate::i18n::english() { "English".into() } else { "Русский".into() },
             Field::Layout => self.prefs.mode.label().into(),
             Field::Theme => self.theme_label(),
+            Field::ResetView => tr("Enter — масштаб, раскладка, тема, мышь и размер окна по умолчанию").into(),
             Field::Mouse => if self.prefs.mouse { tr("вкл (выключите, чтобы выделять текст мышью)") } else { tr("выкл") }.into(),
         }
     }
@@ -1148,6 +1185,7 @@ impl TuiApp {
             Field::Layout => "Раскладка терминала",
             Field::Theme => "Тема терминала",
             Field::Mouse => "Управление мышью",
+            Field::ResetView => "Сбросить вид терминала",
         })
     }
 
@@ -1209,6 +1247,16 @@ impl TuiApp {
         self.persist();
     }
 
+    /// The text mode's own settings back to their defaults: scale, layout,
+    /// theme, mouse and the window's size. The console font follows the
+    /// scale in the event loop; the measured base font is kept.
+    pub(crate) fn reset_view(&mut self) {
+        let font_base = self.prefs.font_base;
+        self.prefs = Prefs { font_base, ..Prefs::default() };
+        self.save_prefs();
+        self.status = tr("Вид терминала сброшен").into();
+    }
+
     /// Enter on a settings row.
     pub(crate) fn activate(&mut self, field: Field) {
         if self.busy && matches!(field, Field::Mode | Field::Project | Field::ReadOnly | Field::AutoApprove | Field::PlanFirst | Field::SubAgents | Field::SubContext | Field::SubChecks) {
@@ -1239,6 +1287,7 @@ impl TuiApp {
             Field::Model | Field::Temperature | Field::MaxTokens | Field::Thinking | Field::Language | Field::Layout | Field::Theme | Field::Mouse => {
                 return self.adjust(field, 1);
             }
+            Field::ResetView => return self.reset_view(),
         }
         self.persist();
     }
@@ -1321,6 +1370,18 @@ pub(crate) mod tests {
         app.busy = true;
         app.request_id = 7;
         app.reply_chat = app.store.active;
+    }
+
+    #[test]
+    fn resetting_the_view_restores_the_defaults_and_keeps_the_base_font() {
+        let mut app = app();
+        app.prefs.scale = 1.7;
+        app.prefs.mouse = false;
+        app.prefs.rect = Some([1, 2, 3, 4]);
+        app.prefs.font_base = 16;
+        app.activate(Field::ResetView);
+        assert_eq!(app.prefs, Prefs { font_base: 16, ..Prefs::default() });
+        assert_eq!(Prefs::load(&prefs_path(&app.data_file)).scale, 1.0, "tui.json holds the defaults");
     }
 
     #[test]

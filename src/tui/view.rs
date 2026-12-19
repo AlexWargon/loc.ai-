@@ -164,6 +164,12 @@ fn draw_header(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: 
         modes.push((format!(" {} ", m.label()), style, Some(Hit::Mode(*m))));
     }
     let rule = Line::styled("─".repeat(area.width as usize), fg(p.line));
+    // A newer build is ready: a button, on the left of the layouts.
+    let update = app.new_build.map(|_| (format!(" ↑ {} ", tr("Обновить")), Style::default().fg(p.bg).bg(p.accent), Some(Hit::Update)));
+    if let Some(button) = &update {
+        modes.insert(0, ("  ".to_string(), fg(p.line), None));
+        modes.insert(0, button.clone());
+    }
     // loc.ai's own console window has no title bar: the first row is it.
     let full = area;
     let mut area = area;
@@ -195,16 +201,14 @@ fn draw_header(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: 
     } else {
         ("○", tr("модель не загружена · F5"), p.muted)
     };
-    let left = right_aligned(
-        frame,
-        hits,
-        area,
-        0,
-        &[
-            (format!("{dot} {word}  "), fg(color), Some(Hit::Model)),
-            (format!(" {} ▼ ", app.theme_label()), Style::default().fg(p.fg).bg(p.panel), Some(Hit::Theme)),
-        ],
-    );
+    let mut items = vec![];
+    if let Some(button) = update {
+        items.push(button);
+        items.push(("  ".to_string(), fg(p.line), None));
+    }
+    items.push((format!("{dot} {word}  "), fg(color), Some(Hit::Model)));
+    items.push((format!(" {} ▼ ", app.theme_label()), Style::default().fg(p.fg).bg(p.panel), Some(Hit::Theme)));
+    let left = right_aligned(frame, hits, area, 0, &items);
     pen.end = left.saturating_sub(1);
     pen.put(frame, hits, &format!("· {title}"), fg(p.fg), None);
     // The project and its branch; the agent or chat mode.
@@ -718,7 +722,7 @@ fn settings(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &Pa
         }
         let label = TuiApp::label(*field);
         let chat_row = matches!(field, Field::Mode | Field::Project | Field::ReadOnly | Field::AutoApprove | Field::PlanFirst | Field::SubAgents | Field::SubContext | Field::SubChecks);
-        let tui_row = matches!(field, Field::Layout | Field::Theme | Field::Mouse);
+        let tui_row = matches!(field, Field::Layout | Field::Theme | Field::Mouse | Field::ResetView);
         let color = if chat_row { p.aqua } else if tui_row { p.orange } else { p.fg };
         let mut pen = Pen::at(row, 0);
         pen.put(frame, hits, &format!("{label}{}", " ".repeat(label_width.saturating_sub(width(label)))), fg(color), None);

@@ -47,18 +47,42 @@ pub(crate) fn run(root: PathBuf, data_file: PathBuf, store: Store, lock: std::fs
         let window = frame::Window::own();
         app.own_window = window.is_some();
         app.window_grips = window.as_ref().is_some_and(frame::Window::has_grips);
+        // The font first, the window rect after: a font change keeps the
+        // character grid, so it resizes the window in pixels, and the saved
+        // rect (taken at the scaled font) must win over that.
+        // The base font is measured once, at scale 1, and kept in tui.json.
+        // The console may snap an enlarged font to a size of its own and
+        // start with it next time, so at any other scale what it reports
+        // is not a base: measuring it again would scale it a second time.
+        let saved = app.prefs.font_base;
+        let base = if saved > 0 && (app.prefs.scale - 1.0).abs() > 1e-3 { saved } else { current_font_height(1.0) };
+        if base > 0 && base != saved {
+            app.prefs.font_base = base;
+            app.save_prefs();
+        }
+        apply_console_scale(app.prefs.font_base, app.prefs.scale);
         // Back to the size and place it had when it last closed.
         if let (Some(window), Some(rect)) = (window.as_ref(), app.prefs.rect) {
             window.restore_rect(rect);
         }
-        // The text scale (Ctrl + wheel) of the last run, on the console font.
-        apply_console_scale(app.prefs.scale);
-        event_loop(&mut terminal, &mut app, window)
+        let result = event_loop(&mut terminal, &mut app, window);
+        // Leave the console at its base font, so the next start begins there.
+        apply_console_scale(app.prefs.font_base, 1.0);
+        result
     });
     restore();
     app.shutdown();
     // F4: the window starts and waits for this process to let go of the lock.
-    let result = result.and_then(|()| if app.to_window { crate::update::relaunch(false) } else { Ok(()) });
+    let result = result.and_then(|()| {
+        if app.to_update {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            crate::update::install_and_relaunch(&exe, &crate::update::build_path(&app.root), true)
+        } else if app.to_window {
+            crate::update::relaunch(false)
+        } else {
+            Ok(())
+        }
+    });
     drop(lock);
     result
 }
@@ -113,24 +137,41 @@ fn scaled_font_height(base: i32, scale: f32) -> i32 {
     (base as f32 * scale).round().max(1.0) as i32
 }
 
-/// The console's font at `scale` times its base height: the text scale of
-/// Ctrl + wheel, kept in tui.json. A console without a settable font (a
-/// terminal someone started loc.ai in) keeps its own.
+/// The console's current font height divided by `scale` (the console may
+/// have been left at the scaled font): the base height. 0 if unknown.
 #[cfg(windows)]
-fn apply_console_scale(scale: f32) {
+fn current_font_height(scale: f32) -> i32 {
+    use windows_sys::Win32::System::Console::{CONSOLE_FONT_INFOEX, GetCurrentConsoleFontEx, GetStdHandle, STD_OUTPUT_HANDLE};
+    // SAFETY: plain Win32 calls; `font` outlives them.
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        let mut font: CONSOLE_FONT_INFOEX = std::mem::zeroed();
+        font.cbSize = std::mem::size_of::<CONSOLE_FONT_INFOEX>() as u32;
+        if GetCurrentConsoleFontEx(out, 0, &mut font) == 0 {
+            return 0;
+        }
+        (font.dwFontSize.Y as f32 / scale.max(1.0)).round() as i32
+    }
+}
+#[cfg(not(windows))]
+fn current_font_height(_: f32) -> i32 {
+    0
+}
+
+/// The console's font at `scale` times `base` (the font height at scale 1):
+/// the text scale of Ctrl + wheel, kept in tui.json. A console without a
+/// settable font (a terminal someone started loc.ai in) keeps its own.
+#[cfg(windows)]
+fn apply_console_scale(base: i32, scale: f32) {
     use windows_sys::Win32::System::Console::{CONSOLE_FONT_INFOEX, GetCurrentConsoleFontEx, GetStdHandle, SetCurrentConsoleFontEx, STD_OUTPUT_HANDLE};
     // SAFETY: plain Win32 calls; `font` outlives them.
     unsafe {
         let out = GetStdHandle(STD_OUTPUT_HANDLE);
-        let mut font = CONSOLE_FONT_INFOEX { cbSize: std::mem::size_of::<CONSOLE_FONT_INFOEX>() as u32, ..Default::default() };
+        let mut font: CONSOLE_FONT_INFOEX = std::mem::zeroed();
+        font.cbSize = std::mem::size_of::<CONSOLE_FONT_INFOEX>() as u32;
         if GetCurrentConsoleFontEx(out, 0, &mut font) == 0 {
             return;
         }
-        // The base height is the font the console started with, kept once:
-        // the scale is absolute, so wheel down really shrinks the text back
-        // instead of compounding on the already enlarged font.
-        static BASE: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
-        let base = *BASE.get_or_init(|| font.dwFontSize.Y as i32);
         let h = scaled_font_height(base, scale);
         if h <= 0 || h == font.dwFontSize.Y as i32 {
             return;
@@ -140,7 +181,7 @@ fn apply_console_scale(scale: f32) {
     }
 }
 #[cfg(not(windows))]
-fn apply_console_scale(_: f32) {}
+fn apply_console_scale(_: i32, _: f32) {}
 
 fn setup() -> Result<Terminal<CrosstermBackend<io::Stdout>>, String> {
     enable_raw_mode().map_err(|e| crate::lformat!("Терминал не перешёл в нужный режим: {}", "The terminal did not switch mode: {}", e))?;
@@ -184,6 +225,7 @@ fn event_loop(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut a
             mouse = app.prefs.mouse;
             let _ = if mouse { execute!(io::stdout(), EnableMouseCapture) } else { execute!(io::stdout(), DisableMouseCapture) };
         }
+        app.check_update();
         app.poll();
         if app.quit {
             // The window's size and place go to tui.json for next time.
@@ -215,7 +257,7 @@ fn event_loop(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut a
         // Ctrl + wheel changed the text scale: the console font follows.
         if app.prefs.scale != applied_scale {
             applied_scale = app.prefs.scale;
-            apply_console_scale(applied_scale);
+            apply_console_scale(app.prefs.font_base, applied_scale);
         }
     }
 }

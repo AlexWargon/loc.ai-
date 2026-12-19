@@ -101,6 +101,15 @@ pub fn install_and_restart(exe: &Path, build: &Path) -> Result<(), String> {
         .map(|_| ())
         .map_err(|e| format!("Новая версия установлена, но не запустилась: {e}"))
 }
+/// Installs the build and starts it in text mode or not, waiting for this
+/// process to let go of the lock; the caller then quits.
+pub fn install_and_relaunch(exe: &Path, build: &Path, text_mode: bool) -> Result<(), String> {
+    replace(exe, build, COMMIT)?;
+    relaunch_command(exe, text_mode)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Новая версия установлена, но не запустилась: {e}"))
+}
 /// Argument of a process started by an update: it waits for the old one
 /// to let go of the data lock.
 pub const RESTARTED: &str = "--updated";

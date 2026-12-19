@@ -258,6 +258,11 @@ pub(crate) struct Prefs {
     /// as the default.
     #[serde(default = "default_scale")]
     pub scale: f32,
+    /// The console font height at scale 1.0, measured once on an unscaled
+    /// console; 0 until then. The scale is applied to this, never to the
+    /// font the console happens to start with, so it cannot compound.
+    #[serde(default)]
+    pub font_base: i32,
 }
 
 fn default_scale() -> f32 {
@@ -266,7 +271,7 @@ fn default_scale() -> f32 {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { mode: Mode::Workspace, theme: Theme::Gruvbox, mouse: true, rect: None, scale: 1.0 }
+        Self { mode: Mode::Workspace, theme: Theme::Gruvbox, mouse: true, rect: None, scale: 1.0, font_base: 0 }
     }
 }
 
@@ -317,7 +322,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("locai-tui-prefs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tui.json");
-        let prefs = Prefs { mode: Mode::Developer, theme: Theme::Nord, mouse: false, rect: Some([10, 20, 120, 40]), scale: 1.2 };
+        let prefs = Prefs { mode: Mode::Developer, theme: Theme::Nord, mouse: false, rect: Some([10, 20, 120, 40]), scale: 1.2, font_base: 16 };
         prefs.save(&path);
         assert_eq!(Prefs::load(&path), prefs);
         assert_eq!(Prefs::load(&path).rect, Some([10, 20, 120, 40]), "the window rect survives a save/load round-trip");
