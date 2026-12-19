@@ -38,7 +38,7 @@ mod window_state;
 use backends::ModelChoice;
 use eframe::egui::{self, Color32, RichText};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
-use model::{Chat, GenerationStats, Message, Store};
+use model::{Chat, GenerationStats, Message, Mode, Store};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use service::Event;
 use std::os::windows::fs::OpenOptionsExt;
@@ -104,6 +104,17 @@ fn window_icon() -> egui::IconData {
     let (width, height) = image.dimensions();
     egui::IconData { rgba: image.into_raw(), width, height }
 }
+/// Which interface to start in: an explicit `--tui` or `--gui` argument wins,
+/// otherwise the mode the app last closed in (stored in chats.json).
+fn startup_mode(args: &[String], stored: Mode) -> Mode {
+    if args.iter().any(|a| a == "--tui") {
+        Mode::Tui
+    } else if args.iter().any(|a| a == "--gui") {
+        Mode::Gui
+    } else {
+        stored
+    }
+}
 fn run() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let root = strata_root(&exe).ok_or(
@@ -138,8 +149,14 @@ fn run() -> Result<(), String> {
     let store = Store::load(&data.join("chats.json"))?;
     // Text mode: `loc.ai --tui` (or LOCAI_TUI=1) runs the terminal
     // interface instead of the window, on the same chats; it holds the same
-    // lock, so the two never write the history at once.
-    if tui::wanted() {
+    // lock, so the two never write the history at once. Without an explicit
+    // flag the mode the app last closed in decides.
+    let args: Vec<String> = std::env::args().collect();
+    let text = match startup_mode(&args, store.last_mode) {
+        Mode::Tui => true,
+        Mode::Gui => !args.iter().any(|a| a == "--gui") && tui::wanted(),
+    };
+    if text {
         return tui::run(root, data.join("chats.json"), store, lock);
     }
     let options = eframe::NativeOptions {
@@ -1304,6 +1321,18 @@ mod app_tests {
         let icon = super::window_icon();
         assert_eq!((icon.width, icon.height, icon.rgba.len()), (256, 256, 256 * 256 * 4));
         assert_eq!(icon.rgba[3], 0, "transparent corner");
+    }
+    #[test]
+    fn startup_mode_lets_explicit_flags_win_over_the_stored_mode() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        // No flag: the stored mode decides.
+        assert_eq!(startup_mode(&args(&["loc.ai"]), Mode::Gui), Mode::Gui);
+        assert_eq!(startup_mode(&args(&["loc.ai"]), Mode::Tui), Mode::Tui);
+        // --tui wins over a stored Gui, --gui wins over a stored Tui.
+        assert_eq!(startup_mode(&args(&["loc.ai", "--tui"]), Mode::Gui), Mode::Tui);
+        assert_eq!(startup_mode(&args(&["loc.ai", "--gui"]), Mode::Tui), Mode::Gui);
+        // With both flags --tui is checked first.
+        assert_eq!(startup_mode(&args(&["--tui", "--gui"]), Mode::Gui), Mode::Tui);
     }
     #[test]
     fn clipboard_image_keeps_question_and_suppresses_alternate_text_format() {

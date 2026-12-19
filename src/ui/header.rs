@@ -209,6 +209,7 @@ impl App {
             self.error = Some(tr("Дождитесь конца ответа, затем переходите в терминальный режим.").into());
             return;
         }
+        self.store.last_mode = crate::model::Mode::Tui;
         self.persist();
         match crate::update::relaunch(true) {
             Ok(()) => {

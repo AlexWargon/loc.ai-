@@ -47,6 +47,12 @@ pub(crate) fn run(root: PathBuf, data_file: PathBuf, store: Store, lock: std::fs
         let window = frame::Window::own();
         app.own_window = window.is_some();
         app.window_grips = window.as_ref().is_some_and(frame::Window::has_grips);
+        // Back to the size and place it had when it last closed.
+        if let (Some(window), Some(rect)) = (window.as_ref(), app.prefs.rect) {
+            window.restore_rect(rect);
+        }
+        // The text scale (Ctrl + wheel) of the last run, on the console font.
+        apply_console_scale(app.prefs.scale);
         event_loop(&mut terminal, &mut app, window)
     });
     restore();
@@ -96,6 +102,46 @@ fn console() -> Result<(), String> {
     Ok(())
 }
 
+/// The console font height for `scale`: the remembered base height times
+/// the scale, rounded, never below 1. Pure, so the size is absolute — it
+/// depends only on the base and the scale, not on the current console
+/// size or the already applied font, and cannot compound upward.
+fn scaled_font_height(base: i32, scale: f32) -> i32 {
+    if base <= 0 {
+        return 0;
+    }
+    (base as f32 * scale).round().max(1.0) as i32
+}
+
+/// The console's font at `scale` times its base height: the text scale of
+/// Ctrl + wheel, kept in tui.json. A console without a settable font (a
+/// terminal someone started loc.ai in) keeps its own.
+#[cfg(windows)]
+fn apply_console_scale(scale: f32) {
+    use windows_sys::Win32::System::Console::{CONSOLE_FONT_INFOEX, GetCurrentConsoleFontEx, GetStdHandle, SetCurrentConsoleFontEx, STD_OUTPUT_HANDLE};
+    // SAFETY: plain Win32 calls; `font` outlives them.
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        let mut font = CONSOLE_FONT_INFOEX { cbSize: std::mem::size_of::<CONSOLE_FONT_INFOEX>() as u32, ..Default::default() };
+        if GetCurrentConsoleFontEx(out, 0, &mut font) == 0 {
+            return;
+        }
+        // The base height is the font the console started with, kept once:
+        // the scale is absolute, so wheel down really shrinks the text back
+        // instead of compounding on the already enlarged font.
+        static BASE: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+        let base = *BASE.get_or_init(|| font.dwFontSize.Y as i32);
+        let h = scaled_font_height(base, scale);
+        if h <= 0 || h == font.dwFontSize.Y as i32 {
+            return;
+        }
+        font.dwFontSize.Y = h as i16;
+        SetCurrentConsoleFontEx(out, 0, &font);
+    }
+}
+#[cfg(not(windows))]
+fn apply_console_scale(_: f32) {}
+
 fn setup() -> Result<Terminal<CrosstermBackend<io::Stdout>>, String> {
     enable_raw_mode().map_err(|e| crate::lformat!("Терминал не перешёл в нужный режим: {}", "The terminal did not switch mode: {}", e))?;
     let mut out = io::stdout();
@@ -115,6 +161,7 @@ fn restore() {
 fn event_loop(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut app::TuiApp, window: Option<frame::Window>) -> Result<(), String> {
     let mut mouse = false;
     let mut painted = None;
+    let mut applied_scale = app.prefs.scale;
     loop {
         if let Some(window) = &window {
             // The console puts its scroll bars back when it resizes.
@@ -139,6 +186,11 @@ fn event_loop(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut a
         }
         app.poll();
         if app.quit {
+            // The window's size and place go to tui.json for next time.
+            if let Some(window) = &window {
+                app.prefs.rect = Some(window.current_rect());
+            }
+            app.save_prefs();
             return Ok(());
         }
         terminal.draw(|frame| view::draw(frame, app)).map_err(|e| e.to_string())?;
@@ -159,6 +211,11 @@ fn event_loop(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut a
             if app.quit || !event::poll(Duration::ZERO).map_err(|e| e.to_string())? {
                 break;
             }
+        }
+        // Ctrl + wheel changed the text scale: the console font follows.
+        if app.prefs.scale != applied_scale {
+            applied_scale = app.prefs.scale;
+            apply_console_scale(applied_scale);
         }
     }
 }
@@ -258,6 +315,28 @@ mod frame {
                     SetWindowLongPtrW(self.hwnd(), GWL_STYLE, style & !bars);
                     SetWindowPos(self.hwnd(), std::ptr::null_mut(), 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
                 }
+            }
+        }
+
+        /// Puts the window back where it was last time: the saved
+        /// [x, y, width, height].
+        pub fn restore_rect(&self, [x, y, width, height]: [i32; 4]) {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+            // SAFETY: plain Win32 call on the console's window.
+            unsafe {
+                SetWindowPos(self.hwnd(), std::ptr::null_mut(), x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+
+        /// The window's rect now, as [x, y, width, height], to save.
+        pub fn current_rect(&self) -> [i32; 4] {
+            use windows_sys::Win32::Foundation::RECT;
+            use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+            // SAFETY: plain Win32 call; the struct outlives it.
+            unsafe {
+                let mut r = RECT::default();
+                GetWindowRect(self.hwnd(), &mut r);
+                [r.left, r.top, r.right - r.left, r.bottom - r.top]
             }
         }
 
@@ -518,5 +597,37 @@ mod frame {
         }
         pub fn paint_background(&self, _: ratatui::style::Color) {}
         pub fn act(&self, _: WindowAction) {}
+        pub fn restore_rect(&self, _: [i32; 4]) {}
+        pub fn current_rect(&self) -> [i32; 4] {
+            [0, 0, 0, 0]
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scaled_font_height;
+
+    #[test]
+    fn the_font_height_is_the_base_times_the_scale_rounded() {
+        assert_eq!(scaled_font_height(16, 1.0), 16, "scale 1 keeps the base height");
+        assert_eq!(scaled_font_height(16, 1.5), 24, "1.5 rounds 24 exactly");
+        assert_eq!(scaled_font_height(16, 1.2), 19, "1.2 rounds 19.2 down to 19");
+        assert_eq!(scaled_font_height(16, 1.25), 20, "1.25 rounds 20 exactly");
+        assert_eq!(scaled_font_height(16, 2.0), 32, "scale 2 doubles it");
+        assert_eq!(scaled_font_height(16, 3.0), 48, "scale 3 triples it");
+        assert_eq!(scaled_font_height(20, 1.35), 27, "20 * 1.35 = 27 exactly");
+    }
+
+    #[test]
+    fn the_font_height_never_drops_below_one() {
+        assert_eq!(scaled_font_height(16, 0.01), 1, "a tiny scale still leaves one row");
+        assert_eq!(scaled_font_height(1, 0.4), 1, "even a small base stays at 1");
+    }
+
+    #[test]
+    fn a_missing_base_height_yields_no_change() {
+        assert_eq!(scaled_font_height(0, 1.5), 0, "no base means the caller keeps the font");
+        assert_eq!(scaled_font_height(-8, 2.0), 0, "a broken base too");
     }
 }

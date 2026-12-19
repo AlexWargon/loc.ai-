@@ -712,6 +712,13 @@ impl GenerationStats {
         }
     }
 }
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Mode {
+    #[default]
+    Gui,
+    Tui,
+}
 #[derive(Serialize, Deserialize)]
 pub struct Store {
     pub version: u32,
@@ -727,6 +734,8 @@ pub struct Store {
     pub layout: crate::layout::Layout,
     #[serde(default)]
     pub window: crate::window_state::WindowState,
+    #[serde(default)]
+    pub last_mode: Mode,
 }
 impl Store {
     pub fn new() -> Self {
@@ -740,6 +749,7 @@ impl Store {
             trash: vec![],
             layout: crate::layout::Layout::default(),
             window: crate::window_state::WindowState::default(),
+            last_mode: Mode::default(),
         }
     }
     pub fn switch_settings(&mut self, key: String) {

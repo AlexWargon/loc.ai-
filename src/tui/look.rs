@@ -250,11 +250,23 @@ pub(crate) struct Prefs {
     pub theme: Theme,
     /// Clicks and the wheel go to loc.ai; off, the terminal selects text.
     pub mouse: bool,
+    /// The console window rect [x, y, width, height] at the last close;
+    /// an old tui.json without the key loads as None.
+    #[serde(default)]
+    pub rect: Option<[i32; 4]>,
+    /// Text scale (Ctrl + wheel); an old tui.json without the key loads
+    /// as the default.
+    #[serde(default = "default_scale")]
+    pub scale: f32,
+}
+
+fn default_scale() -> f32 {
+    1.0
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { mode: Mode::Workspace, theme: Theme::Gruvbox, mouse: true }
+        Self { mode: Mode::Workspace, theme: Theme::Gruvbox, mouse: true, rect: None, scale: 1.0 }
     }
 }
 
@@ -305,11 +317,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("locai-tui-prefs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tui.json");
-        let prefs = Prefs { mode: Mode::Developer, theme: Theme::Nord, mouse: false };
+        let prefs = Prefs { mode: Mode::Developer, theme: Theme::Nord, mouse: false, rect: Some([10, 20, 120, 40]), scale: 1.2 };
         prefs.save(&path);
         assert_eq!(Prefs::load(&path), prefs);
+        assert_eq!(Prefs::load(&path).rect, Some([10, 20, 120, 40]), "the window rect survives a save/load round-trip");
         std::fs::write(&path, "{ broken").unwrap();
         assert_eq!(Prefs::load(&path), Prefs::default());
+        assert_eq!(Prefs::default().rect, None);
+        std::fs::write(&path, r#"{"theme":"Terminal","mouse":false}"#).unwrap();
+        assert_eq!(Prefs::load(&path).rect, None, "an old file without the rect key loads as None");
         std::fs::write(&path, r#"{"theme":"Terminal"}"#).unwrap();
         assert_eq!(Prefs::load(&path).theme, Theme::Terminal, "missing fields keep their defaults");
         assert_eq!(Mode::Developer.next(), Mode::Focus);
@@ -322,5 +338,20 @@ mod tests {
             assert_ne!(Prefs::load(&path).theme, Theme::Gruvbox, "{name}");
         }
         assert_eq!(Tab::System.next(), Tab::Session);
+    }
+
+    /// The scale (Ctrl + wheel) is kept in tui.json like the rest.
+    #[test]
+    fn tui_scale_survives_a_save_and_an_old_file_gets_the_default() {
+        let dir = std::env::temp_dir().join(format!("locai-tui-scale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tui.json");
+        let prefs = Prefs { scale: 1.35, ..Prefs::default() };
+        prefs.save(&path);
+        assert_eq!(Prefs::load(&path).scale, 1.35, "a non-default scale survives a save/load round-trip");
+        std::fs::write(&path, r#"{"theme":"Terminal","mouse":false}"#).unwrap();
+        assert_eq!(Prefs::load(&path).scale, 1.0, "an old file without the scale key loads the default");
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_dir(&dir).ok();
     }
 }

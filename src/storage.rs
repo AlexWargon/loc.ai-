@@ -1,6 +1,6 @@
 use crate::{
     layout::Layout,
-    model::{Chat, ModelSettings, Settings, Store},
+    model::{Chat, Mode, ModelSettings, Settings, Store},
     window_state::WindowState,
 };
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,8 @@ struct Index {
     model_settings: BTreeMap<String, ModelSettings>,
     layout: Layout,
     window: WindowState,
+    #[serde(default)]
+    last_mode: Mode,
 }
 fn chat_dir(path: &Path, deleted: bool) -> PathBuf {
     path.parent()
@@ -148,6 +150,7 @@ pub fn load(path: &Path) -> Result<Store, String> {
                 model_settings: index.model_settings,
                 layout: index.layout,
                 window: index.window,
+                last_mode: index.last_mode,
             };
             validate_ids(&store)?;
             Ok(store)
@@ -165,6 +168,7 @@ fn index_for(store: &Store) -> Index {
         model_settings: store.model_settings.clone(),
         layout: store.layout.clone(),
         window: store.window.clone(),
+        last_mode: store.last_mode,
     }
 }
 
@@ -291,6 +295,22 @@ mod tests {
         store.settings.system_prompt = "Инструкция".into();
         store.layout.inspector.width = 350.0;
         store
+    }
+    #[test]
+    fn last_mode_round_trips_and_defaults_to_gui() {
+        let temp = Temp::new("last_mode");
+        let mut store = Store::new();
+        store.last_mode = Mode::Tui;
+        save(&store, &temp.0).unwrap();
+        let loaded = load(&temp.0).unwrap();
+        assert_eq!(loaded.last_mode, Mode::Tui);
+        // Remove the last_mode key from the index and reload: should default to Gui.
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&temp.0).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("last_mode");
+        fs::write(&temp.0, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+        let loaded = load(&temp.0).unwrap();
+        assert_eq!(loaded.last_mode, Mode::Gui);
     }
     #[test]
     fn autosave_only_snapshots_active_and_pending_reply() {

@@ -861,6 +861,12 @@ impl TuiApp {
         }
     }
 
+    /// Ctrl + wheel: the text scale, kept in tui.json like the rest.
+    pub(crate) fn scale(&mut self, step: i32) {
+        self.prefs.scale = (self.prefs.scale + step as f32 * 0.1).clamp(1.0, 3.0);
+        self.save_prefs();
+    }
+
     pub(crate) fn set_mode(&mut self, mode: Mode) {
         self.prefs.mode = mode;
         self.screen = Screen::Chat;
@@ -881,6 +887,10 @@ impl TuiApp {
         match event.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = event.kind == MouseEventKind::ScrollUp;
+                if event.modifiers.contains(KeyModifiers::CONTROL) {
+                    self.scale(if up { 1 } else { -1 });
+                    return;
+                }
                 match (self.screen, hit) {
                     (Screen::Settings, _) => self.setting = if up { self.setting.saturating_sub(1) } else { (self.setting + 1).min(FIELDS.len() - 1) },
                     (_, Some(Hit::Chat(_))) => {
@@ -978,6 +988,7 @@ impl TuiApp {
             self.status = tr("Дождитесь конца ответа, затем переходите в окно (или Esc — остановить)").into();
             return;
         }
+        self.store.last_mode = crate::model::Mode::Gui;
         self.to_window = true;
         self.quit = true;
     }
@@ -1313,6 +1324,56 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn ctrl_wheel_changes_the_scale_and_it_is_saved() {
+        let mut app = app();
+        let wheel = |kind| MouseEvent { kind, column: 1, row: 1, modifiers: KeyModifiers::CONTROL };
+        app.mouse(wheel(MouseEventKind::ScrollUp));
+        assert!(app.prefs.scale > 1.0, "Ctrl + wheel up enlarges the text");
+        assert_eq!(Prefs::load(&prefs_path(&app.data_file)).scale, app.prefs.scale, "the new scale is in tui.json");
+        let before = app.prefs.scale;
+        app.mouse(wheel(MouseEventKind::ScrollDown));
+        assert!(app.prefs.scale < before, "Ctrl + wheel down shrinks it");
+    }
+
+    /// Regression: the wheel used to only enlarge the text whatever its
+    /// direction. A series of wheel-downs must shrink the scale step by
+    /// step back to 1.0, and tui.json must hold exactly the applied scale.
+    #[test]
+    fn a_series_of_wheel_downs_returns_the_scale_to_one() {
+        let mut app = app();
+        let wheel = |kind| MouseEvent { kind, column: 1, row: 1, modifiers: KeyModifiers::CONTROL };
+        for _ in 0..5 {
+            app.mouse(wheel(MouseEventKind::ScrollUp));
+        }
+        assert!(app.prefs.scale > 1.0, "the text is enlarged first");
+        let mut previous = app.prefs.scale;
+        for _ in 0..10 {
+            app.mouse(wheel(MouseEventKind::ScrollDown));
+            let now = app.prefs.scale;
+            assert!(now <= previous, "wheel down never enlarges the text");
+            if previous > 1.0 + 1e-3 {
+                assert!(now < previous, "and shrinks it step by step");
+            }
+            assert_eq!(Prefs::load(&prefs_path(&app.data_file)).scale, now, "tui.json holds the applied scale");
+            previous = now;
+        }
+        assert!((app.prefs.scale - 1.0).abs() < 1e-3, "the scale is back at 1.0");
+        assert_eq!(Prefs::load(&prefs_path(&app.data_file)).scale, app.prefs.scale);
+    }
+
+    #[test]
+    fn the_app_starts_at_the_scale_saved_in_tui_json() {
+        let dir = std::env::temp_dir().join(format!("locai-tui-{}-{}", std::process::id(), model::now() + rand_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data_file = dir.join("chats.json");
+        let mut prefs = Prefs::default();
+        prefs.scale = 1.5;
+        prefs.save(&prefs_path(&data_file));
+        let app = TuiApp::new(dir, data_file, Store::new());
+        assert_eq!(app.prefs.scale, 1.5, "the app starts at the scale tui.json holds");
+    }
+
+    #[test]
     fn typing_edits_the_draft_and_enter_needs_a_loaded_model() {
         let mut app = app();
         typed(&mut app, "привет");
@@ -1576,6 +1637,30 @@ pub(crate) mod tests {
         app.apply(Event::Done(false));
         app.key(key(KeyCode::F(4)));
         assert!(app.quit && app.to_window);
+    }
+
+    #[test]
+    fn ctrl_wheel_up_raises_and_wheel_down_lowers_the_scale() {
+        let mut app = app();
+        let wheel = |kind| MouseEvent { kind, column: 1, row: 1, modifiers: KeyModifiers::CONTROL };
+        let start = app.prefs.scale;
+        app.mouse(wheel(MouseEventKind::ScrollUp));
+        assert!(app.prefs.scale > start, "wheel up enlarges the text");
+        let grown = app.prefs.scale;
+        app.mouse(wheel(MouseEventKind::ScrollDown));
+        assert!(app.prefs.scale < grown, "wheel down shrinks it back");
+    }
+
+    #[test]
+    fn the_scale_stays_at_one_at_the_lower_bound() {
+        let mut app = app();
+        let wheel = |kind| MouseEvent { kind, column: 1, row: 1, modifiers: KeyModifiers::CONTROL };
+        for _ in 0..40 {
+            app.mouse(wheel(MouseEventKind::ScrollDown));
+        }
+        assert_eq!(app.prefs.scale, 1.0, "the scale never drops below 1.0");
+        app.mouse(wheel(MouseEventKind::ScrollUp));
+        assert!(app.prefs.scale > 1.0, "and wheel up lifts it again");
     }
 
     #[test]
