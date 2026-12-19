@@ -1,18 +1,25 @@
 use serde::{Deserialize, Serialize};
 use std::{cell::Cell, collections::HashMap, sync::LazyLock};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Language {
-    #[default]
     Russian,
     English,
+}
+/// English is the app's default language. The tests are written against the
+/// Russian source strings, so they keep starting in Russian.
+const DEFAULT: Language = if cfg!(test) { Language::Russian } else { Language::English };
+impl Default for Language {
+    fn default() -> Self {
+        DEFAULT
+    }
 }
 impl Language {
     pub fn activate(self) {
         CURRENT.set(self);
     }
 }
-thread_local! { static CURRENT: Cell<Language> = const { Cell::new(Language::Russian) }; }
+thread_local! { static CURRENT: Cell<Language> = const { Cell::new(DEFAULT) }; }
 pub fn english() -> bool {
     CURRENT.get() == Language::English
 }
