@@ -5,7 +5,7 @@ This file is a quick reference for the code structure. Use it to avoid studying 
 ## Overview
 
 - **Stack**: Rust 2024 + eframe/egui
-- **UI Language**: Russian (primary), English (`src/en.json`)
+- **UI Language**: English (source strings), Russian (`src/ru.json`)
 - **Root**: `desktop-src/`
 - **Build output**: `..\build-cache\target\release\loc-ai.exe`
 
@@ -72,7 +72,7 @@ This file is a quick reference for the code structure. Use it to avoid studying 
 - **`src/image_viewer.rs`** — image viewer
 - **`src/resources.rs`** — resources
 - **`src/update.rs`** — updates
-- **`src/i18n.rs`** — localization
+- **`src/i18n.rs`** — localization (`tr`, `lformat!`; Russian texts in `src/ru.json`)
 - **`src/evals.rs`** — test tasks for the agent
 
 ### Tests

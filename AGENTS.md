@@ -1,7 +1,7 @@
 # loc.ai — notes for coding agents
 
 Rust 2024 + eframe/egui desktop chat client. Sources in `src/`, UI strings
-in Russian with English translations in `src/en.json`.
+in English, with Russian translations in `src/ru.json`.
 
 ## Where things are
 
@@ -102,7 +102,7 @@ Do not:
 - New files: `create_file`. Existing files: `edit_file` with `old_text`
   copied exactly from `read_file`.
 
-- New UI text: `tr("Русский текст")` plus an entry in `src/en.json`
+- New UI text: `tr("English text")` plus an entry in `src/ru.json` (English key, Russian value); formatted text: `lformat!("Text {0} {1:.1}", a, b)` with the same template as the key
   (JSON must stay valid).
 - Colours come from `theme.rs` palettes; sizes from `theme::size`.
 - Add a test next to the code you change; all tests must pass.
