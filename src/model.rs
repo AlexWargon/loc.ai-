@@ -430,7 +430,7 @@ impl Chat {
     pub fn new() -> Self {
         Self {
             id: now(),
-            title: crate::i18n::tr("Новый разговор").into(),
+            title: crate::i18n::tr("New chat").into(),
             messages: vec![],
             draft: String::new(),
             updated: now(),
@@ -457,7 +457,7 @@ impl Chat {
     pub fn fork_before(&self, end: usize) -> Self {
         let mut fork = Self::new();
         fork.id = fork.id.max(self.id.saturating_add(1));
-        fork.title = crate::lformat!("{} · ветка", "{} · branch", self.title);
+        fork.title = crate::lformat!("{} · branch", self.title);
         fork.messages = self.messages[..end.min(self.messages.len())].to_vec();
         fork.agent = self.agent.clone();
         fork

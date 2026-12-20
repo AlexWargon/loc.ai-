@@ -140,7 +140,7 @@ pub fn relaunch(text_mode: bool) -> Result<(), String> {
     relaunch_command(&exe, text_mode)
         .spawn()
         .map(|_| ())
-        .map_err(|e| crate::lformat!("Не удалось запустить loc.ai заново: {}", "Could not start loc.ai again: {}", e))
+        .map_err(|e| crate::lformat!("Could not start loc.ai again: {}", e))
 }
 
 #[cfg(test)]

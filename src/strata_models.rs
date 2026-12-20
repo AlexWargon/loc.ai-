@@ -40,9 +40,9 @@ fn choice(path: &Path, config: &Value) -> Result<ModelChoice, String> {
     let args = config["args"].as_array().ok_or("Нет args")?;
     let context = args.iter().position(|a| a == "--max-context" || a == "--context")
         .and_then(|i| args.get(i+1)).and_then(Value::as_str).and_then(|s| s.parse().ok()).ok_or("Нет размера контекста")?;
-    if config["port"].as_u64() != Some(8081) { return Err(tr("Профиль должен использовать порт 8081").into()); }
-    if !config["tokenizer"].as_str().is_some_and(|p| Path::new(p).exists()) { return Err(tr("Не найден токенизатор профиля").into()); }
-    if !config["exe"].as_str().is_some_and(engine_reference_or_file) { return Err(tr("Не найден движок профиля").into()); }
+    if config["port"].as_u64() != Some(8081) { return Err(tr("The profile must use port 8081").into()); }
+    if !config["tokenizer"].as_str().is_some_and(|p| Path::new(p).exists()) { return Err(tr("Profile tokenizer not found").into()); }
+    if !config["exe"].as_str().is_some_and(engine_reference_or_file) { return Err(tr("Profile engine not found").into()); }
     Ok(ModelChoice { key: format!("strata:{}", path.display()), label: config["display_name"].as_str().unwrap_or(id).into(),
         backend: Backend::Strata, model_id: id.into(), load_key: path.to_string_lossy().into(), context,
         vision: feature_flags(config).1, mtp: feature_flags(config).0, max_context: 0 })
@@ -101,9 +101,9 @@ pub fn set_features(root: &Path, model: &ModelChoice, mtp: bool, vision: bool) -
     if mtp && !config["qwen4_mtp"].as_str().is_some_and(|p| {
         ["dense.bin", "dense.txt", "experts.bin", "experts.txt"].iter()
             .all(|name| Path::new(p).join(name).metadata().is_ok_and(|m| m.is_file() && m.len() > 0))
-    }) { return Err(tr("Сначала подготовьте MTP через «Настроить MTP и Vision…».").into()); }
+    }) { return Err(tr("Prepare MTP first using Configure MTP and Vision…").into()); }
     if vision && !config["vision"]["mmproj"].as_str().is_some_and(|p| Path::new(p).is_file()) {
-        return Err(tr("Сначала подготовьте проектор через «Настроить MTP и Vision…».").into());
+        return Err(tr("Prepare the projector first using Configure MTP and Vision…").into());
     }
     config["mtp"] = mtp.into();
     config["qwen4_mtp_mode"] = (if mtp { "on" } else { "off" }).into();
@@ -225,7 +225,7 @@ impl Manager {
                                 self.build = v["build"].as_str().unwrap_or_default().into();
                                 self.data = root.join("Strata-data/prepared").join(&self.label).display().to_string();
                                 if self.family.is_empty() {
-                                    self.error = Some(tr("Strata не распознала сборку. Укажите семейство и сборку вручную.").into());
+                                    self.error = Some(tr("Strata could not identify this build. Enter the family and build manually.").into());
                                 }
                             }
                             Err(e) => self.error = Some(e),
@@ -248,22 +248,22 @@ impl Manager {
         }
         if self.feature_open {
             let mut open = true;
-            egui::Window::new(tr("MTP и Vision")).id(egui::Id::new("strata-feature-settings"))
+            egui::Window::new(tr("MTP and Vision")).id(egui::Id::new("strata-feature-settings"))
                 .open(&mut open).default_width(520.0).vscroll(true).show(ctx, |ui| {
                     ui.heading(&self.label);
-                    ui.label(tr("Настройки выбранного профиля Strata"));
+                    ui.label(tr("Settings for the selected Strata profile"));
                     ui.separator();
                     ui.add_enabled_ui(!self.preparing(), |ui| {
-                        ui.checkbox(&mut self.mtp, tr("MTP · ускорение генерации"));
-                        ui.checkbox(&mut self.vision, tr("Vision · анализ изображений"));
+                        ui.checkbox(&mut self.mtp, tr("MTP · faster generation"));
+                        ui.checkbox(&mut self.vision, tr("Vision · image analysis"));
                     });
-                    ui.label(tr("При включении Strata подготовит MTP и проектор Vision. Если функция недоступна, причина появится в журнале."));
-                    if blocked { ui.label(tr("Для подготовки выгрузите модель и дождитесь завершения задачи.")); }
-                    if ui.add_enabled(!blocked && !self.preparing(), egui::Button::new(tr("Подготовить и сохранить настройки"))).clicked() {
+                    ui.label(tr("When enabled, Strata prepares MTP and the Vision projector. Unavailable features are explained in the log."));
+                    if blocked { ui.label(tr("Unload the model and wait for the task to finish before preparing.")); }
+                    if ui.add_enabled(!blocked && !self.preparing(), egui::Button::new(tr("Prepare and save settings"))).clicked() {
                         self.start(root, ctx);
                     }
-                    if self.preparing() { ui.spinner(); ui.label(tr("Подготовка модели…")); }
-                    if changed { ui.label(tr("Настройки сохранены. Загрузите модель, чтобы применить их.")); }
+                    if self.preparing() { ui.spinner(); ui.label(tr("Preparing model…")); }
+                    if changed { ui.label(tr("Settings saved. Load the model to apply them.")); }
                     if let Some(e) = &self.error { ui.colored_label(ui.visuals().error_fg_color,e); }
                     egui::ScrollArea::vertical().id_salt("feature-preparation-log").max_height(220.0)
                         .stick_to_bottom(true).show(ui, |ui| { ui.monospace(&self.log); });
@@ -273,69 +273,69 @@ impl Manager {
         }
         if !self.open { return changed; }
         let mut open = self.open;
-        egui::Window::new(tr("Модели Strata")).open(&mut open).default_width(580.0).vscroll(true).show(ctx, |ui| {
-            ui.label(tr("Выберите любую часть GGUF. Остальные части должны лежать рядом."));
+        egui::Window::new(tr("Strata models")).open(&mut open).default_width(580.0).vscroll(true).show(ctx, |ui| {
+            ui.label(tr("Select any GGUF shard. Keep the other parts in the same folder."));
             ui.add_enabled_ui(self.rx.is_none(), |ui| {
                 ui.horizontal(|ui| {
                     ui.add_sized([ui.available_width()*0.55,24.0],egui::Label::new(if self.source.is_empty() { "GGUF" } else { &self.source }).truncate()).on_hover_text(&self.source);
-                    if ui.button(tr("Выбрать GGUF…")).clicked() {
+                    if ui.button(tr("Choose GGUF…")).clicked() {
                         if let Some(p) = rfd::FileDialog::new().add_filter("GGUF", &["gguf"]).pick_file() { self.detect(root, ctx, p); }
                     }
                 });
-                ui.horizontal(|ui| { ui.label(tr("Название модели")); ui.text_edit_singleline(&mut self.label); });
+                ui.horizontal(|ui| { ui.label(tr("Model name")); ui.text_edit_singleline(&mut self.label); });
                 if !self.family.is_empty() { ui.weak(format!("{} · {}", self.family, self.build)); }
-                ui.label(tr("Семейство и сборка должны поддерживаться установленным движком Strata."));
-                ui.horizontal(|ui| { ui.label(tr("Контекст, токенов")); ui.add(egui::DragValue::new(&mut self.context).range(1024..=1048576)); });
-                ui.checkbox(&mut self.mtp, tr("MTP · ускорение генерации"));
-                ui.checkbox(&mut self.vision, tr("Vision · анализ изображений"));
-                ui.label(tr("При включении Strata подготовит MTP и проектор Vision. Если функция недоступна, причина появится в журнале."));
-                egui::CollapsingHeader::new(tr("Семейство, сборка и папка данных")).default_open(self.family.is_empty() && !self.source.is_empty()).show(ui, |ui| {
+                ui.label(tr("The installed Strata engine must support this family and build."));
+                ui.horizontal(|ui| { ui.label(tr("Context, tokens")); ui.add(egui::DragValue::new(&mut self.context).range(1024..=1048576)); });
+                ui.checkbox(&mut self.mtp, tr("MTP · faster generation"));
+                ui.checkbox(&mut self.vision, tr("Vision · image analysis"));
+                ui.label(tr("When enabled, Strata prepares MTP and the Vision projector. Unavailable features are explained in the log."));
+                egui::CollapsingHeader::new(tr("Family, build and data folder")).default_open(self.family.is_empty() && !self.source.is_empty()).show(ui, |ui| {
                 for (label, value) in [("Семейство Strata", &mut self.family), ("Сборка Strata", &mut self.build)] {
                     ui.horizontal(|ui| { ui.label(tr(label)); ui.text_edit_singleline(value); });
                 }
-                ui.label(tr("Папка подготовленных данных"));
+                ui.label(tr("Prepared data folder"));
                 ui.horizontal(|ui| {
                     ui.text_edit_singleline(&mut self.data);
-                    if ui.button(tr("Выбрать папку…")).clicked() {
+                    if ui.button(tr("Choose folder…")).clicked() {
                         if let Some(p) = rfd::FileDialog::new().pick_folder() { self.data = p.display().to_string(); }
                     }
                 });
                 });
-                ui.label(tr("Подготовка может скачивать вспомогательные файлы и занимать дополнительное место. Исходные GGUF сохраняются."));
-                if blocked { ui.label(tr("Для подготовки выгрузите модель и дождитесь завершения задачи.")); }
-                if ui.add_enabled(!blocked && !self.preparing() && !self.build.is_empty() && !self.family.is_empty(), egui::Button::new(tr("Подготовить и добавить"))).clicked() { self.start(root, ctx); }
-                if ui.add_enabled(!blocked, egui::Button::new(tr("Добавить готовый профиль JSON…"))).clicked() {
+                ui.label(tr("Preparation may download helper files and require extra space. Original GGUF files are kept."));
+                if blocked { ui.label(tr("Unload the model and wait for the task to finish before preparing.")); }
+                if ui.add_enabled(!blocked && !self.preparing() && !self.build.is_empty() && !self.family.is_empty(), egui::Button::new(tr("Prepare and add"))).clicked() { self.start(root, ctx); }
+                if ui.add_enabled(!blocked, egui::Button::new(tr("Add prepared JSON profile…"))).clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
                         match import(root, &p) { Ok(key) => { self.selected_key = Some(key); changed = true; self.error = None; }, Err(e) => self.error = Some(e) }
                     }
                 }
             });
-            if self.rx.is_some() { ui.spinner(); ui.label(tr("Подготовка модели…")); }
-            if changed { ui.label(tr("Модель добавлена. Выберите её в списке и нажмите «Загрузить модель».")); }
+            if self.rx.is_some() { ui.spinner(); ui.label(tr("Preparing model…")); }
+            if changed { ui.label(tr("Model added. Select it in the list and click Load model.")); }
             if let Some(e) = &self.error { ui.colored_label(ui.visuals().error_fg_color, e); }
             egui::ScrollArea::vertical().max_height(220.0).stick_to_bottom(true).show(ui, |ui| { ui.monospace(&self.log); });
             ui.separator();
-            ui.strong(tr("Сохранённые профили"));
+            ui.strong(tr("Saved profiles"));
             for model in catalog(root) {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(&model.label).on_hover_text(&model.load_key);
                     ui.weak(format!("{}K{}{}",model.context/1024,if model.mtp{" · MTP"}else{""},if model.vision{" · Vision"}else{""}));
-                    if ui.add_enabled(!blocked && !self.preparing(),egui::Button::new(tr("Выбрать профиль"))).clicked() {
+                    if ui.add_enabled(!blocked && !self.preparing(),egui::Button::new(tr("Select profile"))).clicked() {
                         self.selected_key=Some(model.key.clone()); changed=true;
                     }
-                    if ui.add_enabled(!blocked && !self.preparing(), egui::Button::new(tr("Скрыть профиль"))).on_hover_text(tr("Файлы модели останутся на диске")).clicked() {
+                    if ui.add_enabled(!blocked && !self.preparing(), egui::Button::new(tr("Hide profile"))).on_hover_text(tr("Model files will stay on disk")).clicked() {
                         match set_hidden(&model,true) {Ok(())=>changed=true, Err(e)=>self.error=Some(e)}
                     }
-                    if ui.add_enabled(self.rx.is_none(), egui::Button::new(tr("Настроить MTP и Vision…"))).clicked() {
+                    if ui.add_enabled(self.rx.is_none(), egui::Button::new(tr("Configure MTP and Vision…"))).clicked() {
                         if let Err(e) = self.configure(&model) { self.error = Some(e); }
                     }
                 });
             }
-            ui.collapsing(tr("Скрытые профили"),|ui|{
+            ui.collapsing(tr("Hidden profiles"),|ui|{
                 for model in profiles(root,true) {
                     ui.horizontal_wrapped(|ui|{
                         ui.label(format!("{} · {}K{}{}",model.label,model.context/1024,if model.mtp{" · MTP"}else{""},if model.vision{" · Vision"}else{""}));
-                        if ui.add_enabled(!blocked && !self.preparing(),egui::Button::new(tr("Восстановить"))).clicked() {
+                        if ui.add_enabled(!blocked && !self.preparing(),egui::Button::new(tr("Restore"))).clicked() {
                             match set_hidden(&model,false) {Ok(())=>changed=true, Err(e)=>self.error=Some(e)}
                         }
                     });
@@ -347,14 +347,14 @@ impl Manager {
     }
     fn start(&mut self, root: &Path, ctx: &egui::Context) {
         if !Path::new(&self.source).is_file() || self.label.trim().is_empty() || self.data.trim().is_empty() || self.family.trim().is_empty() || self.build.trim().is_empty() {
-            self.error = Some(tr("Укажите файл GGUF, название, семейство, сборку и папку данных.").into()); return;
+            self.error = Some(tr("Specify the GGUF file, name, family, build and data folder.").into()); return;
         }
         if self.target.is_none() {
             for model in catalog(root) {
                 if model.context != self.context || model.mtp != self.mtp || model.vision != self.vision { continue; }
                 if let Ok(v) = read(Path::new(&model.load_key)) {
                     if v["custom_source"] == self.source && v["base_family"] == self.family && v["base_model"] == self.build {
-                        self.error = Some(format!("{} · {}",tr("Такой профиль уже существует"),model.label));
+                        self.error = Some(format!("{} · {}",tr("This profile already exists"),model.label));
                         return;
                     }
                 }
@@ -386,8 +386,8 @@ impl Manager {
                     let _ = tx.send(Event::Line(line)); ctx.request_repaint();
                 }
                 let status = child.wait().map_err(|e| e.to_string())?; let _ = reader.join();
-                if !status.success() { return Err(tr("Подготовка не завершена. Подробности в журнале.").into()); }
-                import_prepared(&root, Path::new(&config.ok_or(tr("Strata не вернула профиль модели"))? ), target.as_deref())
+                if !status.success() { return Err(tr("Preparation failed. See the log for details.").into()); }
+                import_prepared(&root, Path::new(&config.ok_or(tr("Strata did not return a model profile"))? ), target.as_deref())
             })();
             let _ = tx.send(Event::Done(result)); ctx.request_repaint();
         });

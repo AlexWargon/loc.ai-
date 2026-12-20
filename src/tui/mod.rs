@@ -95,7 +95,7 @@ fn console() -> Result<(), String> {
     // SAFETY: plain Win32 calls without pointers kept past the call.
     unsafe {
         if GetConsoleWindow().is_null() && AllocConsole() == 0 {
-            return Err("Не удалось открыть окно консоли для терминального режима.".into());
+            return Err("Could not open the console window for the terminal mode.".into());
         }
         SetConsoleOutputCP(65001);
         SetConsoleCP(65001);
@@ -184,7 +184,7 @@ fn apply_console_scale(base: i32, scale: f32) {
 fn apply_console_scale(_: i32, _: f32) {}
 
 fn setup() -> Result<Terminal<CrosstermBackend<io::Stdout>>, String> {
-    enable_raw_mode().map_err(|e| crate::lformat!("Терминал не перешёл в нужный режим: {}", "The terminal did not switch mode: {}", e))?;
+    enable_raw_mode().map_err(|e| crate::lformat!("The terminal did not switch mode: {}", e))?;
     let mut out = io::stdout();
     execute!(out, EnterAlternateScreen).map_err(|e| e.to_string())?;
     // Not every console has it; a paste then comes as typed keys.

@@ -12,7 +12,7 @@ pub(crate) fn subagent_context_switch(ui: &mut egui::Ui, strategy: &mut crate::s
     use crate::subagent::ContextStrategy::{Isolated, Shared};
     let mut changed = false;
     ui.add_enabled_ui(enabled, |ui| {
-        for (value, hint) in [(Shared, tr("Каждый шаг — отдельный чат суб-агента, но не больше 16 тыс. токенов: старые результаты инструментов сжимаются после 12 тыс. Кеш модели остаётся маленьким, это бережёт видеопамять.")), (Isolated, tr("Каждый шаг — новый чат суб-агента со всем контекстом модели и своей историей. Суб-агенты работают по очереди на одной модели; главному агенту возвращается только короткий итог шага."))] {
+        for (value, hint) in [(Shared, tr("Each step is a separate sub-agent chat, but at most 16k tokens: older tool output is clipped past 12k. The model's cache stays small, which saves video memory.")), (Isolated, tr("Each step is a new sub-agent chat with the model's whole context and a history of its own. Sub-agents run one after another on the one model; the main agent gets back only a short result of the step."))] {
             changed |= ui.selectable_value(strategy, value, value.word()).on_hover_text(hint).changed();
         }
     });
@@ -21,8 +21,8 @@ pub(crate) fn subagent_context_switch(ui: &mut egui::Ui, strategy: &mut crate::s
 
 /// The sub-agents' extra checks. True when it changed.
 pub(crate) fn subagent_checks_box(ui: &mut egui::Ui, checks: &mut bool, enabled: bool) -> bool {
-    ui.add_enabled(enabled, egui::Checkbox::new(checks, tr("Проверки")))
-        .on_hover_text(tr("Добавки к суб-агентам: тесты проекта до и после каждого шага (шаг, сломавший прошедший тест, не засчитывается), проверяющий результата по условию задачи, правила задачи в каждом шаге и заметки для следующих шагов. Работает дольше. Выключено: каждый суб-агент получает полное условие и свой шаг."))
+    ui.add_enabled(enabled, egui::Checkbox::new(checks, tr("Checks")))
+        .on_hover_text(tr("Extras for the sub-agents: the project's tests before and after every step (a step that breaks a passing test does not count), a reviewer of the result against the task, the task's rules in every step and notes for the later steps. Takes longer. Off: every sub-agent gets the whole task and its step."))
         .changed()
 }
 
@@ -214,7 +214,7 @@ fn seen_frame(ui: &mut egui::Ui, action: &Action) {
     ui.horizontal(|ui| {
         ui.add_space(26.0);
         ui.vertical(|ui| {
-            caption(ui, tr("Что видел агент").to_string(), colors.muted);
+            caption(ui, tr("What the agent saw").to_string(), colors.muted);
             let width = (ui.available_width() - 8.0).clamp(80.0, 560.0);
             ui.add(
                 egui::Image::new(&texture)
@@ -251,8 +251,8 @@ fn details(ui: &mut egui::Ui, action: &Action, n: usize, busy: bool, undo: &mut 
         "read_file" if action.state == State::Done => {
             if let Some((total, lines)) = read_lines(&action.result) {
                 let range = match (lines.first(), lines.last()) {
-                    (Some(a), Some(b)) => crate::lformat!("строки {}–{} из {}", "lines {}–{} of {}", a.0, b.0, total),
-                    _ => crate::lformat!("пусто", "empty"),
+                    (Some(a), Some(b)) => crate::lformat!("lines {}–{} of {}", a.0, b.0, total),
+                    _ => crate::lformat!("empty"),
                 };
                 let text = lines.iter().map(|(_, l)| *l).collect::<Vec<_>>().join("\n");
                 crate::code::panel(
@@ -304,11 +304,11 @@ fn details(ui: &mut egui::Ui, action: &Action, n: usize, busy: bool, undo: &mut 
             caption(ui, short.to_string(), if action.state == State::Failed { colors.danger } else { colors.muted });
         } else {
             let title = match action.tool.as_str() {
-                "find_symbol" | "search_files" => tr("результаты поиска"),
-                "list_files" => tr("файлы"),
-                "file_outline" => tr("структура"),
-                "read_skill" => tr("навык"),
-                _ => tr("результат"),
+                "find_symbol" | "search_files" => tr("search results"),
+                "list_files" => tr("files"),
+                "file_outline" => tr("outline"),
+                "read_skill" => tr("skill"),
+                _ => tr("result"),
             };
             let color = if action.state == State::Failed { colors.danger } else { colors.text };
             crate::code::panel(ui, id.with("result"), title, |_| {}, Some(&action.result), Some(280.0), plain(&action.result, color, size));
@@ -317,7 +317,7 @@ fn details(ui: &mut egui::Ui, action: &Action, n: usize, busy: bool, undo: &mut 
     if !busy
         && action.tool == "edit_file"
         && action.state == State::Done
-        && ui.button(tr("Отменить правку")).clicked()
+        && ui.button(tr("Undo edit")).clicked()
     {
         *undo = Some(n);
     }
@@ -346,10 +346,10 @@ impl Phase {
 
     fn heading(self) -> (Glyph, &'static str) {
         match self {
-            Self::Explore => (Glyph::Search, tr("Изучение проекта")),
-            Self::Edit => (Glyph::Edit, tr("Изменение кода")),
-            Self::Verify => (Glyph::Check, tr("Проверки")),
-            Self::Command => (Glyph::Terminal, tr("Команды")),
+            Self::Explore => (Glyph::Search, tr("Exploring the project")),
+            Self::Edit => (Glyph::Edit, tr("Editing code")),
+            Self::Verify => (Glyph::Check, tr("Checks")),
+            Self::Command => (Glyph::Terminal, tr("Commands")),
         }
     }
 }
@@ -376,11 +376,11 @@ fn summary(phase: Phase, group: &[Action]) -> String {
             }
         }
         let mut parts = Vec::new();
-        if !files.is_empty() { parts.push(crate::lformat!("Файлов: {}", "Files: {}", files.len())); }
-        if searches > 0 { parts.push(crate::lformat!("Поисков: {searches}", "Searches: {searches}")); }
+        if !files.is_empty() { parts.push(crate::lformat!("Files: {}", files.len())); }
+        if searches > 0 { parts.push(crate::lformat!("Searches: {}", searches)); }
         if !parts.is_empty() { return parts.join(" · "); }
     }
-    crate::lformat!("Шагов: {}", "Steps: {}", group.len())
+    crate::lformat!("Steps: {}", group.len())
 }
 
 fn end_labels(ui: &mut egui::Ui, seconds: Option<f64>, state: Option<(&str, egui::Color32)>) {
@@ -389,8 +389,8 @@ fn end_labels(ui: &mut egui::Ui, seconds: Option<f64>, state: Option<(&str, egui
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.add_space(8.);
         if let Some(s) = seconds.filter(|_| ui.available_width() > 62.) {
-            let text = if s < 0.01 {crate::lformat!("{:.1} мс","{:.1} ms",s*1000.0)}
-                else {crate::lformat!("{s:.2} с","{s:.2} s")};
+            let text = if s < 0.01 {crate::lformat!("{:.1} ms",s*1000.0)}
+                else {crate::lformat!("{0:.2} s", s)};
             ui.label(RichText::new(text).size(theme::size::CAPTION).color(muted));
             ui.add_space(8.);
         }
@@ -480,11 +480,11 @@ fn step(ui: &mut egui::Ui, action: &Action, n: usize, busy: bool, undo: &mut Opt
 pub fn subagent_state(status: crate::model::SubStatus, colors: &theme::Palette) -> (&'static str, egui::Color32, &'static str) {
     use crate::model::SubStatus::*;
     match status {
-        Running => ("▶", colors.accent, tr("работает")),
-        Done => ("✓", colors.green, tr("готово")),
-        Failed => ("✗", colors.danger, tr("не удалось")),
-        Blocked => ("⛔", colors.danger, tr("заблокирован")),
-        Stopped => ("■", colors.muted, tr("остановлен")),
+        Running => ("▶", colors.accent, tr("running")),
+        Done => ("✓", colors.green, tr("done")),
+        Failed => ("✗", colors.danger, tr("failed")),
+        Blocked => ("⛔", colors.danger, tr("blocked")),
+        Stopped => ("■", colors.muted, tr("stopped")),
     }
 }
 /// A sub-agent's run as one card in the answer: its step, state and turns.
@@ -503,20 +503,20 @@ pub fn subagent_card(ui: &mut egui::Ui, sub: &crate::model::SubAgent, actions: u
             ui.set_width(ui.available_width().min(640.0));
             ui.horizontal(|ui| {
                 ui.label(RichText::new(mark).color(color));
-                ui.label(RichText::new(crate::lformat!("Суб-агент · шаг {} из {}", "Sub-agent · step {} of {}", sub.step, sub.steps)).strong().color(colors.text));
+                ui.label(RichText::new(crate::lformat!("Sub-agent · step {} of {}", sub.step, sub.steps)).strong().color(colors.text));
                 if sub.attempt > 1 {
-                    ui.label(RichText::new(crate::lformat!("попытка {}", "attempt {}", sub.attempt)).size(theme::size::SMALL).color(colors.muted));
+                    ui.label(RichText::new(crate::lformat!("attempt {}", sub.attempt)).size(theme::size::SMALL).color(colors.muted));
                 }
                 ui.label(RichText::new(word).size(theme::size::SMALL).color(color));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    open = ui.button(tr("Открыть чат ›")).on_hover_text(tr("Переписка этого суб-агента: задание шага, его размышления, действия и отчёт")).clicked();
+                    open = ui.button(tr("Open chat ›")).on_hover_text(tr("This sub-agent's conversation: the step it got, its thinking, actions and report")).clicked();
                 });
             });
             ui.add(egui::Label::new(RichText::new(&sub.goal).color(colors.text)).truncate());
-            let mut details = crate::lformat!("ход {} из {} · действий: {}", "turn {} of {} · actions: {}", sub.turn, sub.max_turns, actions);
+            let mut details = crate::lformat!("turn {} of {} · actions: {}", sub.turn, sub.max_turns, actions);
             if !sub.tokens.is_empty() {
                 let t = sub.tokens;
-                details.push_str(&crate::lformat!(" · контекст {} · написано {}", " · context {} · wrote {}", crate::ui::compact_tokens(t.context), crate::ui::compact_tokens(t.output)));
+                details.push_str(&crate::lformat!(" · context {} · wrote {}", crate::ui::compact_tokens(t.context), crate::ui::compact_tokens(t.output)));
             }
             if !running {
                 if let Some(line) = sub.summary.lines().map(str::trim).find(|l| !l.is_empty()) {
@@ -658,13 +658,13 @@ mod step_tests {
         let (closed, _) = frame(None);
         assert!(closed.contains_key("test error"));
         assert!(!closed.contains_key("c.rs"));
-        frame(Some(closed[tr("Изменение кода")]));
+        frame(Some(closed["Editing code"]));
         let (open, _) = frame(None);
         assert!(open.contains_key("b.rs") && open.contains_key("c.rs"));
         // Both edits have the same label. The last rendered one is c.rs.
-        frame(Some(open[tr("Редактирует файл")]));
+        frame(Some(open["Editing file"]));
         let (details, _) = frame(None);
-        let (_, undo) = frame(Some(details[tr("Отменить правку")]));
+        let (_, undo) = frame(Some(details["Undo edit"]));
         assert_eq!(undo, Some(2));
     }
 
@@ -747,14 +747,14 @@ mod step_tests {
         };
         frame(None);
         let closed = frame(None);
-        assert!(closed.contains_key(tr("Снимает окно приложения")));
+        assert!(closed.contains_key("Capturing application window"));
         // Visible right away, without opening the step.
-        assert!(closed.contains_key(tr("Что видел агент")));
+        assert!(closed.contains_key(tr("What the agent saw")));
         assert!(ctx.tex_manager().read().allocated().any(|(_, meta)| meta.name.starts_with("agent-frame-")),
             "the frame texture must stay alive while it is shown");
-        frame(Some(closed[tr("Снимает окно приложения")]));
+        frame(Some(closed["Capturing application window"]));
         let open = frame(None);
-        assert!(open.contains_key(tr("Что видел агент")));
+        assert!(open.contains_key(tr("What the agent saw")));
     }
 }
 impl App {
@@ -764,25 +764,25 @@ impl App {
         let mut changed = false;
         let mut pick = false;
         let enabled = self.store.chats[i].agent.enabled;
-        let label = if enabled {tr("Агент")} else {tr("Чат")};
+        let label = if enabled {tr("Agent")} else {tr("Chat")};
         let trigger = ui.add_enabled(!self.busy, egui::Button::new(format!("{label}  ▾"))
             .min_size(egui::vec2(74.0,38.0)).corner_radius(9)
             .stroke(egui::Stroke::new(1.0,if enabled {colors.accent} else {colors.line}))
-            .fill(colors.surface)).on_hover_text(tr("Параметры агента"));
+            .fill(colors.surface)).on_hover_text(tr("Agent settings"));
         egui::Popup::menu(&trigger).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             ui.set_min_width(210.0);
             ui.add_enabled_ui(!self.busy, |ui| {
                 ui.horizontal(|ui| {
-                    changed |= ui.selectable_value(&mut self.store.chats[i].agent.enabled,false,tr("Чат")).changed();
-                    changed |= ui.selectable_value(&mut self.store.chats[i].agent.enabled,true,tr("Агент")).changed();
+                    changed |= ui.selectable_value(&mut self.store.chats[i].agent.enabled,false,tr("Chat")).changed();
+                    changed |= ui.selectable_value(&mut self.store.chats[i].agent.enabled,true,tr("Agent")).changed();
                 });
                 if self.store.chats[i].agent.enabled {
                     ui.separator();
-                    if ui.button(tr("Выбрать проект…")).clicked() {pick=true;ui.close();}
+                    if ui.button(tr("Choose project…")).clicked() {pick=true;ui.close();}
                     changed |= ui
                         .checkbox(
                             &mut self.store.chats[i].agent.read_only,
-                            tr("Только чтение"),
+                            tr("Read only"),
                         )
                         .changed();
                     let read_only = self.store.chats[i].agent.read_only;
@@ -791,35 +791,35 @@ impl App {
                             !read_only,
                             egui::Checkbox::new(
                                 &mut self.store.chats[i].agent.auto_approve,
-                                tr("Без подтверждений"),
+                                tr("Don't ask"),
                             ),
                         )
-                        .on_hover_text(tr("Агент правит файлы и запускает команды, не спрашивая каждый раз. Удаление файлов, сеть, изменения истории git и системы всё равно требуют подтверждения. Правки можно отменить, результат команд — нет."))
+                        .on_hover_text(tr("The agent edits files and runs commands without asking each time. Deleting files, network access, git history and system changes still ask. Edits can be undone; command effects cannot."))
                         .changed();
                     changed |= ui
                         .add_enabled(
                             !read_only,
-                            egui::Checkbox::new(&mut self.store.chats[i].agent.plan_first, tr("Сначала план")),
+                            egui::Checkbox::new(&mut self.store.chats[i].agent.plan_first, tr("Plan first")),
                         )
-                        .on_hover_text(tr("Агент сначала только читает проект и предлагает план: какие файлы и что менять. Работу он начнёт после кнопки «Выполнить план»; можно попросить поправить план."))
+                        .on_hover_text(tr("The agent first only reads the project and proposes a plan: which files and what to change. It starts working after you press Carry out the plan; you can ask it to revise the plan."))
                         .changed();
                     changed |= ui
                         .checkbox(
                             &mut self.store.chats[i].agent.long_run,
-                            tr("Долгая работа (эксперимент)"),
+                            tr("Long run (experimental)"),
                         )
-                        .on_hover_text(tr("Агент работает до 300 действий вместо 40. Когда контекст заполняется, он пишет себе сводку прогресса и продолжает с чистого листа. Подробности из начала работы при этом теряются. Остановить можно кнопкой «Стоп»."))
+                        .on_hover_text(tr("The agent works for up to 300 actions instead of 40. When the context fills up, it writes itself a progress note and continues from a clean slate; details from earlier in the run are lost. Use Stop to end it."))
                         .changed();
                     changed |= ui
                         .add_enabled(
                             !read_only,
-                            egui::Checkbox::new(&mut self.store.chats[i].agent.subagents, tr("Суб-агенты (эксперимент)")),
+                            egui::Checkbox::new(&mut self.store.chats[i].agent.subagents, tr("Sub-agents (experimental)")),
                         )
-                        .on_hover_text(tr("Планировщик делит задачу на 3–7 проверяемых шагов, и каждый шаг делает отдельный суб-агент в своём чистом чате, не больше 10 ходов. Контекст суб-агента: Shared — до 16 тыс. токенов, Isolated — весь контекст модели. Перед каждым шагом делается снимок проекта; неудачный шаг откатывается и повторяется с описанием ошибки. Повторы одного и того же действия блокируются. В ответе остаётся только итоговый отчёт по шагам."))
+                        .on_hover_text(tr("A planner splits the task into 3–7 checkable steps, and each step is done by a separate sub-agent in a clean chat of its own, at most 10 turns. Sub-agent context: Shared — up to 16k tokens, Isolated — the model's whole context. The project is snapshotted before every step; a failed step is rolled back and retried with a description of the error. Repeating the same action is blocked. Only the final step-by-step report stays in the reply."))
                         .changed();
                     if self.store.chats[i].agent.subagents {
                         ui.horizontal(|ui| {
-                            ui.label(tr("Контекст суб-агента:"));
+                            ui.label(tr("Sub-agent context:"));
                             changed |= subagent_context_switch(ui, &mut self.store.chats[i].agent.subagent_context, !read_only);
                         });
                         changed |= subagent_checks_box(ui, &mut self.store.chats[i].agent.subagent_checks, !read_only);
@@ -831,7 +831,7 @@ impl App {
         if changed { self.persist(); }
     }
     pub(super) fn choose_agent_project(&mut self) {
-        if let Some(folder) = rfd::FileDialog::new().set_title(tr("Выберите папку проекта")).pick_folder() {
+        if let Some(folder) = rfd::FileDialog::new().set_title(tr("Select project folder")).pick_folder() {
             let i = self.index();
             self.store.chats[i].agent.project = folder.to_string_lossy().into();
             self.persist();
@@ -846,27 +846,27 @@ impl App {
         let mut decision = None;
         let mut stop = false;
         let mut open = true;
-        egui::Window::new(tr("Подтвердить действие")).id(egui::Id::new("agent-confirmation")).open(&mut open).collapsible(false).default_width(700.0).resizable(true).show(ctx,|ui|{
+        egui::Window::new(tr("Review action")).id(egui::Id::new("agent-confirmation")).open(&mut open).collapsible(false).default_width(700.0).resizable(true).show(ctx,|ui|{
             ui.label(RichText::new(tr(action.label())).strong());
             ui.label(RichText::new(&action.project).size(theme::size::CAPTION));
             if action.tool=="edit_file" {
-                ui.label(tr("Изменения будут записаны только после подтверждения."));
+                ui.label(tr("Changes will be written only after you approve them."));
                 let p=theme::current(ui.ctx());
                 let change=crate::agent_changes::of_action(&action);
                 let (added,removed)=(change.added,change.removed);
                 crate::code::panel(ui,egui::Id::new(("approval-diff",request,action.id)),action.arguments["path"].as_str().unwrap_or(""),|ui|crate::agent_changes::counts(ui,added,removed,&p),None,Some(420.0),crate::agent_changes::diff_job(&change,&p,theme::size::SMALL));
             }else{
-                ui.label(tr("Команда выполняется с правами пользователя; папка проекта — рабочая директория."));
+                ui.label(tr("The command runs with your user permissions; the project folder is its working directory."));
                 if action.tool == "run_and_capture" {
-                    ui.label(tr("После запуска loc.ai передаст один снимок окна этой команды модели Vision и остановит тестовый процесс. Снимок также показывается в карточке шага."));
+                    ui.label(tr("After launch, loc.ai will send one frame of this command’s window to the Vision model and stop the test process. The frame is also shown in the step card."));
                 }
                 code(ui,action.arguments["command"].as_str().unwrap_or(""),("approval-command",request,action.id));
             }
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
-                if ui.button(if action.tool=="edit_file"{tr("Применить")}else{tr("Выполнить")}).clicked(){decision=Some(true);}
-                if ui.button(tr("Отклонить")).clicked(){decision=Some(false);}
-                if ui.button(tr("Остановить агента")).clicked(){stop=true;}
+                if ui.button(if action.tool=="edit_file"{tr("Apply")}else{tr("Run")}).clicked(){decision=Some(true);}
+                if ui.button(tr("Deny")).clicked(){decision=Some(false);}
+                if ui.button(tr("Stop agent")).clicked(){stop=true;}
             });
         });
         if !open {
@@ -901,8 +901,8 @@ impl App {
                     SnapshotAction::UndoRestore => None,
                 };
                 self.status = match action {
-                    SnapshotAction::Restore => crate::lformat!("Проект возвращён к состоянию до задачи, файлов: {}", "Project put back as before the task, files: {}", count),
-                    SnapshotAction::UndoRestore => crate::lformat!("Возврат отменён, файлов: {}", "Return undone, files: {}", count),
+                    SnapshotAction::Restore => crate::lformat!("Project put back as before the task, files: {}", count),
+                    SnapshotAction::UndoRestore => crate::lformat!("Return undone, files: {}", count),
                 };
                 self.persist();
             }
@@ -962,9 +962,7 @@ impl App {
         for a in order {
             let change = self.store.chats[i].messages[message].agent_actions[a].clone();
             if let Err(error) = crate::agent_tools::undo(&change) {
-                self.error = Some(crate::lformat!(
-                    "Не удалось откатить {}: {} Откачено правок: {}.",
-                    "Could not revert {}: {} Edits reverted: {}.",
+                self.error = Some(crate::lformat!("Could not revert {}: {} Edits reverted: {}.",
                     change.arguments["path"].as_str().unwrap_or("?"),
                     error,
                     reverted.len()
@@ -1135,7 +1133,7 @@ mod tests {
             .iter()
             .find_map(|entry| {
                 if let egui::Shape::Text(t) = &entry.shape {
-                    if t.galley.job.text == "Применить" {
+                    if t.galley.job.text == tr("Apply") {
                         Some(t.pos + t.galley.rect.size() / 2.0)
                     } else {
                         None

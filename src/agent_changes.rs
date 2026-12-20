@@ -138,7 +138,7 @@ pub fn diff_job(change: &FileChange, p: &theme::Palette, size: f32) -> LayoutJob
         }
         gap = false;
         if shown >= 400 {
-            job.append(&format!("  … {}\n", tr("ещё строки скрыты")), 0.0, TextFormat::simple(font.clone(), p.muted));
+            job.append(&format!("  … {}\n", tr("more lines hidden")), 0.0, TextFormat::simple(font.clone(), p.muted));
             break;
         }
         let (mark, color, bg) = match kind {
@@ -195,7 +195,7 @@ pub fn panel(ui: &mut egui::Ui, id: egui::Id, actions: &[Action], busy: bool) ->
         .show(ui, |ui| {
             ui.set_width(ui.available_width().min(760.0));
             ui.horizontal(|ui| {
-                ui.label(RichText::new(crate::lformat!("Изменено файлов: {}", "Files changed: {}", files.len())).size(theme::size::SMALL).color(p.text));
+                ui.label(RichText::new(crate::lformat!("Files changed: {}", files.len())).size(theme::size::SMALL).color(p.text));
                 counts(ui, added, removed, &p);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if busy {
@@ -204,12 +204,12 @@ pub fn panel(ui: &mut egui::Ui, id: egui::Id, actions: &[Action], busy: bool) ->
                     let confirm_id = id.with("confirm-revert");
                     let now = ui.ctx().input(|i| i.time);
                     let armed = ui.ctx().data(|d| d.get_temp::<f64>(confirm_id)).is_some_and(|t| now - t < 4.0);
-                    let label = if armed { tr("Точно откатить?") } else { tr("Откатить всё") };
+                    let label = if armed { tr("Revert for sure?") } else { tr("Revert all") };
                     let button = egui::Button::new(RichText::new(label).size(theme::size::SMALL).color(p.danger))
                         .fill(if armed { p.danger.gamma_multiply(0.14) } else { Color32::TRANSPARENT })
                         .stroke(egui::Stroke::new(1.0, p.danger.gamma_multiply(0.5)))
                         .corner_radius(7);
-                    let response = ui.add(button).on_hover_text(tr("Вернуть все файлы к виду до этого ответа. Нажмите ещё раз для подтверждения."));
+                    let response = ui.add(button).on_hover_text(tr("Return all files to how they were before this answer. Click again to confirm."));
                     if response.clicked() {
                         if armed {
                             revert = true;
@@ -229,7 +229,7 @@ pub fn panel(ui: &mut egui::Ui, id: egui::Id, actions: &[Action], busy: bool) ->
                         let name = std::path::Path::new(&file.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file.path.clone());
                         ui.label(RichText::new(name).font(FontId::monospace(theme::size::SMALL)).color(p.text)).on_hover_text(&file.path);
                         if file.before.is_none() {
-                            ui.label(RichText::new(tr("новый")).size(theme::size::CAPTION).color(p.green));
+                            ui.label(RichText::new(tr("new")).size(theme::size::CAPTION).color(p.green));
                         }
                         counts(ui, file.added, file.removed, &p);
                     })
@@ -338,13 +338,13 @@ pub fn learned(ui: &mut egui::Ui, id: egui::Id, items: &[crate::memory::Learned]
             .show(ui, |ui| {
                 ui.set_width(ui.available_width().min(760.0));
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr("Агент предлагает запомнить")).size(theme::size::SMALL).color(p.text));
+                    ui.label(RichText::new(tr("The agent proposes to remember")).size(theme::size::SMALL).color(p.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if waiting > 1 {
-                            if small_button(ui, tr("Отклонить всё"), p.muted).clicked() {
+                            if small_button(ui, tr("Reject all"), p.muted).clicked() {
                                 action = Some(LearnAction::RejectAll);
                             }
-                            if small_button(ui, tr("Сохранить всё"), p.accent).clicked() {
+                            if small_button(ui, tr("Save all"), p.accent).clicked() {
                                 action = Some(LearnAction::SaveAll);
                             }
                         }
@@ -355,7 +355,7 @@ pub fn learned(ui: &mut egui::Ui, id: egui::Id, items: &[crate::memory::Learned]
                 }
             });
     } else if saved > 0 {
-        let title = crate::lformat!("Запомнено из этого решения: {}", "Learned from this solution: {}", saved);
+        let title = crate::lformat!("Learned from this solution: {}", saved);
         egui::CollapsingHeader::new(RichText::new(title).size(theme::size::SMALL).color(p.muted))
             .id_salt(id)
             .default_open(false)
@@ -381,28 +381,28 @@ fn learned_rows(ui: &mut egui::Ui, items: &[crate::memory::Learned], p: &theme::
     for (n, item) in items.iter().enumerate().filter(|(_, l)| l.status != Status::Rejected) {
         ui.add_space(4.0);
         ui.separator();
-        let place = if item.project { tr("проект") } else { tr("общее") };
+        let place = if item.project { tr("project") } else { tr("general") };
         let kind = match (&item.item, item.update) {
-            (Item::Lesson(_), _) => tr("урок"),
-            (Item::Skill(_), false) => tr("навык"),
-            (Item::Skill(_), true) => tr("исправление навыка"),
+            (Item::Lesson(_), _) => tr("lesson"),
+            (Item::Skill(_), false) => tr("skill"),
+            (Item::Skill(_), true) => tr("skill fix"),
         };
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{place} · {kind}")).size(theme::size::SMALL).color(p.accent));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match item.status {
                 Status::Proposed => {
-                    if small_button(ui, tr("Отклонить"), p.muted).clicked() {
+                    if small_button(ui, tr("Deny"), p.muted).clicked() {
                         action = Some(LearnAction::Reject(n));
                     }
-                    if small_button(ui, tr("Сохранить"), p.accent).clicked() {
+                    if small_button(ui, tr("Save"), p.accent).clicked() {
                         action = Some(LearnAction::Save(n));
                     }
                 }
                 _ => {
-                    if ui.link(RichText::new(tr("Открыть")).size(theme::size::SMALL)).on_hover_text(tr("Открыть файл: его можно править и удалять")).clicked() {
+                    if ui.link(RichText::new(tr("Open")).size(theme::size::SMALL)).on_hover_text(tr("Open the file: you can edit or delete it")).clicked() {
                         action = Some(LearnAction::Open(n));
                     }
-                    ui.label(RichText::new(tr("сохранено")).size(theme::size::SMALL).color(p.muted));
+                    ui.label(RichText::new(tr("saved")).size(theme::size::SMALL).color(p.muted));
                 }
             });
         });
@@ -413,7 +413,7 @@ fn learned_rows(ui: &mut egui::Ui, items: &[crate::memory::Learned], p: &theme::
             Item::Skill(skill) => {
                 ui.add(egui::Label::new(RichText::new(&skill.title).size(theme::size::SMALL).strong().color(p.text)).wrap());
                 if !skill.when.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(crate::lformat!("Когда: {}", "When: {}", skill.when)).size(theme::size::SMALL).color(p.muted)).wrap());
+                    ui.add(egui::Label::new(RichText::new(crate::lformat!("When: {}", skill.when)).size(theme::size::SMALL).color(p.muted)).wrap());
                 }
                 for (k, step) in skill.steps.iter().enumerate() {
                     ui.add(egui::Label::new(RichText::new(format!("{}. {step}", k + 1)).size(theme::size::SMALL).color(p.text)).wrap());
@@ -439,8 +439,8 @@ pub fn snapshot_row(ui: &mut egui::Ui, id: egui::Id, restored: bool) -> Option<S
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         if restored {
-            ui.label(RichText::new(tr("Проект возвращён к состоянию до задачи.")).size(theme::size::SMALL).color(p.muted));
-            if small_button(ui, tr("Отменить возврат"), p.accent).clicked() {
+            ui.label(RichText::new(tr("The project is back as it was before the task.")).size(theme::size::SMALL).color(p.muted));
+            if small_button(ui, tr("Undo the return"), p.accent).clicked() {
                 action = Some(SnapshotAction::UndoRestore);
             }
             return;
@@ -448,9 +448,9 @@ pub fn snapshot_row(ui: &mut egui::Ui, id: egui::Id, restored: bool) -> Option<S
         let confirm_id = id.with("confirm-restore");
         let now = ui.ctx().input(|i| i.time);
         let armed = ui.ctx().data(|d| d.get_temp::<f64>(confirm_id)).is_some_and(|t| now - t < 5.0);
-        let label = if armed { tr("Точно вернуть?") } else { tr("Вернуть проект как до задачи") };
+        let label = if armed { tr("Put it back?") } else { tr("Put the project back as before the task") };
         let button = small_button(ui, label, if armed { p.danger } else { p.muted })
-            .on_hover_text(tr("Всё в папке проекта станет как перед этой задачей: правки, новые файлы, результаты команд. Отменятся и более поздние изменения, ваши тоже; вернуть их можно кнопкой «Отменить возврат». Файлы из .gitignore не трогаются."));
+            .on_hover_text(tr("Everything in the project folder becomes as it was before this task: edits, new files, what commands changed. Later changes are undone too, yours included; «Undo the return» brings them back. Files in .gitignore are left alone."));
         if button.clicked() {
             if armed {
                 ui.ctx().data_mut(|d| d.remove::<f64>(confirm_id));
@@ -460,7 +460,7 @@ pub fn snapshot_row(ui: &mut egui::Ui, id: egui::Id, restored: bool) -> Option<S
             }
         }
         if armed {
-            ui.label(RichText::new(tr("Отменятся и все более поздние изменения в папке проекта")).size(theme::size::SMALL).color(p.danger));
+            ui.label(RichText::new(tr("All later changes in the project folder are undone too")).size(theme::size::SMALL).color(p.danger));
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         }
     });

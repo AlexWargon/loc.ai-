@@ -69,9 +69,7 @@ pub(crate) fn gauge(
 /// Plain-text version of the breakdown for the header gauge's tooltip.
 pub(crate) fn context_summary(b: &crate::context::Breakdown, p: &theme::Palette) -> String {
     let total = b.context.max(1) as f32;
-    let mut lines = vec![lformat!(
-        "Контекст: ≈{} из {} токенов ({:.0}%)",
-        "Context: ≈{} of {} tokens ({:.0}%)",
+    let mut lines = vec![crate::lformat!("Context: ≈{} of {} tokens ({:.0}%)",
         compact_tokens(b.used()),
         compact_tokens(b.context),
         b.used() as f32 / total * 100.0
@@ -80,7 +78,7 @@ pub(crate) fn context_summary(b: &crate::context::Breakdown, p: &theme::Palette)
         lines.push(format!("  {label}: {}", compact_tokens(tokens)));
     }
     if b.omitted > 0 {
-        lines.push(lformat!("Не вошли: {} старых сообщений", "Left out: {} older messages", b.omitted));
+        lines.push(crate::lformat!("Left out: {} older messages", b.omitted));
     }
     lines.join("\n")
 }
@@ -179,18 +177,16 @@ impl App {
         let colors = theme::current(ctx);
         let minutes = built.elapsed().map(|d| d.as_secs() / 60).unwrap_or(0);
         let tip = if self.busy {
-            tr("Дождитесь конца ответа, затем обновите.").to_string()
+            tr("Wait for the reply to finish, then update.").to_string()
         } else {
-            lformat!(
-                "Есть новая сборка loc.ai (собрана {} мин назад). Приложение перезапустится, чаты и загруженная модель сохранятся. Текущая версия уйдёт в папку desktop\\versions: закоммиченные версии хранятся всегда, промежуточные — 30 последних.",
-                "A new loc.ai build is ready (built {} min ago). The app restarts; chats and the loaded model are kept. The current version moves to desktop\\versions: committed versions are kept for good, work-in-progress ones the last 30.",
+            crate::lformat!("A new loc.ai build is ready (built {} min ago). The app restarts; chats and the loaded model are kept. The current version moves to desktop\\versions: committed versions are kept for good, work-in-progress ones the last 30.",
                 minutes
             )
         };
-        let button = egui::Button::new(RichText::new(tr("Обновить")).size(theme::size::SMALL).color(colors.bg))
+        let button = egui::Button::new(RichText::new(tr("Update")).size(theme::size::SMALL).color(colors.bg))
             .fill(colors.accent)
             .min_size(egui::vec2(0.0, 27.0));
-        if ui.add_enabled(!self.busy, button).on_hover_text(tip).on_disabled_hover_text(tr("Дождитесь конца ответа, затем обновите.")).clicked() {
+        if ui.add_enabled(!self.busy, button).on_hover_text(tip).on_disabled_hover_text(tr("Wait for the reply to finish, then update.")).clicked() {
             self.persist();
             let exe = std::env::current_exe().unwrap_or_default();
             match crate::update::install_and_restart(&exe, &crate::update::build_path(&self.root)) {
@@ -206,7 +202,7 @@ impl App {
     /// this window closes; the model stays loaded, as after an update.
     pub(crate) fn open_text_mode(&mut self, ctx: &egui::Context) {
         if self.busy {
-            self.error = Some(tr("Дождитесь конца ответа, затем переходите в терминальный режим.").into());
+            self.error = Some(tr("Wait for the answer to finish, then switch to text mode.").into());
             return;
         }
         self.store.last_mode = crate::model::Mode::Tui;
@@ -234,7 +230,7 @@ impl App {
             |ui| {
                 ui.set_min_height(42.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(RichText::new(tr("Скорость")).font(theme::figures(theme::size::CAPTION)).color(colors.muted));
+                ui.label(RichText::new(tr("Speed")).font(theme::figures(theme::size::CAPTION)).color(colors.muted));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     ui.label(
@@ -242,15 +238,15 @@ impl App {
                             .font(theme::figures(theme::size::TITLE))
                             .color(if self.busy { colors.accent } else { colors.text }),
                     );
-                    ui.label(RichText::new(tr("т/с")).font(theme::figures(theme::size::CAPTION)).color(colors.muted));
+                    ui.label(RichText::new(tr("t/s")).font(theme::figures(theme::size::CAPTION)).color(colors.muted));
                 });
             },
         );
         ui.interact(inner.response.rect, ui.id().with("gauge-speed"), egui::Sense::hover())
             .on_hover_text(if self.busy {
-                tr("Скорость генерации текущего ответа, токенов в секунду")
+                tr("Generation speed of the current reply, tokens per second")
             } else {
-                tr("Скорость генерации последнего ответа, токенов в секунду")
+                tr("Generation speed of the last reply, tokens per second")
             });
         if count < 1 {
             return;
@@ -260,16 +256,14 @@ impl App {
         gauge(
             ui,
             width,
-            tr("Контекст"),
+            tr("Context"),
             fraction.filter(|_| tokens > 0),
             usage_color(fraction.unwrap_or(0.0), &colors, danger),
             &format!("{} / {}", compact_tokens(tokens), compact_tokens(self.context)),
             &format!(
                 "{}\n\n{}",
                 context_summary(&self.context_breakdown(ui.ctx()), &colors),
-                lformat!(
-                    "Последний запрос по данным сервера: {} из {} токенов ({:.0}%).",
-                    "Last request as reported by the server: {} of {} tokens ({:.0}%).",
+                crate::lformat!("Last request as reported by the server: {} of {} tokens ({:.0}%).",
                     tokens,
                     self.context,
                     fraction.unwrap_or(0.0) * 100.0
@@ -287,11 +281,11 @@ impl App {
         gauge(
             ui,
             width,
-            tr("ОЗУ"),
+            tr("RAM"),
             ram.map(|(u, t)| (u / t) as f32),
             usage_color(ram.map_or(0.0, |(u, t)| (u / t) as f32), &colors, danger),
-            &ram.map_or("—".into(), |(u, t)| lformat!("{u:.1} / {t:.0} ГиБ", "{u:.1} / {t:.0} GiB")),
-            tr("Общая загрузка оперативной памяти компьютера. Обновление раз в 3 с."),
+            &ram.map_or("—".into(), |(u, t)| crate::lformat!("{0:.1} / {1:.0} GiB", u, t)),
+            tr("Total RAM use on this computer. Updates every 3 s."),
         );
         if count < 3 {
             return;
@@ -303,8 +297,8 @@ impl App {
             "VRAM",
             vram.map(|(u, t)| (u / t) as f32),
             vram.map_or(colors.green, |(u, t)| vram_color(u, t, &colors, danger)),
-            &vram.map_or("—".into(), |(u, t)| lformat!("{u:.1} / {t:.0} ГиБ", "{u:.1} / {t:.0} GiB")),
-            tr("Загрузка видеопамяти. Strata намеренно занимает почти всю карту; если свободно меньше 1 ГиБ, Windows может начать выгружать видеопамять и генерация замедлится."),
+            &vram.map_or("—".into(), |(u, t)| crate::lformat!("{0:.1} / {1:.0} GiB", u, t)),
+            tr("Video memory use. Strata fills most of the card on purpose; with less than 1 GiB free, Windows may start paging video memory and generation slows down."),
         );
     }
     pub(crate) fn header(&mut self, ctx: &egui::Context) {
@@ -319,7 +313,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.set_min_height(42.0);
                     let folder = std::path::Path::new(&self.store.chats[self.index()].agent.project)
-                        .file_name().and_then(|name|name.to_str()).unwrap_or(tr("Разговоры"));
+                        .file_name().and_then(|name|name.to_str()).unwrap_or(tr("Chats"));
                     crate::icons::Glyph::Folder.show(ui, colors.accent);
                     if ui.available_width() > 420.0 {
                         ui.scope(|ui| {
@@ -346,14 +340,14 @@ impl App {
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        if header_icon(ui, HeaderIcon::Search, tr("Поиск в открытом чате · Ctrl+F")).clicked() {
+                        if header_icon(ui, HeaderIcon::Search, tr("Search this chat · Ctrl+F")).clicked() {
                             self.find.open = true;
                             self.find.focus = true;
                         }
-                        if header_icon(ui, HeaderIcon::Terminal, tr("Терминальный режим: loc.ai откроется в окне консоли с теми же чатами, модель останется загруженной. Обратно в окно — F4")).clicked() {
+                        if header_icon(ui, HeaderIcon::Terminal, tr("Text mode: loc.ai opens in a console window with the same chats; the model stays loaded. Back to the window — F4")).clicked() {
                             self.open_text_mode(ctx);
                         }
-                        let themes = header_icon(ui, HeaderIcon::Theme, tr("Темы"));
+                        let themes = header_icon(ui, HeaderIcon::Theme, tr("Themes"));
                         egui::Popup::menu(&themes).show(|ui| {
                             let current = self.store.settings.theme;
                             for t in theme::Theme::ALL {
@@ -363,22 +357,22 @@ impl App {
                                 }
                             }
                         });
-                        let panels = header_icon(ui, HeaderIcon::Panels, tr("Панели"));
+                        let panels = header_icon(ui, HeaderIcon::Panels, tr("Panels"));
                         egui::Popup::menu(&panels).show(|ui| {
                             self.dirty |= ui
-                                .checkbox(&mut self.store.layout.chats.visible, tr("Разговоры"))
+                                .checkbox(&mut self.store.layout.chats.visible, tr("Chats"))
                                 .changed();
                             self.dirty |= ui
-                                .checkbox(&mut self.store.layout.inspector.visible, tr("Параметры"))
+                                .checkbox(&mut self.store.layout.inspector.visible, tr("Parameters"))
                                 .changed();
                             ui.separator();
-                            if ui.button(tr("Сбросить раскладку")).clicked() {
+                            if ui.button(tr("Reset layout")).clicked() {
                                 self.reset_layout();
                                 ui.close();
                             }
                         });
                         let open = self.store.layout.inspector.visible;
-                        if header_icon(ui, HeaderIcon::Inspector(open), if open { tr("Скрыть панель") } else { tr("Параметры") }).clicked() {
+                        if header_icon(ui, HeaderIcon::Inspector(open), if open { tr("Hide panel") } else { tr("Parameters") }).clicked() {
                             self.store.layout.inspector.visible = !open;
                             self.dirty = true;
                         }
@@ -418,7 +412,7 @@ impl App {
                     let response = ui.add(
                         egui::TextEdit::singleline(&mut self.find.query)
                             .id(id)
-                            .hint_text(tr("Найти в этом чате…"))
+                            .hint_text(tr("Find in this chat…"))
                             .font(egui::FontId::proportional(theme::size::EMPHASIS))
                             .desired_width(width),
                     );
@@ -441,21 +435,21 @@ impl App {
                     );
                     if ui
                         .add_enabled(self.find.count > 0, egui::Button::new("↑").frame(false))
-                        .on_hover_text(tr("Предыдущее · Shift+Enter"))
+                        .on_hover_text(tr("Previous · Shift+Enter"))
                         .clicked()
                     {
                         self.find.step(true);
                     }
                     if ui
                         .add_enabled(self.find.count > 0, egui::Button::new("↓").frame(false))
-                        .on_hover_text(tr("Следующее · Enter"))
+                        .on_hover_text(tr("Next · Enter"))
                         .clicked()
                     {
                         self.find.step(false);
                     }
                     if ui
                         .add(egui::Button::new("×").frame(false))
-                        .on_hover_text(tr("Закрыть поиск · Esc"))
+                        .on_hover_text(tr("Close search · Esc"))
                         .clicked()
                     {
                         self.find.open = false;

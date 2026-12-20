@@ -669,7 +669,7 @@ mod tests {
         assert_eq!(Skill::parse("add-setting", &text), Some(s.clone()));
         // A corrected skill under another name but the same title replaces it.
         let mut fixed = skill("new-setting", "Добавить настройку в панель");
-        fixed.steps.push("Добавь перевод в src/en.json".into());
+        fixed.steps.push("Добавь перевод в src/ru.json".into());
         write_skill(&dir, &fixed).unwrap();
         let all = skills(&dir);
         assert_eq!(all.len(), 1);

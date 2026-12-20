@@ -101,7 +101,7 @@ impl Theme {
     pub fn label(self) -> &'static str {
         match self {
             Theme::Gruvbox => "Gruvbox",
-            Theme::Window => tr("Как в окне"),
+            Theme::Window => tr("As in the window"),
             Theme::Nord => "Nord",
             Theme::Catppuccin => "Catppuccin",
             Theme::TokyoNight => "Tokyo Night",
@@ -110,7 +110,7 @@ impl Theme {
             Theme::Monokai => "Monokai",
             Theme::Solarized => "Solarized",
             Theme::GruvboxLight => "Gruvbox Light",
-            Theme::Terminal => tr("Цвета терминала"),
+            Theme::Terminal => tr("Terminal colours"),
             other => other.window().map(crate::theme::Theme::label).unwrap_or("?"),
         }
     }
@@ -207,9 +207,9 @@ impl Mode {
     pub const ALL: [Mode; 3] = [Mode::Focus, Mode::Workspace, Mode::Developer];
     pub fn label(self) -> &'static str {
         tr(match self {
-            Mode::Focus => "Фокус",
-            Mode::Workspace => "Работа",
-            Mode::Developer => "Разработка",
+            Mode::Focus => "Focus",
+            Mode::Workspace => "Workspace",
+            Mode::Developer => "Developer",
         })
     }
     pub fn next(self) -> Mode {
@@ -231,10 +231,10 @@ impl Tab {
     pub const ALL: [Tab; 4] = [Tab::Session, Tab::Changes, Tab::Agents, Tab::System];
     pub fn label(self) -> &'static str {
         tr(match self {
-            Tab::Session => "Сессия",
-            Tab::Changes => "Изменения",
-            Tab::Agents => "Агенты",
-            Tab::System => "Система",
+            Tab::Session => "Session",
+            Tab::Changes => "Changes",
+            Tab::Agents => "Agents",
+            Tab::System => "System",
         })
     }
     pub fn next(self) -> Tab {

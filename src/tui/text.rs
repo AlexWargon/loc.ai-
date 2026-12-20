@@ -196,11 +196,11 @@ fn action_details(out: &mut Vec<Line<'static>>, action: &Action, max: usize, p: 
 
 pub(crate) fn sub_status(status: SubStatus, p: &Palette) -> (&'static str, Color) {
     match status {
-        SubStatus::Running => (tr("работает"), p.accent),
-        SubStatus::Done => (tr("готово"), p.green),
-        SubStatus::Failed => (tr("не удалось"), p.red),
-        SubStatus::Blocked => (tr("заблокирован"), p.red),
-        SubStatus::Stopped => (tr("остановлен"), p.muted),
+        SubStatus::Running => (tr("running"), p.accent),
+        SubStatus::Done => (tr("done"), p.green),
+        SubStatus::Failed => (tr("failed"), p.red),
+        SubStatus::Blocked => (tr("blocked"), p.red),
+        SubStatus::Stopped => (tr("stopped"), p.muted),
     }
 }
 
@@ -236,7 +236,7 @@ fn message_lines(out: &mut Vec<Line<'static>>, m: &Message, look: &Look, live: b
         }
         return;
     }
-    let name = if m.model_name.is_empty() { tr("Ассистент").to_string() } else { m.model_name.clone() };
+    let name = if m.model_name.is_empty() { tr("Assistant").to_string() } else { m.model_name.clone() };
     out.push(Line::styled(format!("♦ {name}"), Style::default().fg(p.accent).add_modifier(Modifier::BOLD)));
     let blocks = m.reply_blocks();
     let mut code = false;
@@ -248,9 +248,9 @@ fn message_lines(out: &mut Vec<Line<'static>>, m: &Message, look: &Look, live: b
                 let text = if live && last {
                     // The newest thought, as it comes.
                     let tail = thought.trim_end().rsplit('\n').next().unwrap_or("").trim();
-                    format!("{} {}", tr("размышляет:"), tail)
+                    format!("{} {}", tr("thinking:"), tail)
                 } else {
-                    crate::lformat!("размышления · {} слов", "thinking · {} words", thought.split_whitespace().count())
+                    crate::lformat!("thinking · {} words", thought.split_whitespace().count())
                 };
                 let mut line = text;
                 if width(&line) > max {
@@ -269,8 +269,8 @@ fn message_lines(out: &mut Vec<Line<'static>>, m: &Message, look: &Look, live: b
             ReplyBlock::SubAgent { index, actions } => {
                 if let Some(sub) = m.subagents.get(*index) {
                     let (word, color) = sub_status(sub.status, p);
-                    let head = crate::lformat!("♦ Суб-агент · шаг {} из {} · ", "♦ Sub-agent · step {} of {} · ", sub.step, sub.steps);
-                    let tail = crate::lformat!(" · ход {}/{}, действий: {}", " · turn {}/{}, actions: {}", sub.turn, sub.max_turns, actions.len());
+                    let head = crate::lformat!("♦ Sub-agent · step {} of {} · ", sub.step, sub.steps);
+                    let tail = crate::lformat!(" · turn {}/{}, actions: {}", sub.turn, sub.max_turns, actions.len());
                     out.push(Line::from(vec![Span::styled(format!("  {head}"), Style::default().fg(p.fg)), Span::styled(word.to_string(), Style::default().fg(color)), Span::styled(tail, Style::default().fg(p.muted))]));
                     for line in wrap(&sub.goal, max.saturating_sub(4)).into_iter().take(2) {
                         out.push(Line::styled(format!("    {line}"), Style::default().fg(p.muted)));
@@ -291,10 +291,10 @@ fn message_lines(out: &mut Vec<Line<'static>>, m: &Message, look: &Look, live: b
         }
     }
     if m.content.is_empty() && live {
-        out.push(Line::styled(format!("• {}", tr("Готовлю ответ…")), Style::default().fg(p.accent)));
+        out.push(Line::styled(format!("• {}", tr("Preparing response…")), Style::default().fg(p.accent)));
     }
     if m.interrupted {
-        out.push(Line::styled(tr("Ответ прерван").to_string(), Style::default().fg(p.muted)));
+        out.push(Line::styled(tr("Response interrupted").to_string(), Style::default().fg(p.muted)));
     }
 }
 
@@ -402,8 +402,8 @@ mod tests {
 
     #[test]
     fn clipping_and_diffs_fit_the_column() {
-        assert_eq!(clip("короткий", 20), "короткий");
-        assert_eq!(clip("длинная строка", 8), "длинная…");
+        assert_eq!(clip("short", 20), "short");
+        assert_eq!(clip("long string", 8), "long st…");
         assert!(width(&clip("日本語テキスト", 7)) <= 7);
         let p = super::super::look::Theme::Gruvbox.palette();
         let before: String = (1..=20).map(|n| format!("line {n}\n")).collect();
@@ -416,34 +416,34 @@ mod tests {
     #[test]
     fn a_chat_becomes_lines_with_actions_thinking_and_code() {
         let mut chat = Chat::new();
-        chat.messages.push(Message::new("user", "Почини сборку".into()));
+        chat.messages.push(Message::new("user", "Fix the build".into()));
         let mut reply = Message::new("assistant", String::new());
         reply.model_name = "Qwen".into();
-        reply.append_thinking("смотрю\nнашёл ошибку");
+        reply.append_thinking("looking\nfound the bug");
         reply.update_action(Action {
             id: 1, tool: "read_file".into(), arguments: serde_json::json!({"path":"src/main.rs"}), project: String::new(),
             state: State::Done, result: String::new(), before: None, after: None, image: None,
         });
-        reply.append_text("Готово:\n```rust\nfn main() {}\n```");
+        reply.append_text("Done:\n```rust\nfn main() {}\n```");
         chat.messages.push(reply);
         let p = super::super::look::Theme::Gruvbox.palette();
         let look = Look { max: 40, p: &p, live: true, detailed: false };
         let lines = |chat: &Chat, look: &Look| -> Vec<String> { transcript(chat, look).iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect() };
         let text = lines(&chat, &look);
-        assert_eq!(text[0], "› Почини сборку");
+        assert_eq!(text[0], "› Fix the build");
         assert_eq!(text[2], "♦ Qwen");
-        assert_eq!(text[3], "размышления · 3 слов", "an earlier thought is folded");
+        assert_eq!(text[3], "thinking · 4 words", "an earlier thought is folded");
         assert!(text[4].contains("√") && text[4].contains("main.rs"), "{text:?}");
-        assert_eq!(&text[5..], ["Готово:", "```rust", "fn main() {}", "```"]);
+        assert_eq!(&text[5..], ["Done:", "```rust", "fn main() {}", "```"]);
         // The developer view adds what the tool returned.
         chat.messages[1].agent_actions[0].result = "fn main() {}\n".into();
         let detailed = lines(&chat, &Look { detailed: true, ..look });
         assert_eq!(detailed[5].trim(), "fn main() {}");
         // While the thought is the newest block, its last line shows.
         let mut live = Message::new("assistant", String::new());
-        live.append_thinking("первое\nвторое");
+        live.append_thinking("first\nsecond");
         chat.messages.push(live);
         let last: String = transcript(&chat, &look).last().unwrap().spans.iter().map(|s| s.content.as_ref()).collect();
-        assert!(last.contains("второе") || last.contains("Готовлю"), "{last}");
+        assert!(last.contains("second") || last.contains("Preparing response"), "{last}");
     }
 }

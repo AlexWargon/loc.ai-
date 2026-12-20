@@ -16,16 +16,16 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.menu_button("•••", |ui| {
-                        if ui.add_enabled(!self.busy, egui::Button::new(tr("Импорт"))).clicked() {
+                        if ui.add_enabled(!self.busy, egui::Button::new(tr("Import"))).clicked() {
                             ui.close(); self.import();
                         }
-                        if ui.button(tr("Экспорт")).clicked() { ui.close(); self.export(); }
+                        if ui.button(tr("Export")).clicked() { ui.close(); self.export(); }
                         if !self.store.trash.is_empty() && ui.add_enabled(!self.busy,
-                            egui::Button::new(tr("Восстановить удалённый чат"))).clicked() {
+                            egui::Button::new(tr("Restore deleted chat"))).clicked() {
                             ui.close(); self.store.restore_chat(); self.sync_chat(); self.persist();
                         }
-                    }).response.on_hover_text(tr("Действия с чатами"));
-                    if flat_button(ui, if self.settings_open {tr("Чат")} else {tr("Настройки")}, self.settings_open).clicked() {
+                    }).response.on_hover_text(tr("Chat actions"));
+                    if flat_button(ui, if self.settings_open {tr("Chat")} else {tr("Settings")}, self.settings_open).clicked() {
                         self.settings_open = !self.settings_open;
                         self.store.layout.inspector.visible = true;
                         self.dirty = true;
@@ -34,36 +34,36 @@ impl App {
             });
         ui.add_space(8.0);
         let width = ui.available_width();
-        let button = egui::Button::new(RichText::new(format!("+  {}",tr("Новый разговор"))).size(theme::size::UI).color(colors.text))
+        let button = egui::Button::new(RichText::new(format!("+  {}",tr("New chat"))).size(theme::size::UI).color(colors.text))
             .right_text(if width > 200.0 {"Ctrl N"} else {""})
             .fill(colors.panel.lerp_to_gamma(colors.green,0.065))
             .stroke(egui::Stroke::new(1.0,colors.green))
             .corner_radius(8).min_size(egui::vec2(width,39.0)).truncate();
-        if ui.add_enabled(!self.busy, button).on_hover_text(tr("Новый разговор · Ctrl+N")).clicked() {
+        if ui.add_enabled(!self.busy, button).on_hover_text(tr("New chat · Ctrl+N")).clicked() {
             self.new_chat();
         }
         ui.add_space(5.0);
-        if ui.add_sized([width, 30.0], egui::Button::new(tr("↓  Загрузки моделей")).truncate()).clicked() {
+        if ui.add_sized([width, 30.0], egui::Button::new(tr("↓  Model downloads")).truncate()).clicked() {
             self.downloads.open();
         }
         ui.add_space(5.0);
         ui.add(
             egui::TextEdit::singleline(&mut self.search)
-                .hint_text(if width < 240.0 {tr("Поиск по чатам")} else {tr("Поиск по чатам и сообщениям")})
+                .hint_text(if width < 240.0 {tr("Search chats")} else {tr("Search chats and messages")})
                 .font(egui::FontId::proportional(theme::size::UI))
                 .margin(egui::vec2(10.0, 8.0))
                 .desired_width(f32::INFINITY),
         );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("Проекты").to_uppercase()).size(theme::size::CAPTION).color(colors.muted));
+            ui.label(RichText::new(tr("Projects").to_uppercase()).size(theme::size::CAPTION).color(colors.muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 use super::header::{header_icon, HeaderIcon};
-                if header_icon(ui, HeaderIcon::Folder, tr("Открыть папку с чатами")).clicked() {
+                if header_icon(ui, HeaderIcon::Folder, tr("Open chats folder")).clicked() {
                     let result = crate::storage::ensure_chats_dir(&self.data_file)
                         .and_then(|dir| open_folder(&dir));
                     if let Err(e) = result {
-                        self.error = Some(lformat!("Не удалось открыть папку с чатами: {e}", "Could not open chats folder: {e}"));
+                        self.error = Some(crate::lformat!("Could not open chats folder: {0}", e));
                     }
                 }
             });
@@ -126,19 +126,19 @@ impl App {
                                         .min_size(egui::vec2(menu_width, row_height)),
                                 )
                                 .ui(ui, |ui| {
-                                    if ui.button(tr("Переименовать")).clicked() {
+                                    if ui.button(tr("Rename")).clicked() {
                                         chat_action = Some(ChatAction::Rename(c.id, c.title.clone()));
                                         ui.close();
                                     }
                                     if ui
-                                        .button(if c.pinned { tr("Открепить") } else { tr("Закрепить") })
+                                        .button(if c.pinned { tr("Unpin") } else { tr("Pin") })
                                         .clicked()
                                     {
                                         chat_action = Some(ChatAction::Pin(c.id));
                                         ui.close();
                                     }
                                     ui.separator();
-                                    if ui.button(tr("Удалить чат…")).clicked() {
+                                    if ui.button(tr("Delete chat…")).clicked() {
                                         chat_action = Some(ChatAction::Delete(c.id));
                                         ui.close();
                                     }
@@ -157,7 +157,7 @@ impl App {
                 }
                 for (project, chats) in &groups {
                     let name = if project.is_empty() {
-                        tr("Без проекта").to_string()
+                        tr("No project").to_string()
                     } else {
                         std::path::Path::new(project)
                             .file_name()

@@ -197,7 +197,7 @@ impl<H: Host> Worker<'_, H> {
             if turn == self.brief.max_turns {
                 turns.push(json!({"role":"user","content":"This is your last turn: call finish_step now with an honest status."}));
             } else if turn == halfway && self.edits == 0 {
-                self.host.log(&crate::lformat!("    половина ходов без правок: воркеру сказано править", "    half the turns gone without an edit: the worker is told to edit"));
+                self.host.log(&crate::lformat!("    half the turns gone without an edit: the worker is told to edit"));
                 turns.push(json!({"role":"user","content":format!(
                     "Turn {turn} of {}: nothing is changed yet. Stop exploring and make the step's change now with what you have read (search_replace or create_file); read only what that edit itself needs. If the step needs no change, call finish_step.",
                     self.brief.max_turns
@@ -214,9 +214,7 @@ impl<H: Host> Worker<'_, H> {
                 }
             }
             let names: Vec<String> = reply.calls.iter().map(|c| c.name.clone()).collect();
-            self.host.log(&crate::lformat!(
-                "    ход {}/{}: {}",
-                "    turn {}/{}: {}",
+            self.host.log(&crate::lformat!("    turn {}/{}: {}",
                 turn,
                 self.brief.max_turns,
                 if names.is_empty() { "—".to_string() } else { names.join(", ") }
@@ -274,7 +272,7 @@ impl<H: Host> Worker<'_, H> {
         let args = match output::parse_arguments(name, &call.arguments).and_then(|a| output::validate(self.tools, name, &a).map(|_| a)) {
             Ok(args) => args,
             Err(error) => {
-                self.host.log(&crate::lformat!("    ошибка формата {name}: {error}", "    invalid {name} call: {error}"));
+                self.host.log(&crate::lformat!("    invalid {0} call: {1}", name, error));
                 return (error, None);
             }
         };
@@ -287,7 +285,7 @@ impl<H: Host> Worker<'_, H> {
             return ("You are the reviewer: you change no file. Put what is wrong in finish_step (failed, with `remaining`); a worker fixes it after you.".into(), None);
         }
         if matches!(name, "search_replace" | "create_file") && self.brief.protected.iter().any(|p| read_key(p) == read_key(&path)) {
-            self.host.log(&crate::lformat!("    {path}: тесты из условия не меняются", "    {path}: the tests from the task stay as they are"));
+            self.host.log(&crate::lformat!("    {0}: the tests from the task stay as they are", path));
             self.note(format!("tried to change the fixed tests in {path}"));
             return (
                 format!("{path} holds the tests written from the task before the code: it is fixed. Do not change the tests; change the code so they pass. If a test contradicts the task, end the step with finish_step (failed) and say which test and why."),
@@ -311,11 +309,7 @@ impl<H: Host> Worker<'_, H> {
         };
         if let Verdict::Block(text) = self.guard.check(name, &args) {
             self.note(format!("repeated {name} blocked"));
-            self.host.log(&crate::lformat!(
-                "    LoopGuard: повтор {name} заблокирован ({}/{MAX_BLOCKED})",
-                "    LoopGuard: repeated {name} blocked ({}/{MAX_BLOCKED})",
-                self.guard.blocked
-            ));
+            self.host.log(&crate::lformat!("    LoopGuard: repeated {0} blocked ({1}/{2})", name, self.guard.blocked, MAX_BLOCKED));
             if self.guard.blocked >= MAX_BLOCKED {
                 return (text, Some(self.ending(StepStatus::Blocked, "LoopGuard stopped the worker: it kept repeating the same calls.")));
             }
@@ -323,7 +317,7 @@ impl<H: Host> Worker<'_, H> {
         }
         if name == "read_file" {
             if let Some(note) = self.already_read(&args, turns) {
-                self.host.log(&crate::lformat!("    повторное чтение {path}: уже в контексте", "    re-read of {path}: already in the context"));
+                self.host.log(&crate::lformat!("    re-read of {0}: already in the context", path));
                 // Still a repeat for LoopGuard: asking again and again ends the step.
                 self.guard.record(name, &args, false, false);
                 return (note, None);
@@ -373,9 +367,7 @@ impl<H: Host> Worker<'_, H> {
                 };
                 self.note_check(&check);
                 if self.stagnation.record(&check) {
-                    self.host.log(&crate::lformat!(
-                        "    стагнация: ошибки компилятора не меняются {} правки подряд",
-                        "    stagnation: compiler errors unchanged for {} edits",
+                    self.host.log(&crate::lformat!("    stagnation: compiler errors unchanged for {} edits",
                         guard::STAGNANT_EDITS
                     ));
                     let end = self.ending(
@@ -447,10 +439,7 @@ impl<H: Host> Worker<'_, H> {
             }
             summary.compiles = self.compiles();
             if let Some((false, check)) = &self.check {
-                self.host.log(&crate::lformat!(
-                    "    воркер сообщил «done», но cargo check не проходит — шаг не принят",
-                    "    the worker said done, but cargo check fails: step not accepted"
-                ));
+                self.host.log(&crate::lformat!("    the worker said done, but cargo check fails: step not accepted"));
                 summary.status = StepStatus::Failed;
                 summary.result = format!("Reported done, but cargo check fails. Worker's summary: {}", summary.result);
                 summary.remaining = guard::error_lines(check).into_iter().take(8).collect();
@@ -542,7 +531,7 @@ impl<H: Host> Worker<'_, H> {
             }
         }
         if clipped > 0 {
-            self.host.log(&crate::lformat!("    контекст: сжато старых результатов: {}", "    context: old results clipped: {}", clipped));
+            self.host.log(&crate::lformat!("    context: old results clipped: {}", clipped));
         }
     }
 

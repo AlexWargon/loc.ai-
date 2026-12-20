@@ -101,13 +101,13 @@ impl App {
                             ui.label(RichText::new("●").size(11.0).color(color));
                             ui.label(
                                 RichText::new(if self.unloading {
-                                    tr("Выгрузка…")
+                                    tr("Unloading…")
                                 } else if self.connecting {
-                                    tr("Загрузка…")
+                                    tr("Loading…")
                                 } else if self.ready {
-                                    tr("Модель запущена")
+                                    tr("Model running")
                                 } else {
-                                    tr("Модель выключена")
+                                    tr("Model unloaded")
                                 })
                                 .size(theme::size::SMALL)
                                 .color(colors.text),
@@ -143,13 +143,13 @@ impl App {
                     );
                     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                     for (icon, tip, command) in [
-                        (0, tr("Свернуть"), egui::ViewportCommand::Minimized(true)),
+                        (0, tr("Minimize"), egui::ViewportCommand::Minimized(true)),
                         (
                             1,
-                            tr("Развернуть / восстановить"),
+                            tr("Maximize / restore"),
                             egui::ViewportCommand::Maximized(!maximized),
                         ),
-                        (2, tr("Закрыть окно"), egui::ViewportCommand::Close),
+                        (2, tr("Close window"), egui::ViewportCommand::Close),
                     ] {
                         if window_control(ui, icon, maximized)
                             .on_hover_text(tip)
@@ -205,8 +205,8 @@ impl App {
     pub(crate) fn panel_header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, kind: layout::PanelKind) {
         let colors = self.store.settings.theme.palette();
         let title = match kind {
-            layout::PanelKind::Chats => tr("Разговоры"),
-            layout::PanelKind::Inspector => tr("Параметры"),
+            layout::PanelKind::Chats => tr("Chats"),
+            layout::PanelKind::Inspector => tr("Parameters"),
         };
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 60.0).max(60.0);
@@ -240,9 +240,9 @@ impl App {
             )
             .ui(ui, |ui| {
                 for (label, dock) in [
-                    (tr("Закрепить слева"), layout::Dock::Left),
-                    (tr("Закрепить справа"), layout::Dock::Right),
-                    (tr("Плавающая панель"), layout::Dock::Floating),
+                    (tr("Dock left"), layout::Dock::Left),
+                    (tr("Dock right"), layout::Dock::Right),
+                    (tr("Floating panel"), layout::Dock::Floating),
                 ] {
                     if ui.button(label).clicked() {
                         self.move_panel(kind, dock, None);
@@ -250,7 +250,7 @@ impl App {
                     }
                 }
                 ui.separator();
-                if ui.button(tr("Скрыть панель")).clicked() {
+                if ui.button(tr("Hide panel")).clicked() {
                     self.store.layout.panel_mut(kind).visible = false;
                     self.dirty = true;
                     ui.close();
@@ -314,9 +314,9 @@ impl App {
                 ),
             );
             let result = egui::Window::new(if kind == layout::PanelKind::Chats {
-                tr("Разговоры")
+                tr("Chats")
             } else {
-                tr("Параметры")
+                tr("Parameters")
             })
             .id(id)
             .title_bar(false)
@@ -407,7 +407,7 @@ impl App {
                     viewport.min + egui::vec2(4.0, 48.0),
                     egui::pos2(viewport.left() + edge, viewport.bottom() - 4.0),
                 ),
-                tr("Закрепить слева"),
+                tr("Dock left"),
             ),
             (
                 layout::Dock::Right,
@@ -415,12 +415,12 @@ impl App {
                     egui::pos2(viewport.right() - edge, viewport.top() + 48.0),
                     viewport.max - egui::vec2(4.0, 4.0),
                 ),
-                tr("Закрепить справа"),
+                tr("Dock right"),
             ),
             (
                 layout::Dock::Floating,
                 egui::Rect::from_center_size(viewport.center(), egui::vec2(260.0, 70.0)),
-                tr("Плавающая панель"),
+                tr("Floating panel"),
             ),
         ];
         let painter = ctx.layer_painter(egui::LayerId::new(

@@ -182,15 +182,15 @@ mod panel_tests {
         };
         frame(None);
         let (closed, base) = frame(None);
-        frame(Some(closed[tr("Размышления")]));
+        frame(Some(closed[tr("Thinking")]));
         let (compact, sizes) = frame(None);
         assert!(sizes[0] > 300. && sizes[0] < 500.);
         assert_eq!(sizes[1], base[1]);
-        frame(Some(compact[tr("Раскрыть целиком")]));
+        frame(Some(compact[tr("Expand fully")]));
         let (full, sizes) = frame(None);
         assert!(sizes[0] > 900.);
         assert_eq!(sizes[1], base[1]);
-        frame(Some(full[tr("Компактный вид")]));
+        frame(Some(full[tr("Compact view")]));
         assert!(frame(None).1[0] < 500.);
     }
 
@@ -703,6 +703,7 @@ mod panel_tests {
     }
     #[test]
     fn newly_selected_model_shows_load_while_previous_model_stays_active() {
+        i18n::Language::Russian.activate();
         let mut app = crate::app_tests::app();
         let old = app.active_model.as_ref().unwrap().key.clone();
         let mut other = ModelChoice::strata();
@@ -722,6 +723,7 @@ mod panel_tests {
     }
     #[test]
     fn reply_footer_shows_real_phase_and_rate_without_fake_processing_speed() {
+        i18n::Language::Russian.activate();
         let mut app = crate::app_tests::app();
         let ctx = crate::theme::test_context();
         app.store.chats[0]
@@ -784,7 +786,7 @@ mod panel_tests {
             })
             .collect();
         assert!(texts.iter().any(|t| t == "1:15"), "{texts:?}");
-        assert!(texts.iter().any(|t| t == tr("Загружается в память")));
+        assert!(texts.iter().any(|t| t == tr("Loading into memory")));
         let repaint = output.viewport_output.values().next().unwrap().repaint_delay;
         assert!(repaint >= std::time::Duration::from_millis(900), "{repaint:?}");
         // Once loaded, the usual empty state returns.
@@ -1019,6 +1021,7 @@ mod panel_tests {
     }
     #[test]
     fn latest_button_returns_to_bottom_and_resumes_following_new_text() {
+        i18n::Language::Russian.activate();
         fn button_in(shapes: &[egui::epaint::ClippedShape]) -> Option<egui::Pos2> {
             fn find(shape: &egui::Shape) -> Option<egui::Pos2> {
                 match shape {
@@ -1285,10 +1288,10 @@ mod header_tests {
         assert_eq!(usage_color(0.1, &colors, danger), colors.green);
         assert_eq!(usage_color(0.75, &colors, danger), colors.accent);
         assert_eq!(usage_color(0.95, &colors, danger), danger);
-        assert_eq!(words(1), "1 слово");
-        assert_eq!(words(23), "23 слова");
-        assert_eq!(words(11), "11 слов");
-        assert_eq!(words(105), "105 слов");
+        assert_eq!(words(1), "1 word");
+        assert_eq!(words(23), "23 words");
+        assert_eq!(words(11), "11 words");
+        assert_eq!(words(105), "105 words");
         assert_eq!(clock_duration(7), "0:07");
         assert_eq!(clock_duration(125), "2:05");
         assert_eq!(clock_duration(3725), "1:02:05");
@@ -1574,7 +1577,7 @@ mod subagent_switch_tests {
                 _ => None,
             })
         };
-        let mut frame = |app: &mut App, click: Option<egui::Pos2>| frame_of(app, click, tr("Суб-агенты"));
+        let mut frame = |app: &mut App, click: Option<egui::Pos2>| frame_of(app, click, tr("Sub-agents"));
         frame(&mut app, None);
         let at = frame(&mut app, None).expect("the switch is shown in agent mode");
         frame(&mut app, Some(at));
@@ -1591,7 +1594,7 @@ mod subagent_switch_tests {
         assert_eq!(app.store.chats[i].agent.subagent_context, ContextStrategy::Shared);
         let saved = crate::model::Store::load(&app.data_file).unwrap();
         assert!(saved.chats.iter().any(|c| c.id == app.store.chats[i].id && c.agent.subagent_context == ContextStrategy::Shared), "saved at once");
-        let mut frame = |app: &mut App, click: Option<egui::Pos2>| frame_of(app, click, tr("Суб-агенты"));
+        let mut frame = |app: &mut App, click: Option<egui::Pos2>| frame_of(app, click, tr("Sub-agents"));
         let at = frame(&mut app, None).unwrap();
         frame(&mut app, Some(at));
         assert!(!app.store.chats[i].agent.subagents, "a second click turns it off");
@@ -1740,7 +1743,7 @@ mod subagent_chat_tests {
         let texts = frame(&mut app, None);
         assert!(texts.iter().any(|(t, _)| t == "add A") && texts.iter().any(|(t, _)| t == "use A"), "a card per worker");
         assert!(!texts.iter().any(|(t, _)| t.contains("worker one text")), "the worker's text is in its chat, not the answer");
-        let open = texts.iter().filter(|(t, _)| t == tr("Открыть чат ›")).map(|(_, p)| *p).next().expect("an open button");
+        let open = texts.iter().filter(|(t, _)| t == tr("Open chat ›")).map(|(_, p)| *p).next().expect("an open button");
         frame(&mut app, Some(open));
         assert_eq!(app.subagent_view, Some((app.store.chats[0].id, 1, 0)));
         frame(&mut app, None);
@@ -1749,7 +1752,7 @@ mod subagent_chat_tests {
         assert!(texts.iter().any(|(t, _)| t.contains("worker one text")));
         assert!(texts.iter().any(|(t, _)| t == "A added"), "its report");
         assert!(!texts.iter().any(|(t, _)| t == "Отчёт"), "the answer is not shown under it");
-        let back = at(&texts, tr("← К чату")).expect("a way back");
+        let back = at(&texts, tr("← Back to chat")).expect("a way back");
         frame(&mut app, Some(back));
         assert_eq!(app.subagent_view, None);
         let texts = frame(&mut app, None);

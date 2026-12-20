@@ -131,21 +131,21 @@ pub struct Action {
 impl Action {
     pub fn label(&self) -> &str {
         if self.tool == "edit_file" && self.before.is_none() && self.after.is_some() {
-            return "Создаёт файл";
+            return "Creates file";
         }
         match self.tool.as_str() {
-            "list_files" => "Смотрит структуру",
-            "read_file" => "Читает файл",
-            "read_files" => "Читает файлы",
-            "find_symbol" => "Ищет символ в проекте",
-            "file_outline" => "Смотрит оглавление файла",
-            "read_skill" => "Открывает навык",
-            "check" => "Проверяет сборку",
-            "search_files" => "Ищет в проекте",
-            "explore_project" => "Субагент изучает проект",
-            "edit_file" => "Редактирует файл",
-            "run_and_capture" => "Снимает окно приложения",
-            "run_command" => "Запускает команду",
+            "list_files" => "Views structure",
+            "read_file" => "Reads file",
+            "read_files" => "Reads files",
+            "find_symbol" => "Finds symbol in project",
+            "file_outline" => "Views file outline",
+            "read_skill" => "Opens skill",
+            "check" => "Checks build",
+            "search_files" => "Searches project",
+            "explore_project" => "Sub-agent explores project",
+            "edit_file" => "Editing file",
+            "run_and_capture" => "Capturing application window",
+            "run_command" => "Runs command",
             other => other,
         }
     }
@@ -1375,7 +1375,7 @@ pub mod tests {
         let f = Fixture::new();
         let flag = Arc::new(AtomicBool::new(false));
         let mut action = prepare(&f.config, &call("create_file", json!({"path":"scripts/run.ps1","content":"cargo build\n"})), 1).unwrap();
-        assert_eq!((action.tool.as_str(), action.label()), ("edit_file", "Создаёт файл"));
+        assert_eq!((action.tool.as_str(), action.label()), ("edit_file", "Creates file"));
         execute(&action, &flag).unwrap();
         action.state = State::Done;
         assert_eq!(fs::read_to_string(f.file("scripts/run.ps1")).unwrap(), "cargo build\n");

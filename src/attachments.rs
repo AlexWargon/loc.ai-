@@ -1,5 +1,4 @@
 use crate::i18n::tr;
-use crate::lformat;
 use crate::{
     backends::ModelChoice,
     model::Message,
@@ -104,18 +103,14 @@ pub struct Attachment {
 impl Attachment {
     pub fn summary(&self) -> String {
         if self.image_data.is_some() {
-            lformat!(
-                "Изображение · {:.0} КБ",
-                "Image · {:.0} KB",
+            crate::lformat!("Image · {:.0} KB",
                 self.size as f64 / 1024.0
             )
         } else {
-            lformat!(
-                "{} симв.{}",
-                "{} chars{}",
+            crate::lformat!("{} chars{}",
                 self.text.chars().count(),
                 if self.truncated {
-                    tr(" · частично")
+                    tr(" · partial")
                 } else {
                     ""
                 }

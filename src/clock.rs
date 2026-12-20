@@ -47,9 +47,9 @@ pub fn local(unix_ms: u64) -> Option<Local> {
 pub fn describe(time: Local, today: Local, yesterday: Local) -> String {
     let clock = format!("{:02}:{:02}", time.hour, time.minute);
     if time.date() == today.date() {
-        crate::lformat!("Сегодня, {}", "Today, {}", clock)
+        crate::lformat!("Today, {}", clock)
     } else if time.date() == yesterday.date() {
-        crate::lformat!("Вчера, {}", "Yesterday, {}", clock)
+        crate::lformat!("Yesterday, {}", clock)
     } else if crate::i18n::english() {
         format!("{:04}-{:02}-{:02}, {clock}", time.year, time.month, time.day)
     } else {
@@ -79,9 +79,9 @@ mod tests {
     fn labels_today_yesterday_and_older_dates() {
         let today = at(2026, 12, 11, 15, 0);
         let yesterday = at(2026, 12, 10, 15, 0);
-        assert_eq!(describe(at(2026, 12, 11, 9, 5), today, yesterday), "Сегодня, 09:05");
-        assert_eq!(describe(at(2026, 12, 10, 23, 59), today, yesterday), "Вчера, 23:59");
-        assert_eq!(describe(at(2026, 1, 2, 7, 30), today, yesterday), "02.01.2026, 07:30");
+        assert_eq!(describe(at(2026, 12, 11, 9, 5), today, yesterday), "Today, 09:05");
+        assert_eq!(describe(at(2026, 12, 10, 23, 59), today, yesterday), "Yesterday, 23:59");
+        assert_eq!(describe(at(2026, 1, 2, 7, 30), today, yesterday), "2026-01-02, 07:30");
     }
     #[test]
     fn converts_unix_time_and_skips_messages_without_time() {

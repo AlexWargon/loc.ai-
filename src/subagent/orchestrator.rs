@@ -125,9 +125,7 @@ pub fn run<H: Host>(
 ) -> Outcome {
     let map = maps.map(root, 6000);
     let shared = shared_block(guide, &map);
-    host.log(&crate::lformat!(
-        "Оркестратор: карта проекта {} симв., контекст {}: до {} токенов на воркера, до {} ходов на шаг",
-        "Orchestrator: repo map {} chars, context {}: up to {} tokens a worker, up to {} turns a step",
+    host.log(&crate::lformat!("Orchestrator: repo map {} chars, context {}: up to {} tokens a worker, up to {} turns a step",
         map.chars().count(),
         settings.strategy.word(),
         settings.strategy.context(settings.context),
@@ -151,7 +149,7 @@ impl<H: Host> Run<'_, H> {
         let drafts = match self.plan(task) {
             Planned::Steps(drafts) => drafts,
             Planned::Direct(why) => {
-                self.host.log(&crate::lformat!("План не нужен ({why}): задачу берёт обычный агент", "No plan needed ({why}): the ordinary agent takes it"));
+                self.host.log(&crate::lformat!("No plan needed ({0}): the ordinary agent takes it", why));
                 return Outcome { report: String::new(), plan: PlanState::new(task, vec![]), stopped: false, direct: true };
             }
             Planned::Stopped => return Outcome { report: String::new(), plan: PlanState::new(task, vec![]), stopped: true, direct: false },
@@ -159,7 +157,7 @@ impl<H: Host> Run<'_, H> {
         let mut plan = PlanState::new(task, drafts);
         plan.checkpoint = checkpoint;
         self.log_repeats(&mut plan);
-        self.host.log(&crate::lformat!("План ({} шагов):", "Plan ({} steps):", plan.steps.len()));
+        self.host.log(&crate::lformat!("Plan ({} steps):", plan.steps.len()));
         for (n, step) in plan.steps.iter().enumerate() {
             self.host.log(&format!("  {}. {} — {}", n + 1, step.goal, step.done_when));
         }
@@ -179,7 +177,7 @@ impl<H: Host> Run<'_, H> {
                 }
                 // Every step may need its second attempt.
                 if workers >= self.settings.max_workers.max(plan.steps.len() * plan::MAX_ATTEMPTS + 2) {
-                    halted = Some(crate::lformat!("достигнут лимит в {} запусков воркеров", "the limit of {} worker runs was reached", workers));
+                    halted = Some(crate::lformat!("the limit of {} worker runs was reached", workers));
                     break;
                 }
                 workers += 1;
@@ -187,7 +185,7 @@ impl<H: Host> Run<'_, H> {
                 // before that attempt, so a rollback undoes both.
                 let snapshot = if plan.get(id).is_some_and(|s| !s.kept.is_empty()) { plan.step_checkpoint.clone() } else { self.host.snapshot() };
                 if snapshot.is_none() && workers == 1 {
-                    self.host.log(&crate::lformat!("  (проект не в git: откат шагов недоступен)", "  (the project is not in git: steps cannot be rolled back)"));
+                    self.host.log(&crate::lformat!("  (the project is not in git: steps cannot be rolled back)"));
                 }
                 if let Err(e) = plan.start(id, snapshot) {
                     halted = Some(e);
@@ -195,15 +193,15 @@ impl<H: Host> Run<'_, H> {
                 }
                 let (k, n) = plan.position(id);
                 let step = plan.get(id).unwrap().clone();
-                self.host.log(&crate::lformat!(
-                    "▶ Шаг {k}/{n}, попытка {}: {}",
-                    "▶ Step {k}/{n}, attempt {}: {}",
+                self.host.log(&crate::lformat!("▶ Step {}/{}, attempt {}: {}",
+                    k,
+                    n,
                     step.attempts + 1,
                     step.goal
                 ));
                 if self.baseline.is_none() {
                     if let Some(command) = self.settings.tests.clone() {
-                        self.host.log(&crate::lformat!("  тесты до шага: {command}", "  tests before the step: {command}"));
+                        self.host.log(&crate::lformat!("  tests before the step: {0}", command));
                         self.baseline = self.run_tests(&command);
                     }
                 }
@@ -232,14 +230,7 @@ impl<H: Host> Run<'_, H> {
                     self.verify(&step, &mut summary);
                 }
                 self.host.worker_finished(&summary);
-                self.host.log(&crate::lformat!(
-                    "{} Шаг {k}/{n}: {} за {} ход(ов) — {}",
-                    "{} Step {k}/{n}: {} in {} turn(s) — {}",
-                    summary.status.mark(),
-                    summary.status.word(),
-                    summary.turns,
-                    clipped(&summary.result, 200)
-                ));
+                self.host.log(&crate::lformat!("{0} Step {1}/{2}: {3} in {4} turn(s) — {5}", summary.status.mark(), k, n, summary.status.word(), summary.turns, clipped(&summary.result, 200)));
                 let (status, denied) = (summary.status, summary.denied);
                 if let Err(e) = plan.finish(id, summary) {
                     halted = Some(e);
@@ -254,7 +245,7 @@ impl<H: Host> Run<'_, H> {
                 }
                 if denied {
                     // The user said no; asking the model again would only ask them again.
-                    halted = Some(crate::lformat!("пользователь отклонил действие шага {k}", "the user denied an action of step {k}"));
+                    halted = Some(crate::lformat!("the user denied an action of step {0}", k));
                     break;
                 }
                 match self.decide(&plan, id) {
@@ -264,7 +255,7 @@ impl<H: Host> Run<'_, H> {
                     }
                     Some(Decision::Next { reason }) => {
                         self.baseline = None;
-                        self.host.log(&crate::lformat!("→ Дальше, изменения шага сохранены: {reason}", "→ Going on, the step's changes kept: {reason}"));
+                        self.host.log(&crate::lformat!("→ Going on, the step's changes kept: {0}", reason));
                     }
                     Some(Decision::Retry { hint }) => {
                         // Out of turns with nothing broken: go on from its work.
@@ -276,8 +267,8 @@ impl<H: Host> Run<'_, H> {
                             self.rollback(&mut plan, id);
                         }
                         match plan.retry(id, Some(hint.clone())) {
-                            Ok(()) if resume => self.host.log(&crate::lformat!("↻ Повтор шага {k} с его правками: {hint}", "↻ Retrying step {k} from its changes: {hint}")),
-                            Ok(()) => self.host.log(&crate::lformat!("↻ Повтор шага {k}: {hint}", "↻ Retrying step {k}: {hint}")),
+                            Ok(()) if resume => self.host.log(&crate::lformat!("↻ Retrying step {0} from its changes: {1}", k, hint)),
+                            Ok(()) => self.host.log(&crate::lformat!("↻ Retrying step {0}: {1}", k, hint)),
                             Err(e) => {
                                 halted = Some(e);
                                 failed = Some(id);
@@ -300,13 +291,13 @@ impl<H: Host> Run<'_, H> {
                                 if let (Some(files), Some(first)) = (kept, ids.first()) {
                                     plan.keep_files(*first, files);
                                 }
-                                self.host.log(&crate::lformat!("✂ Шаг {k} разбит на {count}", "✂ Step {k} split into {count}"));
+                                self.host.log(&crate::lformat!("✂ Step {0} split into {1}", k, count));
                                 self.log_repeats(&mut plan);
                             }
                             Err(e) => {
                                 // No room for the parts: the same step once more,
                                 // told to do them one after another.
-                                self.host.log(&crate::lformat!("  разбить нельзя ({e}): шаг повторяется по частям", "  cannot split ({e}): the step is retried part by part"));
+                                self.host.log(&crate::lformat!("  cannot split ({0}): the step is retried part by part", e));
                                 if kept.is_some() {
                                     plan.keep(id);
                                 }
@@ -339,7 +330,7 @@ impl<H: Host> Run<'_, H> {
                 }
                 rescues += 1;
                 let (k, _) = plan.position(id);
-                self.host.log(&crate::lformat!("Шаг {k} не удался ({reason}): проверка, чего не хватает", "Step {k} failed ({reason}): reviewing what is missing"));
+                self.host.log(&crate::lformat!("Step {} failed ({}): reviewing what is missing", k, reason.as_str()));
                 let gaps = self.review(&plan, Some((id, reason.as_str()))).unwrap_or_default();
                 if gaps.is_empty() {
                     break;
@@ -366,10 +357,10 @@ impl<H: Host> Run<'_, H> {
             plan.append(drafts);
         }
         if let Some(reason) = &halted {
-            self.host.log(&crate::lformat!("■ Остановка: {reason}", "■ Stopped: {reason}"));
+            self.host.log(&crate::lformat!("■ Stopped: {0}", reason));
         }
         let check = (!stopped && self.settings.cargo && !plan.touched_files.is_empty()).then(|| {
-            self.host.log(&crate::lformat!("Итоговая проверка: cargo check", "Final check: cargo check"));
+            self.host.log(&crate::lformat!("Final check: cargo check"));
             self.host.run_tool(&crate::agent_tools::Call { id: String::new(), name: "check".into(), arguments: "{}".into() })
         });
         let report = report(&plan, halted.as_deref(), check.as_deref(), stopped);
@@ -388,7 +379,7 @@ impl<H: Host> Run<'_, H> {
                 Ok(Some(reply)) => reply,
                 Ok(None) => return Planned::Stopped,
                 Err(e) => {
-                    self.host.log(&crate::lformat!("План не получен: {e}", "No plan: {e}"));
+                    self.host.log(&crate::lformat!("No plan: {0}", e));
                     break;
                 }
             };
@@ -398,17 +389,17 @@ impl<H: Host> Run<'_, H> {
             match plan::parse_plan(&reply.text) {
                 Ok(drafts) => return Planned::Steps(drafts),
                 Err(e) if attempt == 0 => {
-                    self.host.log(&crate::lformat!("План не разобран ({e}), повторный запрос", "The plan does not parse ({e}); asking again"));
+                    self.host.log(&crate::lformat!("The plan does not parse ({0}); asking again", e));
                     turns.push(assistant_message(&reply));
                     turns.push(json!({"role":"user","content":format!("Validation error: {e}. Answer again with the JSON object only.")}));
                 }
-                Err(e) => self.host.log(&crate::lformat!("План не разобран ({e})", "The plan does not parse ({e})")),
+                Err(e) => self.host.log(&crate::lformat!("The plan does not parse ({0})", e)),
             }
         }
         if self.host.stopped() {
             return Planned::Stopped;
         }
-        self.host.log(&crate::lformat!("Вся задача пойдёт одним шагом", "The whole task goes as one step"));
+        self.host.log(&crate::lformat!("The whole task goes as one step"));
         let goal = clipped(task, 500);
         let done_when = if self.settings.cargo { "the task is done and cargo check passes" } else { "the task is done" };
         Planned::Steps(vec![Draft { goal, done_when: done_when.into(), ..Default::default() }])
@@ -523,7 +514,7 @@ impl<H: Host> Run<'_, H> {
                 Ok(Some(reply)) => reply,
                 Ok(None) => return None,
                 Err(e) => {
-                    self.host.log(&crate::lformat!("Решение не получено: {e}", "No decision: {e}"));
+                    self.host.log(&crate::lformat!("No decision: {0}", e));
                     break;
                 }
             };
@@ -539,7 +530,7 @@ impl<H: Host> Run<'_, H> {
                     turns.push(assistant_message(&reply));
                     turns.push(json!({"role":"user","content":format!("Validation error: {e}. Answer again with the JSON object only.")}));
                 }
-                Err(e) => self.host.log(&crate::lformat!("Решение не разобрано ({e})", "The decision does not parse ({e})")),
+                Err(e) => self.host.log(&crate::lformat!("The decision does not parse ({0})", e)),
             }
         }
         if self.host.stopped() {
@@ -549,19 +540,19 @@ impl<H: Host> Run<'_, H> {
         Some(if can_retry {
             Decision::Retry { hint: step.last_failure.clone().map(|f| format!("Avoid what failed: {}", clipped(&f, 200))).unwrap_or_default() }
         } else {
-            Decision::Fail { reason: crate::lformat!("шаг {k} не удался", "step {k} failed") }
+            Decision::Fail { reason: crate::lformat!("step {0} failed", k) }
         })
     }
 
     /// Drops the steps that repeat earlier ones, and says so.
     fn log_repeats(&mut self, plan: &mut PlanState) {
         for goal in plan.dedupe() {
-            self.host.log(&crate::lformat!("  − повтор убран из плана: {}", "  − repeated step dropped from the plan: {}", clipped(&goal, 200)));
+            self.host.log(&crate::lformat!("  − repeated step dropped from the plan: {}", clipped(&goal, 200)));
         }
     }
 
     fn log_fixes(&mut self, gaps: &[String], drafts: &[Draft]) {
-        self.host.log(&crate::lformat!("Проверка нашла расхождений: {}, добавлено шагов исправления: {}", "The review found {} gap(s); fix steps added: {}", gaps.len(), drafts.len()));
+        self.host.log(&crate::lformat!("The review found {} gap(s); fix steps added: {}", gaps.len(), drafts.len()));
         for draft in drafts {
             self.host.log(&format!("  + {}", clipped(&draft.goal, 300)));
         }
@@ -628,12 +619,12 @@ impl<H: Host> Run<'_, H> {
             lead: self.settings.lead.clone(),
         };
         let n = plan.steps.len();
-        self.host.log(&crate::lformat!("◎ Проверка результата по условию задачи", "◎ Reviewing the result against the task"));
+        self.host.log(&crate::lformat!("◎ Reviewing the result against the task"));
         self.host.worker_started(&super::WorkerInfo {
             step: n,
             steps: n,
             attempt: 1,
-            goal: crate::lformat!("Проверка по условию задачи", "Review against the task"),
+            goal: crate::lformat!("Review against the task"),
             brief: brief.task.clone(),
             max_turns: brief.max_turns,
         });
@@ -641,11 +632,11 @@ impl<H: Host> Run<'_, H> {
         self.host.worker_finished(&summary);
         match summary.status {
             StepStatus::Done => {
-                self.host.log(&crate::lformat!("  расхождений с условием не найдено", "  no gaps against the task"));
+                self.host.log(&crate::lformat!("  no gaps against the task"));
                 Some(vec![])
             }
             _ if summary.remaining.is_empty() => {
-                self.host.log(&crate::lformat!("  проверка не назвала расхождений: {}", "  the review named no gaps: {}", clipped(&summary.result, 200)));
+                self.host.log(&crate::lformat!("  the review named no gaps: {}", clipped(&summary.result, 200)));
                 None
             }
             _ => Some(summary.remaining),
@@ -675,7 +666,7 @@ impl<H: Host> Run<'_, H> {
         let full = self.settings.tests.clone();
         let mut after: Option<TestRun> = None;
         if let Some(command) = &own {
-            self.host.log(&crate::lformat!("  проверка шага: {command}", "  step check: {command}"));
+            self.host.log(&crate::lformat!("  step check: {0}", command));
             if let Some(run) = self.run_tests(command) {
                 if !run.passed {
                     problems.push(format!("`{command}` fails"));
@@ -689,7 +680,7 @@ impl<H: Host> Run<'_, H> {
         }
         if let Some(command) = &full {
             if after.is_none() {
-                self.host.log(&crate::lformat!("  тесты после шага: {command}", "  tests after the step: {command}"));
+                self.host.log(&crate::lformat!("  tests after the step: {0}", command));
                 after = self.run_tests(command);
             }
             if let Some(run) = &after {
@@ -717,7 +708,7 @@ impl<H: Host> Run<'_, H> {
             return;
         }
         let problem = problems.join("; ");
-        self.host.log(&crate::lformat!("    шаг не принят: {problem}", "    step not accepted: {problem}"));
+        self.host.log(&crate::lformat!("    step not accepted: {0}", problem));
         summary.status = StepStatus::Failed;
         summary.result = format!("Reported done, but loc.ai's check failed: {problem}. Worker's summary: {}", summary.result);
         failing.sort();
@@ -740,9 +731,9 @@ impl<H: Host> Run<'_, H> {
         match self.host.rollback(&commit) {
             Ok(count) => {
                 plan.rolled_back(id);
-                self.host.log(&crate::lformat!("↩ Откат к чекпоинту шага: {count} файл(ов)", "↩ Rolled back to the step's checkpoint: {count} file(s)"));
+                self.host.log(&crate::lformat!("↩ Rolled back to the step's checkpoint: {0} file(s)", count));
             }
-            Err(e) => self.host.log(&crate::lformat!("Откат не удался: {e}", "Rollback failed: {e}")),
+            Err(e) => self.host.log(&crate::lformat!("Rollback failed: {}", e)),
         }
     }
 }
@@ -780,9 +771,9 @@ fn fix_steps(plan: &PlanState, gaps: &[String], cargo: bool, failed: Option<usiz
 fn report(plan: &PlanState, halted: Option<&str>, check: Option<&str>, stopped: bool) -> String {
     let (done, total) = (plan.done_count(), plan.steps.len());
     let mut out = if plan.all_done() {
-        crate::lformat!("**Задача выполнена по плану: {done} из {total} шагов.**\n\n", "**Task done by the plan: {done} of {total} steps.**\n\n")
+        crate::lformat!("**Task done by the plan: {} of {} steps.**\n\n", done, total)
     } else {
-        crate::lformat!("**Задача выполнена не полностью: {done} из {total} шагов.**\n\n", "**Task not finished: {done} of {total} steps done.**\n\n")
+        crate::lformat!("**Task not finished: {} of {} steps done.**\n\n", done, total)
     };
     for (n, step) in plan.steps.iter().enumerate() {
         out.push_str(&format!("{}. {} {}", n + 1, step.status.mark(), step.goal));
@@ -800,24 +791,20 @@ fn report(plan: &PlanState, halted: Option<&str>, check: Option<&str>, stopped: 
         out.push('\n');
     }
     if let Some(reason) = halted {
-        out.push_str(&crate::lformat!("\nОстановлено: {reason}.\n", "\nStopped: {reason}.\n"));
+        out.push_str(&crate::lformat!("\nStopped: {}.\n", reason));
     }
     if stopped {
-        out.push_str(&crate::lformat!("\nОстановлено пользователем.\n", "\nStopped by the user.\n"));
+        out.push_str(&crate::lformat!("\nStopped by the user.\n"));
     }
     if let Some(check) = check {
-        out.push_str(&crate::lformat!("\nИтоговая проверка: {}\n", "\nFinal check: {}\n", clipped(check.trim(), 1500)));
+        out.push_str(&crate::lformat!("\nFinal check: {}\n", clipped(check.trim(), 1500)));
     }
     if !plan.touched_files.is_empty() {
-        out.push_str(&crate::lformat!(
-            "\nИзменённые файлы: `{}`\n",
-            "\nChanged files: `{}`\n",
+        out.push_str(&crate::lformat!("\nChanged files: `{}`\n",
             plan.touched_files.iter().cloned().collect::<Vec<_>>().join("`, `")
         ));
         if let Some(commit) = &plan.checkpoint {
-            out.push_str(&crate::lformat!(
-                "Снимок проекта до задачи: `{}` — всю задачу можно откатить.\n",
-                "Snapshot of the project before the task: `{}`; the whole task can be undone.\n",
+            out.push_str(&crate::lformat!("Snapshot of the project before the task: `{}`; the whole task can be undone.\n",
                 &commit[..commit.len().min(10)]
             ));
         }

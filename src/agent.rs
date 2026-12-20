@@ -770,8 +770,7 @@ impl Session {
             }
             self.visible_text = had_text;
             if attempt == 1 {
-                return Err(crate::lformat!("Ответ агента не подтверждён после повторной попытки. {reason}",
-                    "Unverified agent reply after one retry. {reason}"));
+                return Err(crate::lformat!("Unverified agent reply after one retry. {0}", reason));
             }
             correction = turns.to_vec();
             let instruction = if tools && !self.config.read_only {
@@ -1678,10 +1677,7 @@ impl crate::subagent::Host for Session {
         let limit = if thinks { max_output.max((self.choice.context / 3).min(16_384)) } else { max_output };
         let mut reply = self.request_candidate(turns, limit, tools.is_some());
         if thinks && matches!(&reply, Ok(Some(r)) if r.truncated) && !self.stopped() {
-            self.emit(Event::Reasoning(crate::lformat!(
-                "Ответ планировщика обрезан лимитом: повтор без размышлений\n",
-                "The planner's answer was cut off by the limit: asked again without thinking\n"
-            )));
+            self.emit(Event::Reasoning(crate::lformat!("The planner's answer was cut off by the limit: asked again without thinking\n")));
             self.no_thinking = true;
             reply = self.request_candidate(turns, max_output, false);
             self.no_thinking = false;
@@ -1712,7 +1708,7 @@ impl crate::subagent::Host for Session {
         match crate::subagent::checkpoint::take(std::path::Path::new(&self.config.project)) {
             Ok(commit) => commit,
             Err(error) => {
-                self.emit(Event::Reasoning(crate::lformat!("Чекпоинт шага не создан: {error}\n", "No step checkpoint: {error}\n")));
+                self.emit(Event::Reasoning(crate::lformat!("No step checkpoint: {0}\n", error)));
                 None
             }
         }

@@ -81,7 +81,7 @@ fn is_test_build(root: &std::path::Path, exe: &std::path::Path) -> bool {
 }
 fn window_title(model: Option<&str>) -> String {
     let base = if TEST_BUILD.load(Ordering::Relaxed) {
-        format!("loc.ai · {}", i18n::tr("тестовая сборка"))
+        format!("loc.ai · {}", i18n::tr("test build"))
     } else {
         "loc.ai".to_string()
     };
@@ -883,20 +883,20 @@ impl App {
     }
     fn attach_dialog(&mut self, ctx: &egui::Context) {
         if let Some(paths) = rfd::FileDialog::new()
-            .set_title(crate::i18n::tr("Прикрепить к сообщению"))
+            .set_title(crate::i18n::tr("Attach to message"))
             .add_filter(
-                crate::i18n::tr("Документы и изображения"),
+                crate::i18n::tr("Documents and images"),
                 &[
                     "txt", "md", "csv", "json", "pdf", "docx", "png", "jpg", "jpeg", "webp",
                 ],
             )
-            .add_filter(crate::i18n::tr("Все файлы"), &["*"])
+            .add_filter(crate::i18n::tr("All files"), &["*"])
             .add_filter(
-                crate::i18n::tr("Изображения"),
+                crate::i18n::tr("Images"),
                 &["png", "jpg", "jpeg", "webp"],
             )
             .add_filter(
-                crate::i18n::tr("Документы"),
+                crate::i18n::tr("Documents"),
                 &["txt", "md", "csv", "json", "pdf", "docx"],
             )
             .pick_files()
@@ -1212,7 +1212,7 @@ impl App {
     }
     fn import(&mut self) {
         if let Some(p) = rfd::FileDialog::new()
-            .set_title(crate::i18n::tr("Импорт чата из Strata"))
+            .set_title(crate::i18n::tr("Import chat from Strata"))
             .add_filter("Markdown", &["md", "markdown"])
             .pick_file()
         {
@@ -1231,7 +1231,7 @@ impl App {
     fn export(&mut self) {
         let chat = &self.store.chats[self.index()];
         if let Some(p) = rfd::FileDialog::new()
-            .set_title(crate::i18n::tr("Сохранить разговор"))
+            .set_title(crate::i18n::tr("Save conversation"))
             .set_file_name(format!("loc.ai-{}.md", chat.id))
             .add_filter("Markdown", &["md"])
             .save_file()

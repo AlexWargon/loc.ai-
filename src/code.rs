@@ -355,7 +355,7 @@ pub fn panel(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let copied_id = id.with("copied");
                                 let copied = ui.ctx().data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|t| ui.ctx().input(|i| i.time) - t < 1.5);
-                                let label = if copied { crate::i18n::tr("Скопировано") } else { crate::i18n::tr("Копировать") };
+                                let label = if copied { crate::i18n::tr("Copied") } else { crate::i18n::tr("Copy") };
                                 let button = egui::Button::new(RichText::new(label).size(theme::size::CAPTION).color(if copied { p.green } else { p.muted })).frame(false);
                                 if ui.add(button).clicked() {
                                     ui.ctx().copy_text(code.to_string());
@@ -390,7 +390,7 @@ pub fn panel(
 pub fn block(ui: &mut egui::Ui, id: egui::Id, lang: &str, code: &str, font_size: f32) {
     let p = theme::current(ui.ctx());
     let size = (font_size * 0.8).clamp(12.0, 20.0);
-    let name = if lang.is_empty() { crate::i18n::tr("код").to_string() } else { lang.to_string() };
+    let name = if lang.is_empty() { crate::i18n::tr("code").to_string() } else { lang.to_string() };
     panel(ui, id, &name, |_| {}, Some(code), None, highlight(code, lang, FontId::monospace(size), &p));
     ui.add_space(6.0);
 }

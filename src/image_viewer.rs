@@ -259,17 +259,17 @@ impl ImageViewer {
                 ui.style_mut().text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(theme::size::UI));
                 ui.horizontal(|ui| {
                     ui.add_sized([ui.available_width() - 42.0, 30.0], egui::Label::new(RichText::new(&self.name).strong()).truncate()).on_hover_text(&self.name);
-                    close |= ui.add_sized([30.0, 30.0], egui::Button::new("×").frame(false)).on_hover_text(tr("Закрыть изображение · Esc")).clicked();
+                    close |= ui.add_sized([30.0, 30.0], egui::Button::new("×").frame(false)).on_hover_text(tr("Close image · Esc")).clicked();
                 });
                 ui.add_enabled_ui(self.texture.is_some(), |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        if ui.add_enabled(self.zoom > 0.02, egui::Button::new("−")).on_hover_text(tr("Уменьшить")).clicked() { self.zoom_at(self.zoom / 1.25, egui::Vec2::ZERO); }
+                        if ui.add_enabled(self.zoom > 0.02, egui::Button::new("−")).on_hover_text(tr("Zoom out")).clicked() { self.zoom_at(self.zoom / 1.25, egui::Vec2::ZERO); }
                         ui.label(format!("{:.0}%", self.zoom * 100.0));
-                        if ui.add_enabled(self.zoom < 16.0, egui::Button::new("+")).on_hover_text(tr("Увеличить")).clicked() { self.zoom_at(self.zoom * 1.25, egui::Vec2::ZERO); }
+                        if ui.add_enabled(self.zoom < 16.0, egui::Button::new("+")).on_hover_text(tr("Zoom in")).clicked() { self.zoom_at(self.zoom * 1.25, egui::Vec2::ZERO); }
                         if ui.button("100%").clicked() { self.zoom = 1.0; self.fit = false; self.pan = egui::Vec2::ZERO; }
-                        if ui.button(tr("Вписать")).clicked() { self.fit = true; }
+                        if ui.button(tr("Fit")).clicked() { self.fit = true; }
                         if self.original.x > 0.0 { ui.label(RichText::new(format!("{:.0} × {:.0} px", self.original.x, self.original.y)).color(colors.muted)); }
-                        if self.preview_only { ui.label(tr("Сохранённое превью")); }
+                        if self.preview_only { ui.label(tr("Saved preview")); }
                     });
                 });
                 let (rect, response) = ui.allocate_exact_size(egui::vec2(size.x, (size.y - 115.0).max(100.0)), egui::Sense::click_and_drag());
@@ -297,12 +297,12 @@ impl ImageViewer {
                     let image_rect = egui::Rect::from_center_size(rect.center() + self.pan, self.original * self.zoom);
                     painter.image(self.texture.as_ref().unwrap().id(), image_rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                 } else if let Some(error) = &self.error {
-                    painter.text(rect.center(), egui::Align2::CENTER_CENTER, tr("Не удалось открыть изображение"), egui::FontId::proportional(theme::size::EMPHASIS), colors.text);
+                    painter.text(rect.center(), egui::Align2::CENTER_CENTER, tr("Could not open image"), egui::FontId::proportional(theme::size::EMPHASIS), colors.text);
                     response.on_hover_text(tr(error));
                 } else {
                     ui.put(egui::Rect::from_center_size(rect.center(), egui::vec2(30.0, 30.0)), egui::Spinner::new());
                 }
-                ui.add(egui::Label::new(RichText::new(tr("Колесо — масштаб · перетаскивание — перемещение · двойной клик — вписать / увеличить")).size(theme::size::SMALL).color(colors.muted)).wrap());
+                ui.add(egui::Label::new(RichText::new(tr("Scroll to zoom · drag to pan · double-click to fit / zoom in")).size(theme::size::SMALL).color(colors.muted)).wrap());
             });
         if self.zoom != previous_zoom {
             ctx.request_repaint();

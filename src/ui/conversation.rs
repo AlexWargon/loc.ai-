@@ -24,26 +24,20 @@ pub(crate) fn stats_line(s: &GenerationStats, elapsed: f64) -> String {
         .unwrap_or_else(|| "— t/s".into());
     let output = s
         .output_tokens
-        .map(|v| lformat!("{v} ток.", "{v} tokens"))
-        .unwrap_or_else(|| tr("— ток.").into());
+        .map(|v| crate::lformat!("{0} tokens", v))
+        .unwrap_or_else(|| tr("— tokens").into());
     let ttft = s
         .ttft_s
-        .map(|v| lformat!(" · первый {v:.2} с", " · first token {v:.2} s"))
+        .map(|v| crate::lformat!(" · first token {0:.2} s", v))
         .unwrap_or_default();
     let omitted = s
         .omitted_messages
         .filter(|n| *n > 0)
         .map(|n| {
-            lformat!(
-                " · ранних сообщений вне контекста: {n}",
-                " · earlier messages left out of context: {n}"
-            )
+            crate::lformat!(" · earlier messages left out of context: {0}", n)
         })
         .unwrap_or_default();
-    lformat!(
-        "{speed} · {elapsed:.1} с · {output}{ttft}{omitted}",
-        "{speed} · {elapsed:.1} s · {output}{ttft}{omitted}"
-    )
+    crate::lformat!("{0} · {1:.1} s · {2}{3}{4}", speed, elapsed, output, ttft, omitted)
 }
 /// "23 слова" with the right Russian plural.
 pub(crate) fn words(n: usize) -> String {
@@ -86,7 +80,7 @@ pub(crate) fn reasoning_block(ui: &mut egui::Ui, id: egui::Id, text: &str, think
                 } else {
                     ui.painter().circle_stroke(dot.center(), 3.5, egui::Stroke::new(1.3, colors.accent));
                 }
-                ui.label(RichText::new(if thinking_now { tr("Размышляет…") } else { tr("Размышления") }).size(theme::size::SMALL).color(colors.text));
+                ui.label(RichText::new(if thinking_now { tr("Thinking…") } else { tr("Thinking") }).size(theme::size::SMALL).color(colors.text));
                 if !open || ui.available_width() > 210.0 {
                     ui.label(RichText::new(words(text.split_whitespace().count())).font(theme::figures(theme::size::SMALL)).color(colors.muted));
                 }
@@ -101,7 +95,7 @@ pub(crate) fn reasoning_block(ui: &mut egui::Ui, id: egui::Id, text: &str, think
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if open {
-                        let label = if mode == Full { tr("Компактный вид") } else { tr("Раскрыть целиком") };
+                        let label = if mode == Full { tr("Compact view") } else { tr("Expand fully") };
                         let button = ui.button(RichText::new(label).size(theme::size::SMALL).color(colors.accent));
                         button_left = Some(button.rect.left());
                         if button.clicked() { next = if mode == Full { Compact } else { Full }; }
@@ -217,11 +211,11 @@ impl App {
             ui.add_space(20.0);
             ui.label(RichText::new(self.model_label()).size(theme::size::TITLE).color(colors.text));
             ui.add_space(6.0);
-            ui.label(RichText::new(tr("Загружается в память")).size(theme::size::EMPHASIS).color(colors.muted));
+            ui.label(RichText::new(tr("Loading into memory")).size(theme::size::EMPHASIS).color(colors.muted));
             ui.add_space(14.0);
             ui.label(RichText::new(clock_duration(seconds)).font(theme::figures(theme::size::DISPLAY)).color(colors.accent));
             ui.add_space(18.0);
-            ui.label(RichText::new(tr("Модель читается с диска в оперативную память и видеопамять. Это может занять несколько минут; ход загрузки видно по приборам ОЗУ и VRAM вверху.")).size(theme::size::SMALL).color(colors.muted));
+            ui.label(RichText::new(tr("The model is read from disk into RAM and video memory. This can take a few minutes; watch the RAM and VRAM gauges at the top to follow it.")).size(theme::size::SMALL).color(colors.muted));
         });
     }
     pub(crate) fn reply_status(&self, ui: &mut egui::Ui) {
@@ -282,9 +276,9 @@ impl App {
                     .color(colors.green),
                 )
                 .on_hover_text(if self.busy {
-                    tr("Скорость генерации за последние 2 секунды")
+                    tr("Generation speed over the last 2 seconds")
                 } else {
-                    tr("Средняя скорость завершённого ответа")
+                    tr("Average speed of the finished response")
                 });
                 let elapsed = if self.busy {
                     self.request_started
@@ -295,7 +289,7 @@ impl App {
                 };
                 ui.label(RichText::new("·").color(colors.muted));
                 ui.label(
-                    RichText::new(lformat!("{elapsed:.1} с", "{elapsed:.1} s"))
+                    RichText::new(crate::lformat!("{0:.1} s", elapsed))
                         .size(theme::size::UI)
                         .color(colors.muted),
                 );
@@ -307,7 +301,7 @@ impl App {
         if let Some((id, mut title)) = self.rename_chat.clone() {
             let mut done = false;
             let mut cancel = false;
-            egui::Window::new(tr("Переименовать чат"))
+            egui::Window::new(tr("Rename chat"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -317,10 +311,10 @@ impl App {
                         done = ui
                             .add_enabled(
                                 !title.trim().is_empty(),
-                                egui::Button::new(tr("Сохранить")),
+                                egui::Button::new(tr("Save")),
                             )
                             .clicked();
-                        cancel = ui.button(tr("Отмена")).clicked();
+                        cancel = ui.button(tr("Cancel")).clicked();
                     });
                 });
             if done {
@@ -344,8 +338,8 @@ impl App {
                 .iter()
                 .find(|c| c.id == id)
                 .map(|c| c.title.as_str())
-                .unwrap_or(tr("Чат"));
-            egui::Window::new(tr("Удалить чат?"))
+                .unwrap_or(tr("Chat"));
+            egui::Window::new(tr("Delete chat?"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -361,9 +355,9 @@ impl App {
                     );
                     ui.horizontal(|ui| {
                         yes = ui
-                            .add_enabled(!self.busy, egui::Button::new(tr("Удалить")))
+                            .add_enabled(!self.busy, egui::Button::new(tr("Delete")))
                             .clicked();
-                        no = ui.button(tr("Отмена")).clicked();
+                        no = ui.button(tr("Cancel")).clicked();
                     });
                 });
             if yes {
@@ -445,11 +439,11 @@ impl App {
                     ui.vertical_centered(|ui| {
                         ui.horizontal(|ui| { ui.add_space((ui.available_width() / 2.0 - 22.0).max(0.0)); star(ui,44.0); });
                         ui.add_space(20.0);
-                        ui.label(RichText::new(tr("Начнём разговор?")).size(theme::size::DISPLAY).color(colors.text));
+                        ui.label(RichText::new(tr("Start a conversation?")).size(theme::size::DISPLAY).color(colors.text));
                         ui.add_space(10.0);
-                        ui.label(RichText::new(tr("Локальная модель. Ваше пространство.")).size(theme::size::EMPHASIS).color(colors.muted));
+                        ui.label(RichText::new(tr("Local model. Your space.")).size(theme::size::EMPHASIS).color(colors.muted));
                         ui.add_space(20.0);
-                        ui.label(RichText::new(tr("История сохраняется автоматически на этом компьютере.")).size(theme::size::SMALL).color(colors.muted));
+                        ui.label(RichText::new(tr("History is saved automatically on this computer.")).size(theme::size::SMALL).color(colors.muted));
                     });
                     return;
                 }
@@ -505,17 +499,17 @@ impl App {
                                                 let live = self.busy && n + 1 == self.store.chats[i].messages.len();
                                                 model_icon(ui,self.store.settings.model_icon_size,self.store.settings.model_icon,live);
                                             }
-                                            ui.add(egui::Label::new(RichText::new(if user {tr("Вы")} else if m.model_name.is_empty() {tr("Ассистент")} else {&m.model_name})
+                                            ui.add(egui::Label::new(RichText::new(if user {tr("You")} else if m.model_name.is_empty() {tr("Assistant")} else {&m.model_name})
                                                 .size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(if user {colors.accent} else {colors.muted})).truncate());
                                         });
                                         ui.add_space(4.0);
                                         if let Some((index,text)) = &mut self.editing {
                                             if *index == n {
                                                 ui.add(egui::TextEdit::multiline(text).font(egui::FontId::proportional(self.store.settings.font_size)).desired_width(f32::INFINITY).desired_rows(3));
-                                                ui.label(RichText::new(tr("Продолжение появится в новой ветке. Исходный чат сохранится.")).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted));
+                                                ui.label(RichText::new(tr("The conversation will continue in a new branch. The original chat is preserved.")).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted));
                                                 ui.horizontal_wrapped(|ui| {
-                                                    if ui.add_enabled(can_reply && !self.busy && !self.connecting && (!text.trim().is_empty() || !m.attachments.is_empty()),egui::Button::new(tr("Отправить правку"))).clicked(){action=Some(Action::SaveEdit(n,text.clone()));}
-                                                    if ui.small_button(tr("Отмена")).clicked(){action=Some(Action::CancelEdit);}
+                                                    if ui.add_enabled(can_reply && !self.busy && !self.connecting && (!text.trim().is_empty() || !m.attachments.is_empty()),egui::Button::new(tr("Send edit"))).clicked(){action=Some(Action::SaveEdit(n,text.clone()));}
+                                                    if ui.small_button(tr("Cancel")).clicked(){action=Some(Action::CancelEdit);}
                                                 });
                                                 return;
                                             }
@@ -574,7 +568,7 @@ impl App {
                                         if m.content.is_empty() && m.attachments.is_empty() {
                                             ui.horizontal(|ui| {
                                                 if streaming {crate::motion::dots(ui,colors.accent,(self.store.settings.font_size-2.0).clamp(14.0,22.0));}
-                                                ui.label(RichText::new(if self.busy && n+1==self.store.chats[i].messages.len() {tr(self.reply_state.label())} else if m.interrupted {tr("Ответ прерван")} else {tr("Готовлю ответ…")}).color(colors.muted));
+                                                ui.label(RichText::new(if self.busy && n+1==self.store.chats[i].messages.len() {tr(self.reply_state.label())} else if m.interrupted {tr("Response interrupted")} else {tr("Preparing response…")}).color(colors.muted));
                                             });
                                         }
                                         if let Some(stats)=&m.stats {
@@ -586,13 +580,13 @@ impl App {
                                         if m.plan && !self.busy && n+1==self.store.chats[i].messages.len() && self.store.chats[i].agent.enabled && self.store.chats[i].agent.plan_first && !m.content.is_empty() {
                                             ui.add_space(10.0);
                                             ui.horizontal_wrapped(|ui| {
-                                                let go=egui::Button::new(RichText::new(tr("Выполнить план")).size(theme::size::EMPHASIS).color(colors.bg)).fill(colors.accent).corner_radius(9).min_size(egui::vec2(0.0,34.0));
-                                                if ui.add_enabled(can_reply && !self.connecting, go).on_hover_text(tr("Агент начнёт работу строго по этому плану")).clicked() {action=Some(Action::ExecutePlan);}
+                                                let go=egui::Button::new(RichText::new(tr("Carry out the plan")).size(theme::size::EMPHASIS).color(colors.bg)).fill(colors.accent).corner_radius(9).min_size(egui::vec2(0.0,34.0));
+                                                if ui.add_enabled(can_reply && !self.connecting, go).on_hover_text(tr("The agent starts working strictly to this plan")).clicked() {action=Some(Action::ExecutePlan);}
                                                 ui.add_space(6.0);
-                                                ui.label(RichText::new(tr("или напишите, что поменять в плане")).size(theme::size::SMALL).color(colors.muted));
+                                                ui.label(RichText::new(tr("or write what to change in the plan")).size(theme::size::SMALL).color(colors.muted));
                                             });
                                         }
-                                        if m.interrupted && !m.content.is_empty() {ui.label(RichText::new(tr("Ответ прерван; текст сохранён")).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted));}
+                                        if m.interrupted && !m.content.is_empty() {ui.label(RichText::new(tr("Response interrupted; text saved")).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted));}
                                     });
                                 });
                                 // Actions stay readable but quiet; hovering the message brings them forward.
@@ -604,12 +598,12 @@ impl App {
                                 let time_shown = crate::motion::toggle(ctx, ui.id().with("time-reveal"), hovered, 0.15);
                                 ui.allocate_ui_with_layout(egui::vec2(width,0.0),egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),|ui| {
                                     ui.multiply_opacity(0.45 + 0.55 * reveal);
-                                    if !m.content.is_empty() && ui.add(egui::Button::new(RichText::new(tr("Копировать")).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted)).frame(false)).clicked() {ctx.copy_text(m.content.clone());}
+                                    if !m.content.is_empty() && ui.add(egui::Button::new(RichText::new(tr("Copy")).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted)).frame(false)).clicked() {ctx.copy_text(m.content.clone());}
                                     if !self.busy {
                                         if user {
-                                            if ui.add(egui::Button::new(RichText::new(tr("Изменить")).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted)).frame(false)).clicked(){action=Some(Action::Edit(n,m.content.clone()));}
+                                            if ui.add(egui::Button::new(RichText::new(tr("Edit")).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted)).frame(false)).clicked(){action=Some(Action::Edit(n,m.content.clone()));}
                                         } else {
-                                            if ui.add_enabled(can_reply && !self.connecting,egui::Button::new(RichText::new(tr("Повторить")).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted)).frame(false)).clicked(){action=Some(Action::Retry(n));}
+                                            if ui.add_enabled(can_reply && !self.connecting,egui::Button::new(RichText::new(tr("Retry")).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted)).frame(false)).clicked(){action=Some(Action::Retry(n));}
                                             if m.versions.len()>1 {
                                                 if ui.add_enabled(m.version_index>0,egui::Button::new(RichText::new("‹").size(20.0)).frame(false)).clicked(){action=Some(Action::Version(n,m.version_index-1));}
                                                 ui.label(RichText::new(format!("{} / {}",m.version_index+1,m.versions.len())).size((self.store.settings.font_size-3.0).clamp(14.0,20.0)).color(colors.muted));
@@ -649,9 +643,9 @@ impl App {
                     let rect=egui::Rect::from_center_size(
                         egui::pos2(scroll.inner_rect.center().x,scroll.inner_rect.bottom()-25.0),
                         egui::vec2((scroll.inner_rect.width()-16.0).clamp(120.0,250.0),38.0));
-                    if ui.put(rect,egui::Button::new(RichText::new(tr("↓ К последнему сообщению")).size(theme::size::EMPHASIS).color(colors.text))
+                    if ui.put(rect,egui::Button::new(RichText::new(tr("↓ Latest message")).size(theme::size::EMPHASIS).color(colors.text))
                         .fill(colors.surface).stroke(egui::Stroke::new(1.0,colors.line)).corner_radius(19))
-                        .on_hover_text(tr("Вернуться вниз и следить за новыми сообщениями")).clicked() {
+                        .on_hover_text(tr("Go to the bottom and follow new messages")).clicked() {
                         let mut state=egui::scroll_area::State::default();
                         state.offset=egui::vec2(scroll.state.offset.x,(scroll.content_size.y-scroll.inner_rect.height()).max(0.0));
                         state.store(ctx,scroll.id);
@@ -704,17 +698,17 @@ impl App {
         let (mark, color, word) = crate::agent_ui::subagent_state(sub.status, &colors);
         let full = transcript_width(ui.available_width(), self.store.settings.transcript_width);
         ui.horizontal(|ui| {
-            back |= ui.button(tr("← К чату")).on_hover_text(tr("Вернуться к ответу агента (Esc)")).clicked();
+            back |= ui.button(tr("← Back to chat")).on_hover_text(tr("Back to the agent's answer (Esc)")).clicked();
             ui.add_space(8.0);
             ui.label(RichText::new(mark).color(color));
-            ui.label(RichText::new(crate::lformat!("Суб-агент · шаг {} из {}", "Sub-agent · step {} of {}", sub.step, sub.steps)).size(theme::size::TITLE).color(colors.text));
+            ui.label(RichText::new(crate::lformat!("Sub-agent · step {} of {}", sub.step, sub.steps)).size(theme::size::TITLE).color(colors.text));
             if sub.attempt > 1 {
-                ui.label(RichText::new(crate::lformat!("попытка {}", "attempt {}", sub.attempt)).color(colors.muted));
+                ui.label(RichText::new(crate::lformat!("attempt {}", sub.attempt)).color(colors.muted));
             }
             ui.label(RichText::new(word).color(color));
-            ui.label(RichText::new(crate::lformat!("· ход {} из {}", "· turn {} of {}", sub.turn, sub.max_turns)).color(colors.muted));
+            ui.label(RichText::new(crate::lformat!("· turn {} of {}", sub.turn, sub.max_turns)).color(colors.muted));
         });
-        ui.label(RichText::new(tr("Отдельный контекст: суб-агент видит только задание шага и карту проекта, а не весь чат.")).size(theme::size::SMALL).color(colors.muted));
+        ui.label(RichText::new(tr("A separate context: the sub-agent sees only its step and the project map, not the whole chat.")).size(theme::size::SMALL).color(colors.muted));
         ui.add_space(8.0);
         ui.separator();
         egui::ScrollArea::vertical().id_salt(("subagent-chat", self.store.active, n, k))
@@ -731,7 +725,7 @@ impl App {
                             ui.set_max_width((full * 0.78).min(660.0));
                             // The bubble sits on the right; its text reads from the left.
                             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                                ui.label(RichText::new(tr("Задание шага")).size((font_size - 3.0).clamp(14.0, 20.0)).color(colors.accent));
+                                ui.label(RichText::new(tr("The step")).size((font_size - 3.0).clamp(14.0, 20.0)).color(colors.accent));
                                 ui.add_space(4.0);
                                 ui.add(egui::Label::new(RichText::new(&sub.brief).size(font_size).color(colors.text)).wrap().selectable(true));
                             });
@@ -741,7 +735,7 @@ impl App {
                     egui::Frame::new().inner_margin(16).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             crate::icons::model_icon(ui, self.store.settings.model_icon_size, self.store.settings.model_icon, busy && last && sub.status == crate::model::SubStatus::Running);
-                            ui.label(RichText::new(tr("Суб-агент")).size((font_size - 3.0).clamp(14.0, 20.0)).color(colors.muted));
+                            ui.label(RichText::new(tr("Sub-agent")).size((font_size - 3.0).clamp(14.0, 20.0)).color(colors.muted));
                         });
                         ui.add_space(4.0);
                         let times = m.stats.iter().flat_map(|s| &s.agent_steps)
@@ -773,7 +767,7 @@ impl App {
                         if sub.blocks.is_empty() && running {
                             ui.horizontal(|ui| {
                                 crate::motion::dots(ui, colors.accent, (font_size - 2.0).clamp(14.0, 22.0));
-                                ui.label(RichText::new(tr("Суб-агент думает…")).color(colors.muted));
+                                ui.label(RichText::new(tr("The sub-agent is thinking…")).color(colors.muted));
                             });
                         }
                         if !sub.summary.is_empty() {
@@ -781,7 +775,7 @@ impl App {
                             egui::Frame::new().fill(colors.surface).stroke(egui::Stroke::new(1.0, colors.line)).corner_radius(10).inner_margin(12).show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(mark).color(color));
-                                    ui.label(RichText::new(tr("Отчёт оркестратору")).strong().color(colors.text));
+                                    ui.label(RichText::new(tr("Report to the orchestrator")).strong().color(colors.text));
                                 });
                                 ui.add(egui::Label::new(RichText::new(&sub.summary).color(colors.text)).wrap().selectable(true));
                             });

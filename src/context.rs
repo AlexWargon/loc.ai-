@@ -192,9 +192,7 @@ pub fn fit(
     if total > 0 && !fits(0) {
         if system_cost + costs[total - 1] > budget {
             let need = system.iter().map(turn_tokens).sum::<u64>() + turn_tokens(&history[total - 1].1);
-            return Err(crate::lformat!(
-                "Сообщение не помещается в контекст модели: примерно {} из {} токенов. Сократите текст или вложения, уменьшите «Макс. длину ответа» или выберите модель с большим контекстом.",
-                "The message does not fit into the model context: about {} of {} tokens. Shorten the text or attachments, lower the maximum reply length, or choose a model with a larger context.",
+            return Err(crate::lformat!("The message does not fit into the model context: about {} of {} tokens. Shorten the text or attachments, lower the maximum reply length, or choose a model with a larger context.",
                 need,
                 budget
             ));

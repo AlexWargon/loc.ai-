@@ -229,7 +229,7 @@ impl Manager {
                 Err(_) => {
                     self.rx = None;
                     self.pipe = None;
-                    self.error = tr("Ошибка загрузки").into();
+                    self.error = tr("Download error").into();
                 }
                 Ok(Event::End(result)) => {
                     self.rx = None;
@@ -239,7 +239,7 @@ impl Manager {
                         Err(e) => self.error = e,
                         Ok(v) => match self.action.as_str() {
                             "install" => {
-                                self.message = tr("Установка завершена").into();
+                                self.message = tr("Installation complete").into();
                                 self.refresh = true;
                             }
                             "catalog" => self.catalog = v,
@@ -253,7 +253,7 @@ impl Manager {
                                 self.files = v;
                             }
                             "fetch" => {
-                                self.message = format!("{} · {}", tr("Сохранено"), s(&v, "saved"));
+                                self.message = format!("{} · {}", tr("Saved"), s(&v, "saved"));
                                 self.refresh = true;
                             }
                             _ => {
@@ -294,10 +294,10 @@ impl Manager {
         let mut window_contents = |ui: &mut egui::Ui| {
             ui.horizontal_wrapped(|ui| {
                 for (i, name) in [
-                    tr("Каталог Strata"),
+                    tr("Strata catalog"),
                     "Hugging Face",
-                    tr("Загрузки"),
-                    tr("Установка"),
+                    tr("Downloads"),
+                    tr("Installation"),
                 ]
                 .iter()
                 .enumerate()
@@ -316,7 +316,7 @@ impl Manager {
                             .show_percentage(),
                     );
                     if ui
-                        .add_enabled(self.pipe.is_some(), egui::Button::new(tr("Остановить")))
+                        .add_enabled(self.pipe.is_some(), egui::Button::new(tr("Stop")))
                         .clicked()
                     {
                         self.pipe = None;
@@ -326,9 +326,9 @@ impl Manager {
                 ui.colored_label(
                     p.accent,
                     if self.action == "install" {
-                        tr("Идёт установка…")
+                        tr("Installing…")
                     } else {
-                        tr("Загрузка…")
+                        tr("Loading…")
                     },
                 );
             }
@@ -349,7 +349,7 @@ impl Manager {
                         &mut self.extras,
                         format!(
                             "{} · {}",
-                            tr("Дополнительные файлы Vision / MTP"),
+                            tr("Optional Vision / MTP files"),
                             gb(n(r, "extra"))
                         ),
                     );
@@ -357,12 +357,12 @@ impl Manager {
                 let bytes = n(r, "size") + if self.extras { n(r, "extra") } else { 0. };
                 ui.label(format!(
                     "{} {}    ·    {} {}",
-                    tr("Размер"),
+                    tr("Size"),
                     gb(bytes),
-                    tr("Свободно"),
+                    tr("Free"),
                     gb(n(source, "free"))
                 ));
-                ui.weak(tr("Для запуска могут потребоваться дополнительные файлы и место для подготовки. Профиль чата не изменится."));
+                ui.weak(tr("Running this model may require extra files and space for preparation. Your chat profile stays unchanged."));
                 let args = if hf {
                     vec![
                         s(source, "repo").into(),
@@ -377,13 +377,13 @@ impl Manager {
                     ]
                 };
                 ui.horizontal(|ui| {
-                    if ui.button(tr("Назад")).clicked() {
+                    if ui.button(tr("Back")).clicked() {
                         self.selected = None
                     }
                     if ui
                         .add_enabled(
                             !busy && bytes <= n(source, "free"),
-                            egui::Button::new(tr("Скачать")),
+                            egui::Button::new(tr("Download")),
                         )
                         .clicked()
                     {
@@ -402,17 +402,17 @@ impl Manager {
                     ui.horizontal_wrapped(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.filter)
-                                .hint_text(tr("Поиск моделей"))
+                                .hint_text(tr("Search models"))
                                 .desired_width(180.),
                         );
                         egui::ComboBox::from_id_salt("sort_models").show_index(
                             ui,
                             &mut self.sort,
                             3,
-                            |i| [tr("Совместимость"), tr("Размер"), tr("Название")][i],
+                            |i| [tr("Compatibility"), tr("Size"), tr("Name")][i],
                         );
-                        ui.checkbox(&mut self.fit, tr("Подходит моему ПК"));
-                        ui.checkbox(&mut self.direct, tr("Можно скачать"));
+                        ui.checkbox(&mut self.fit, tr("Fits my PC"));
+                        ui.checkbox(&mut self.direct, tr("Direct downloads"));
                     });
                     let rows = filtered(
                         &self.catalog,
@@ -424,22 +424,22 @@ impl Manager {
                     ui.weak(format!(
                         "{}  ·  {}  {}    ·    {}",
                         rows.len(),
-                        tr("Свободно"),
+                        tr("Free"),
                         gb(n(&self.catalog, "free")),
-                        tr("Оценка Strata для этого ПК")
+                        tr("Strata estimate for this PC")
                     ));
                     egui::ScrollArea::vertical().id_salt("strata_models").max_height(height).show(ui,|ui|{
                         for r in rows{
                             ui.horizontal(|ui|{
                                 ui.allocate_ui_with_layout(egui::vec2((ui.available_width()-155.).max(135.),45.),egui::Layout::top_down(egui::Align::Min),|ui|{
                                     ui.label(RichText::new(s(r,"title")).strong());
-                                    let status=match rank(r){0=>tr("Подходит"),1=>tr("Нужна проверка"),2=>tr("Может работать медленнее"),_=>tr("Мало места на диске")};
+                                    let status=match rank(r){0=>tr("Fits"),1=>tr("Needs review"),2=>tr("May run slower"),_=>tr("Low disk space")};
                                     ui.colored_label(if rank(r)==0{p.green}else{p.accent},format!("{}   ·   {}   ·   RAM {:.1} / VRAM {:.1} GB{}{}",status,gb(n(r,"size")),n(r,"ram"),n(r,"vram"),if r["images"]==true{"   ·   Vision"}else{""},if r["experimental"]==true{"   ·   Exp."}else{""}));
                                 });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                                    if r["installed"]==true{ui.colored_label(p.green,tr("Установлено"));}
-                                    else if r["direct"]!=true{ui.weak(tr("Через Strata Launch"));}
-                                    else if ui.add_enabled(!busy,egui::Button::new(tr("Скачать"))).clicked(){self.selected=Some(r.clone());self.extras=false;}
+                                    if r["installed"]==true{ui.colored_label(p.green,tr("Installed"));}
+                                    else if r["direct"]!=true{ui.weak(tr("Via Strata Launch"));}
+                                    else if ui.add_enabled(!busy,egui::Button::new(tr("Download"))).clicked(){self.selected=Some(r.clone());self.extras=false;}
                                 });
                             });
                             ui.separator();
@@ -452,7 +452,7 @@ impl Manager {
                         "Очередь Strata работает в фоне. При отмене загруженные части сохраняются.",
                     ));
                     if items(&self.queue, "items").is_empty() && !busy {
-                        ui.label(tr("Нет загрузок Strata"));
+                        ui.label(tr("No Strata downloads"));
                     }
                     egui::ScrollArea::vertical()
                         .max_height(height)
@@ -475,13 +475,13 @@ impl Manager {
                                     let active =
                                         matches!(state, "queued" | "running" | "verifying");
                                     for (show, name, op) in [
-                                        (active, tr("Пауза"), "pause"),
+                                        (active, tr("Pause"), "pause"),
                                         (
                                             matches!(state, "paused" | "failed" | "cancelled"),
-                                            tr("Продолжить"),
+                                            tr("Resume"),
                                             "resume",
                                         ),
-                                        (active || state == "paused", tr("Отменить"), "cancel"),
+                                        (active || state == "paused", tr("Cancel"), "cancel"),
                                     ] {
                                         if show
                                             && ui
@@ -517,7 +517,7 @@ impl Manager {
                 _ => {
                     let missing = self.version.is_empty();
                     ui.heading(format!("Strata Terminal {}", self.version.trim()));
-                    ui.label(if missing{tr("Установить Strata Terminal из GitHub в папку runtime без изменения PATH.")}else{tr("Терминал установлен. Установить или обновить движок для видеокарты через Strata Update.")});
+                    ui.label(if missing{tr("Install Strata Terminal from GitHub into runtime without changing PATH.")}else{tr("Terminal installed. Install or update the GPU engine through Strata Update.")});
                     ui.weak(root.join("runtime").display().to_string());
                     if in_use {
                         ui.label(tr(
@@ -526,15 +526,15 @@ impl Manager {
                     }
                     ui.checkbox(
                         &mut self.confirm_install,
-                        tr("Скачать и установить компоненты Strata"),
+                        tr("Download and install Strata components"),
                     );
                     if ui
                         .add_enabled(
                             !busy && !in_use && self.confirm_install,
                             egui::Button::new(if missing {
-                                tr("Установить Strata")
+                                tr("Install Strata")
                             } else {
-                                tr("Установить движок")
+                                tr("Install engine")
                             }),
                         )
                         .clicked()
@@ -545,7 +545,7 @@ impl Manager {
                 }
             }
         };
-        egui::Window::new(tr("Загрузки моделей"))
+        egui::Window::new(tr("Model downloads"))
             .id("model_downloads".into())
             .open(&mut open)
             .default_width(720.)
@@ -641,16 +641,16 @@ impl Manager {
         let mut request = None;
         let hf = &mut self.browser;
         let sorts = [
-            tr("По скачиваниям"),
-            tr("В тренде"),
-            tr("Недавно обновлены"),
-            tr("По лайкам"),
+            tr("Most downloads"),
+            tr("Trending"),
+            tr("Recently updated"),
+            tr("Most likes"),
         ];
         ui.horizontal_wrapped(|ui| {
             let input = ui.add(
                 egui::TextEdit::singleline(&mut hf.query)
                     .desired_width((ui.available_width() - 275.).max(170.))
-                    .hint_text(tr("Модель, автор/модель или ссылка")),
+                    .hint_text(tr("Model, author/model or link")),
             );
             let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let previous = hf.sort;
@@ -660,7 +660,7 @@ impl Manager {
                     .show_index(ui, &mut hf.sort, 4, |i| sorts[i]);
             });
             if (ui
-                .add_enabled(!busy, egui::Button::new(tr("Найти")))
+                .add_enabled(!busy, egui::Button::new(tr("Search")))
                 .clicked()
                 || enter
                 || previous != hf.sort)
@@ -674,11 +674,11 @@ impl Manager {
         });
         if !self.files.is_null() {
             ui.horizontal_wrapped(|ui| {
-                if ui.button(tr("Назад")).clicked() {
+                if ui.button(tr("Back")).clicked() {
                     self.files = Value::Null;
                 }
                 ui.strong(s(&self.files, "repo"));
-                ui.weak(format!("{} {}", tr("Свободно"), gb(n(&self.files, "free"))));
+                ui.weak(format!("{} {}", tr("Free"), gb(n(&self.files, "free"))));
             });
             if self.files.is_null() {
                 return request;
@@ -686,24 +686,24 @@ impl Manager {
             ui.horizontal_wrapped(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut hf.file_filter)
-                        .hint_text(tr("Файл или квантизация"))
+                        .hint_text(tr("File or quantization"))
                         .desired_width(185.),
                 );
                 egui::ComboBox::from_id_salt("hf_file_sort").show_index(
                     ui,
                     &mut hf.file_order,
                     3,
-                    |i| [tr("Совместимость"), tr("Размер"), tr("Название")][i],
+                    |i| [tr("Compatibility"), tr("Size"), tr("Name")][i],
                 );
-                ui.checkbox(&mut hf.fits, tr("Хватит места"));
+                ui.checkbox(&mut hf.fits, tr("Fits on disk"));
                 ui.checkbox(&mut hf.verified, "Strata · SHA-256");
             });
-            ui.weak(tr("Совпадение SHA-256 подтверждает файл из каталога Strata. Для запуска может понадобиться полный комплект."));
+            ui.weak(tr("A matching SHA-256 identifies a Strata catalog file. Running the model may require the full set."));
             let rows = hf.variants(&self.files);
             if items(&self.files, "files").is_empty() {
-                ui.label(tr("Нет полных наборов GGUF с SHA-256"));
+                ui.label(tr("No complete GGUF sets with SHA-256"));
             } else if rows.is_empty() {
-                ui.label(tr("Измените фильтры или очистите поле поиска."));
+                ui.label(tr("Change the filters or clear the search field."));
             }
             egui::ScrollArea::vertical()
                 .id_salt((
@@ -732,21 +732,21 @@ impl Manager {
                             if ui
                                 .add_enabled(
                                     !busy && size <= n(&self.files, "free"),
-                                    egui::Button::new(tr("Скачать")),
+                                    egui::Button::new(tr("Download")),
                                 )
                                 .clicked()
                             {
                                 self.selected = Some(file.clone());
                                 self.extras = false;
                             }
-                            ui.weak(format!("{} {}", tr("Файлов"), file["count"]));
+                            ui.weak(format!("{} {}", tr("Files"), file["count"]));
                             if size > n(&self.files, "free") {
-                                ui.colored_label(p.danger, tr("Мало места на диске"));
+                                ui.colored_label(p.danger, tr("Low disk space"));
                             }
                             if file["known"] == true {
-                                ui.colored_label(p.green, tr("Есть в каталоге Strata"));
+                                ui.colored_label(p.green, tr("In the Strata catalog"));
                             } else {
-                                ui.weak(tr("Совместимость не проверена"));
+                                ui.weak(tr("Compatibility unverified"));
                             }
                         });
                         ui.separator();
@@ -757,14 +757,14 @@ impl Manager {
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut hf.quant)
-                    .hint_text(tr("Квант · Q4, IQ3, BF16"))
+                    .hint_text(tr("Quant · Q4, IQ3, BF16"))
                     .desired_width(175.),
             );
             ui.checkbox(&mut hf.vision, "Vision");
             ui.checkbox(&mut hf.mtp, "MTP");
-            ui.checkbox(&mut hf.strata, tr("Кандидаты Strata"))
-                .on_hover_text(tr("Совпало имя файла. SHA-256 проверяется при открытии."));
-            if ui.small_button(tr("Сбросить фильтры")).clicked() {
+            ui.checkbox(&mut hf.strata, tr("Strata candidates"))
+                .on_hover_text(tr("Filename match. SHA-256 is compared when you open the repository."));
+            if ui.small_button(tr("Reset filters")).clicked() {
                 hf.quant.clear();
                 hf.vision = false;
                 hf.mtp = false;
@@ -793,12 +793,12 @@ impl Manager {
             s(&self.hits, "query"),
             rows.len(),
             repos.len(),
-            tr("До 80 публичных GGUF за запрос")
+            tr("Up to 80 public GGUF repositories per search")
         ));
         if repos.is_empty() {
-            ui.label(tr("Ничего не найдено"));
+            ui.label(tr("No results"));
         } else if rows.is_empty() {
-            ui.label(tr("Измените фильтры или очистите поле поиска."));
+            ui.label(tr("Change the filters or clear the search field."));
         }
         let id = (
             "hf_repos",
@@ -837,7 +837,7 @@ impl Manager {
                                 ui.weak(format!(
                                     "↓ {}    ·    {} {}    ·    {}",
                                     compact(n(repo, "downloads")),
-                                    tr("Лайки"),
+                                    tr("Likes"),
                                     compact(n(repo, "likes")),
                                     s(repo, "updated")
                                 ));
@@ -854,7 +854,7 @@ impl Manager {
                             if n(repo, "context") > 0. {
                                 details.push(format!(
                                     "{} {}",
-                                    tr("Контекст"),
+                                    tr("Context"),
                                     n(repo, "context") as u64
                                 ));
                             }
@@ -866,7 +866,7 @@ impl Manager {
                             }
                             ui.horizontal_wrapped(|ui| {
                                 if repo["candidate"] == true {
-                                    ui.colored_label(p.accent, tr("Кандидат Strata"))
+                                    ui.colored_label(p.accent, tr("Strata candidate"))
                                         .on_hover_text(tr(
                                             "Совпало имя файла. SHA-256 проверяется при открытии.",
                                         ));
@@ -894,7 +894,7 @@ impl Manager {
                                         !busy,
                                         egui::Button::new(format!(
                                             "{}  {}  ›",
-                                            tr("Файлы"),
+                                            tr("Files"),
                                             repo["count"]
                                         )),
                                     )

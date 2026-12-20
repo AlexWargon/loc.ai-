@@ -6,16 +6,16 @@ pub(crate) fn stats_fields(ui: &mut egui::Ui, s: &GenerationStats) {
     let colors = theme::current(ui.ctx());
     let mut fields: Vec<(&str, String)> = vec![];
     if let Some(v) = s.tokens_per_s {
-        fields.push((tr("скорость"), lformat!("{v:.1} т/с", "{v:.1} t/s")));
+        fields.push((tr("speed"), crate::lformat!("{0:.1} t/s", v)));
     }
     if s.elapsed_s > 0.0 {
-        fields.push((tr("время"), lformat!("{:.1} с", "{:.1} s", s.elapsed_s)));
+        fields.push((tr("time"), crate::lformat!("{:.1} s", s.elapsed_s)));
     }
     if let Some(v) = s.output_tokens {
-        fields.push((tr("токенов"), v.to_string()));
+        fields.push((tr("tokens"), v.to_string()));
     }
     if let Some(v) = s.ttft_s {
-        fields.push((tr("первый токен"), lformat!("{v:.2} с", "{v:.2} s")));
+        fields.push((tr("first token"), crate::lformat!("{0:.2} s", v)));
     }
     let response = ui
         .horizontal_wrapped(|ui| {
@@ -30,14 +30,11 @@ pub(crate) fn stats_fields(ui: &mut egui::Ui, s: &GenerationStats) {
         })
         .response;
     if s.speed_source == "client" {
-        response.on_hover_text(tr("Скорость измерена программой: сервер её не сообщил."));
+        response.on_hover_text(tr("Speed measured by the app: the server did not report it."));
     }
     if let Some(n) = s.omitted_messages.filter(|n| *n > 0) {
         ui.label(
-            RichText::new(lformat!(
-                "Ранних сообщений вне контекста: {n}",
-                "Earlier messages left out of context: {n}"
-            ))
+            RichText::new(crate::lformat!("Earlier messages left out of context: {0}", n))
             .size(theme::size::CAPTION)
             .color(colors.accent),
         );
@@ -72,17 +69,17 @@ pub(crate) const CONTEXT_SIZES: [u64; 9] = [4096, 8192, 16384, 24576, 32768, 491
 pub(crate) fn context_parts(b: &crate::context::Breakdown, p: &theme::Palette) -> Vec<(String, u64, Color32)> {
     let mut parts = vec![];
     if b.instructions > 0 {
-        parts.push((tr("Системная инструкция").to_string(), b.instructions, p.muted));
+        parts.push((tr("System prompt").to_string(), b.instructions, p.muted));
     }
     if b.agent > 0 {
-        parts.push((tr("Агент и инструменты").to_string(), b.agent, p.link));
+        parts.push((tr("Agent and tools").to_string(), b.agent, p.link));
     }
-    parts.push((lformat!("Сообщения ({})", "Messages ({})", b.sent_messages), b.messages, p.accent));
+    parts.push((crate::lformat!("Messages ({})", b.sent_messages), b.messages, p.accent));
     if b.attachment_count > 0 {
-        parts.push((lformat!("Вложения ({})", "Attachments ({})", b.attachment_count), b.attachments, p.green));
+        parts.push((crate::lformat!("Attachments ({})", b.attachment_count), b.attachments, p.green));
     }
-    parts.push((tr("Резерв под ответ").to_string(), b.reply, p.accent.gamma_multiply(0.35)));
-    parts.push((tr("Свободно").to_string(), b.free, p.line));
+    parts.push((tr("Reserved for the reply").to_string(), b.reply, p.accent.gamma_multiply(0.35)));
+    parts.push((tr("Free").to_string(), b.free, p.line));
     parts
 }
 /// Claude-Code-style view of the context: one segmented bar, then a legend
@@ -123,20 +120,16 @@ pub(crate) fn context_view(ui: &mut egui::Ui, b: &crate::context::Breakdown, ser
     };
     ui.add_space(4.0);
     if b.omitted > 0 {
-        note(ui, lformat!(
-            "Не вошли: {} старых сообщений — модель их не видит.",
-            "Left out: {} older messages; the model does not see them.",
+        note(ui, crate::lformat!("Left out: {} older messages; the model does not see them.",
             b.omitted
         ));
     }
     if server > 0 {
-        note(ui, lformat!(
-            "Последний запрос по данным сервера: {} токенов.",
-            "Last request as reported by the server: {} tokens.",
+        note(ui, crate::lformat!("Last request as reported by the server: {} tokens.",
             server
         ));
     }
-    note(ui, tr("Оценка без токенизатора, подстроенная по ответам сервера.").to_string());
+    note(ui, tr("Estimated without a tokenizer, calibrated on the server's counts.").to_string());
 }
 
 // Token categories are estimates. Keep fixed instructions and tools when possible and match the
@@ -189,8 +182,8 @@ impl App {
         let colors = self.store.settings.theme.palette();
         ui.horizontal(|ui| {
             for (title, selected) in [
-                (tr("Контекст"), !self.settings_open),
-                (tr("Настройки"), self.settings_open),
+                (tr("Context"), !self.settings_open),
+                (tr("Settings"), self.settings_open),
             ] {
                 let r = ui.add(
                     egui::Button::new(RichText::new(title).size(theme::size::EMPHASIS).color(if selected {
@@ -208,7 +201,7 @@ impl App {
                         egui::Stroke::new(2.5, colors.accent.gamma_multiply(t)));
                 }
                 if r.clicked() {
-                    self.settings_open = title == tr("Настройки");
+                    self.settings_open = title == tr("Settings");
                 }
             }
         });
@@ -231,7 +224,7 @@ impl App {
                 ui.visuals_mut().widgets.hovered.bg_stroke.color = colors.accent;
                 let mut changed = false;
                     if self.settings_open {
-                        section(ui,tr("Язык интерфейса"));
+                        section(ui,tr("Interface language"));
                         let mut language=self.store.settings.language;
                         egui::ComboBox::from_id_salt("interface-language").selected_text(match language {i18n::Language::Russian=>"Русский",i18n::Language::English=>"English"}).width(ui.available_width()-8.0).show_ui(ui,|ui| {
                             ui.selectable_value(&mut language,i18n::Language::Russian,"Русский");
@@ -245,7 +238,7 @@ impl App {
                             ctx.request_repaint();
                         }
                         ui.add_space(8.0);ui.separator();
-                        section(ui,tr("Оформление"));
+                        section(ui,tr("Appearance"));
                         self.theme_picker(ui,ctx);
                         ui.add_space(8.0);ui.separator();
                     }
@@ -253,11 +246,11 @@ impl App {
                     let i = self.index();
                     let tokens = self.store.chats[i].last_tokens.max(self.used);
                     let b = self.context_breakdown(ui.ctx());
-                    section(ui, tr("Окно контекста"));
+                    section(ui, tr("Context window"));
                     ui.horizontal(|ui| {
                         let used = format!("≈{} / {}", compact_tokens(b.used()), compact_tokens(b.context));
                         ui.label(RichText::new(used).font(theme::figures(theme::size::UI)).color(colors.text))
-                            .on_hover_text(tr("Занято"));
+                            .on_hover_text(tr("In use"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let pct = b.used() as f32 / b.context.max(1) as f32 * 100.0;
                             ui.label(RichText::new(format!("{pct:.0}%")).font(theme::figures(theme::size::UI)).color(colors.green));
@@ -269,22 +262,22 @@ impl App {
                     self.context_size_picker(ui,ctx);
                     ui.add_space(8.0);
                     ui.separator();
-                    section(ui,tr("Производительность"));
+                    section(ui,tr("Performance"));
                     self.performance(ui);
                     ui.add_space(8.0);
                     ui.separator();
-                    section(ui,tr("Модель"));
+                    section(ui,tr("Model"));
                     self.model_picker(ui,ctx);
                     ui.horizontal_wrapped(|ui| {
-                        if ui.link(tr("Модели Strata…")).clicked() { self.strata_models.open=true; }
-                        if ui.link(tr("Загрузки моделей")).clicked() { self.downloads.open(); }
+                        if ui.link(tr("Strata models…")).clicked() { self.strata_models.open=true; }
+                        if ui.link(tr("Model downloads")).clicked() { self.downloads.open(); }
                     });
-                    disclosure(ui,"generation-options",tr("Параметры генерации"),|ui| {
+                    disclosure(ui,"generation-options",tr("Generation parameters"),|ui| {
                     ui.add_space(15.0);row(ui,"Temperature",&format!("{:.2}",self.store.settings.temperature));
                     changed|=num_slider(ui,&mut self.store.settings.temperature,0.0..=1.5,0.01).changed();
-                    ui.add_space(10.0);row(ui,tr("Максимальный ответ"),&format!("{}",self.store.settings.max_tokens));
+                    ui.add_space(10.0);row(ui,tr("Max output tokens"),&format!("{}",self.store.settings.max_tokens));
                     changed|=num_slider(ui,&mut self.store.settings.max_tokens,256..=8192,64.0).changed();
-                    ui.add_space(10.0);ui.label(RichText::new(tr("Размышления")).size(theme::size::UI).color(colors.muted));
+                    ui.add_space(10.0);ui.label(RichText::new(tr("Thinking")).size(theme::size::UI).color(colors.muted));
                     let mut thinking=self.store.settings.thinking;
                     egui::ComboBox::from_id_salt("thinking-level").selected_text(tr(thinking.label())).width(ui.available_width()-8.0).show_ui(ui,|ui| {
                         for level in crate::model::ThinkingLevel::ALL {
@@ -296,34 +289,34 @@ impl App {
                         changed=true;
                     }
                     changed |= ui.checkbox(&mut self.store.settings.fast_navigation,
-                        tr("Ускорять навигацию агента в Strata"))
-                        .on_hover_text(tr("После поиска, списка файлов или оглавления агент снижает размышления до низкого уровня на один запрос. Выключенные размышления остаются выключенными."))
+                        tr("Speed up agent navigation in Strata"))
+                        .on_hover_text(tr("After a search, file listing or outline, the next agent request uses low reasoning. Off stays off."))
                         .changed();
                     ui.add_space(16.0);
-                    disclosure(ui, "system-instruction", tr("Системная инструкция"), |ui| {
-                    changed|=ui.add(egui::TextEdit::multiline(&mut self.store.settings.system_prompt).font(egui::FontId::proportional(theme::size::UI)).margin(egui::vec2(10.0,9.0)).hint_text(tr("Например: отвечай по-русски, кратко и по делу.")).desired_rows(4).desired_width(f32::INFINITY)).changed();
+                    disclosure(ui, "system-instruction", tr("System prompt"), |ui| {
+                    changed|=ui.add(egui::TextEdit::multiline(&mut self.store.settings.system_prompt).font(egui::FontId::proportional(theme::size::UI)).margin(egui::vec2(10.0,9.0)).hint_text(tr("For example: keep responses clear and concise.")).desired_rows(4).desired_width(f32::INFINITY)).changed();
                     });
-                    disclosure(ui, "advanced-generation", tr("Дополнительные параметры"), |ui| {
+                    disclosure(ui, "advanced-generation", tr("Advanced parameters"), |ui| {
                     ui.add_space(10.0);row(ui,"Top-p",&format!("{:.2}",self.store.settings.top_p));
                     changed|=num_slider(ui,&mut self.store.settings.top_p,0.05..=1.0,0.01).changed();
                     ui.add_space(10.0);row(ui,"Presence penalty",&format!("{:.2}",self.store.settings.presence_penalty));
                     changed|=num_slider(ui,&mut self.store.settings.presence_penalty,0.0..=2.0,0.05).changed();
-                    ui.add(egui::Label::new(RichText::new(tr("Штраф за повтор уже встречавшихся слов. Высокие значения у Qwen вызывают переход на другой язык (например, вставки на китайском); попробуйте 0.5–1.0.")).size(theme::size::SMALL).color(colors.muted)).wrap());
+                    ui.add(egui::Label::new(RichText::new(tr("Penalty for repeating words already used. High values make Qwen switch language (e.g. Chinese insertions); try 0.5–1.0.")).size(theme::size::SMALL).color(colors.muted)).wrap());
                     ui.add_space(10.0);row(ui,"Top-k",&format!("{}",self.store.settings.top_k));
                     changed|=num_slider(ui,&mut self.store.settings.top_k,1..=200,1.0).changed();
-                    ui.add(egui::Label::new(RichText::new(tr("На каждом шаге остаются только k наиболее вероятных токенов. Больше — больше разнообразия, меньше — связнее.")).size(theme::size::SMALL).color(colors.muted)).wrap());
+                    ui.add(egui::Label::new(RichText::new(tr("Only the k most likely tokens are kept at each step. Higher means more variety, lower means more coherence.")).size(theme::size::SMALL).color(colors.muted)).wrap());
                     ui.add_space(10.0);row(ui,"Frequency penalty",&format!("{:.2}",self.store.settings.frequency_penalty));
                     changed|=num_slider(ui,&mut self.store.settings.frequency_penalty,0.0..=2.0,0.05).changed();
-                    ui.add(egui::Label::new(RichText::new(tr("Штраф за частоту: чем чаще токен встречался, тем сильнее он подавляется. Помогает в длинных ответах от повторов.")).size(theme::size::SMALL).color(colors.muted)).wrap());
+                    ui.add(egui::Label::new(RichText::new(tr("Frequency penalty: the more often a token appeared, the harder it is suppressed. Helps long answers avoid repetition.")).size(theme::size::SMALL).color(colors.muted)).wrap());
                     });
                     ui.add_space(8.0);
                     });
-                    disclosure(ui, "computer-memory", tr("Память компьютера"), |ui| self.memory_panel(ui));
-                    disclosure(ui, "generation-statistics", tr("Статистика генерации"), |ui| self.generation_statistics(ui));
+                    disclosure(ui, "computer-memory", tr("System memory"), |ui| self.memory_panel(ui));
+                    disclosure(ui, "generation-statistics", tr("Generation statistics"), |ui| self.generation_statistics(ui));
                 }
                     if self.settings_open{
-                        ui.add_space(10.0);section(ui,tr("Масштаб интерфейса"));
-                        ui.add(egui::Label::new(RichText::new(tr("Левый Ctrl + колесо · шаг 5%")) .size(theme::size::SMALL).color(colors.muted)).wrap());
+                        ui.add_space(10.0);section(ui,tr("Interface scale"));
+                        ui.add(egui::Label::new(RichText::new(tr("Left Ctrl + scroll · 5% steps")) .size(theme::size::SMALL).color(colors.muted)).wrap());
                         let mut scale=(self.store.settings.ui_scale*100.0).round() as i32;
                         ui.horizontal(|ui| {
                             if ui.add_enabled(scale>65,egui::Button::new("−")).clicked(){scale=(scale-5).max(65);}
@@ -335,9 +328,9 @@ impl App {
                         if scale!=(self.store.settings.ui_scale*100.0).round() as i32 {
                             self.store.settings.ui_scale=scale as f32/100.0;ctx.set_zoom_factor(self.store.settings.ui_scale);changed=true;
                         }
-                        ui.add_space(10.0);row(ui,tr("Размер текста"),&format!("{:.0}",self.store.settings.font_size));
+                        ui.add_space(10.0);row(ui,tr("Text size"),&format!("{:.0}",self.store.settings.font_size));
                         changed|=num_slider(ui,&mut self.store.settings.font_size,14.0..=24.0,1.0).changed();
-                        section(ui, tr("Плотность интерфейса"));
+                        section(ui, tr("Interface density"));
                         let density = &mut self.store.settings.density;
                         egui::ComboBox::from_id_salt("interface-density")
                             .selected_text(density.label())
@@ -348,26 +341,26 @@ impl App {
                                     changed |= ui.selectable_value(density, mode, mode.label()).changed();
                                 }
                             });
-                        section(ui, tr("Ширина транскрипта"));
+                        section(ui, tr("Transcript width"));
                         let mut width = self.store.settings.transcript_width;
                         egui::ComboBox::from_id_salt("transcript-width")
-                            .selected_text(if width <= 0.0 { tr("По ширине окна").to_string() } else { format!("{width:.0} px") })
+                            .selected_text(if width <= 0.0 { tr("Full width").to_string() } else { format!("{width:.0} px") })
                             .width((ui.available_width() - 8.0).max(64.0))
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut width, 0.0, tr("По ширине окна"));
+                                ui.selectable_value(&mut width, 0.0, tr("Full width"));
                                 for value in [520, 640, 800, 960, 1120, 1280, 1440, 1600] {
                                     ui.selectable_value(&mut width, value as f32, format!("{value} px"));
                                 }
                             });
                         if width != self.store.settings.transcript_width { self.store.settings.transcript_width = width; changed = true; }
-                        ui.add(egui::Label::new(RichText::new(tr("Сообщения располагаются по центру и подстраиваются под узкое окно.")).size(theme::size::SMALL).color(colors.muted)).wrap());
+                        ui.add(egui::Label::new(RichText::new(tr("Messages are centered and adapt to narrow windows.")).size(theme::size::SMALL).color(colors.muted)).wrap());
                         ui.add_space(10.0);
-                        if ui.checkbox(&mut self.store.settings.animations,tr("Анимации интерфейса")).changed() {
+                        if ui.checkbox(&mut self.store.settings.animations,tr("Interface animations")).changed() {
                             crate::motion::set_enabled(ctx,self.store.settings.animations);
                             changed=true;
                         }
-                        ui.add(egui::Label::new(RichText::new(tr("Плавное появление сообщений, индикатор ответа и подсветка поля ввода.")).size(theme::size::SMALL).color(colors.muted)).wrap());
-                        section(ui, tr("Обучение агента"));
+                        ui.add(egui::Label::new(RichText::new(tr("Smooth message appearance, reply indicator and message box highlight.")).size(theme::size::SMALL).color(colors.muted)).wrap());
+                        section(ui, tr("Agent learning"));
                         let mut learning = self.store.settings.learning;
                         egui::ComboBox::from_id_salt("agent-learning")
                             .selected_text(tr(learning.label()))
@@ -378,8 +371,8 @@ impl App {
                                 }
                             });
                         if learning != self.store.settings.learning { self.store.settings.learning = learning; changed = true; }
-                        ui.add(egui::Label::new(RichText::new(tr("После решения, прошедшего проверку, агент предлагает уроки и навыки. Они хранятся в .agent\\ проекта и в папке истории; их можно править и удалять.")).size(theme::size::SMALL).color(colors.muted)).wrap());
-                        section(ui, tr("Значок модели в чате"));
+                        ui.add(egui::Label::new(RichText::new(tr("After a solution passes its check, the agent proposes lessons and skills. They are kept in the project's .agent\\ folder and in the history folder; you can edit and delete them.")).size(theme::size::SMALL).color(colors.muted)).wrap());
+                        section(ui, tr("Model icon in chat"));
                         let before = self.store.settings.model_icon;
                         egui::ComboBox::from_id_salt("model-icon")
                             .selected_text(tr(before.label()))
@@ -390,31 +383,31 @@ impl App {
                                 }
                             });
                         changed |= self.store.settings.model_icon != before;
-                        ui.add(egui::Label::new(RichText::new(tr("Маленький анимированный значок рядом с именем модели.")).size(theme::size::SMALL).color(colors.muted)).wrap());
+                        ui.add(egui::Label::new(RichText::new(tr("Small animated icon next to the model name.")).size(theme::size::SMALL).color(colors.muted)).wrap());
                         ui.add_space(10.0);
-                        row(ui,tr("Размер значка"),&format!("{:.0} px",self.store.settings.model_icon_size));
+                        row(ui,tr("Icon size"),&format!("{:.0} px",self.store.settings.model_icon_size));
                         changed|=num_slider(ui,&mut self.store.settings.model_icon_size,14.0..=48.0,1.0).changed();
                         ui.add_space(16.0);
-                        disclosure(ui, "idle-settings", tr("Память и автовыгрузка"), |ui| {
+                        disclosure(ui, "idle-settings", tr("Memory and auto-unload"), |ui| {
                         let mut idle=self.store.settings.idle_unload_minutes;
-                        egui::ComboBox::from_id_salt("idle-unload").selected_text(if idle==0 {tr("Автовыгрузка выключена").into()} else {lformat!("После {idle} мин простоя","After {idle} min idle")}).width(ui.available_width()-8.0).show_ui(ui,|ui| {
-                            for (minutes,label) in [(0,tr("Выключена")),(5,tr("Через 5 минут")),(10,tr("Через 10 минут")),(15,tr("Через 15 минут")),(30,tr("Через 30 минут")),(60,tr("Через час"))] {ui.selectable_value(&mut idle,minutes,label);}
+                        egui::ComboBox::from_id_salt("idle-unload").selected_text(if idle==0 {tr("Auto-unload disabled").into()} else {crate::lformat!("After {0} min idle", idle)}).width(ui.available_width()-8.0).show_ui(ui,|ui| {
+                            for (minutes,label) in [(0,tr("Disabled")),(5,tr("After 5 minutes")),(10,tr("After 10 minutes")),(15,tr("After 15 minutes")),(30,tr("After 30 minutes")),(60,tr("After 1 hour"))] {ui.selectable_value(&mut idle,minutes,label);}
                         });
                         if idle!=self.store.settings.idle_unload_minutes {self.store.settings.idle_unload_minutes=idle;self.last_activity=Instant::now();changed=true;}
-                        changed|=ui.checkbox(&mut self.store.settings.unload_on_exit,tr("Выгружать при закрытии окна")).changed();
-                        ui.label(RichText::new(tr("Автовыгрузка ждёт окончания ответа. Для продолжения нажмите «Загрузить модель».")).size(theme::size::SMALL).color(colors.muted));
+                        changed|=ui.checkbox(&mut self.store.settings.unload_on_exit,tr("Unload when closing the window")).changed();
+                        ui.label(RichText::new(tr("Auto-unload waits for the response to finish. Click Load model to resume.")).size(theme::size::SMALL).color(colors.muted));
                         });
                         ui.add_space(8.0);
-                        disclosure(ui, "storage-settings", tr("Хранение и подключение"), |ui| {
-                        ui.label(RichText::new(tr("История сохраняется на этом ПК автоматически.")).size(theme::size::SMALL).color(colors.muted));
-                        if ui.button(tr("Открыть папку истории")).clicked() {
+                        disclosure(ui, "storage-settings", tr("Storage and connection"), |ui| {
+                        ui.label(RichText::new(tr("History is saved automatically on this PC.")).size(theme::size::SMALL).color(colors.muted));
+                        if ui.button(tr("Open history folder")).clicked() {
                             if let Err(e) = open_folder(self.data_file.parent().unwrap_or(&self.root)) {
-                                self.error = Some(lformat!("Не удалось открыть папку истории: {e}", "Could not open history folder: {e}"));
+                                self.error = Some(crate::lformat!("Could not open history folder: {0}", e));
                             }
                         }
-                        if ui.add_enabled(!self.busy&&!self.connecting,egui::Button::new(tr("Переподключиться"))).clicked(){self.connect(ctx);}
+                        if ui.add_enabled(!self.busy&&!self.connecting,egui::Button::new(tr("Reconnect"))).clicked(){self.connect(ctx);}
 
-                        ui.label(RichText::new(if self.store.settings.unload_on_exit {tr("При закрытии модель будет выгружена.")} else {tr("Закрытие окна оставляет модель в памяти.")}).size(theme::size::SMALL).color(colors.muted));
+                        ui.label(RichText::new(if self.store.settings.unload_on_exit {tr("The model will be unloaded when you close the window.")} else {tr("The model stays in memory when you close the window.")}).size(theme::size::SMALL).color(colors.muted));
                         });
                     }
                 if changed {
@@ -470,7 +463,7 @@ impl App {
                                     .any(|m| m.backend == backends::Backend::LmStudio)
                             {
                                 ui.label(
-                                    RichText::new(tr("Список LM Studio загружается вручную"))
+                                    RichText::new(tr("Load the LM Studio catalog manually"))
                                         .size(theme::size::SMALL)
                                         .color(colors.muted),
                                 );
@@ -485,7 +478,7 @@ impl App {
                                                 if m.backend == backends::Backend::Strata { format!(" · {}K", m.context / 1024) } else { String::new() },
                                                 if m.mtp { " · MTP" } else { "" },
                                                 if m.vision {
-                                                    tr(" · изображения")
+                                                    tr(" · vision")
                                                 } else {
                                                     ""
                                                 }
@@ -509,9 +502,9 @@ impl App {
                     });
                 let menu = ui
                     .add_sized([30.0, 34.0], egui::Button::new("⋯").frame(false))
-                    .on_hover_text(tr("Действия модели"));
+                    .on_hover_text(tr("Model actions"));
                 egui::Popup::menu(&menu).show(|ui| {
-                    if ui.button(tr("Модели Strata…")).clicked() {
+                    if ui.button(tr("Strata models…")).clicked() {
                         self.strata_models.open = true;
                         ui.close();
                     }
@@ -519,7 +512,7 @@ impl App {
                         .add_enabled(
                             !self.busy && !self.connecting && !self.strata_models.preparing(),
                             egui::Button::new(
-                                RichText::new(tr("Обновить модели LM Studio"))
+                                RichText::new(tr("Refresh LM Studio models"))
                                     .size(theme::size::SMALL)
                                     .color(colors.muted),
                             )
@@ -547,9 +540,7 @@ impl App {
         if self.ready && !self.selected_model_ready() {
             if let Some(active) = &self.active_model {
                 ui.label(
-                    RichText::new(lformat!(
-                        "Сейчас загружена: {}",
-                        "Currently loaded: {}",
+                    RichText::new(crate::lformat!("Currently loaded: {}",
                         active.label
                     ))
                     .size(theme::size::SMALL)
@@ -559,7 +550,7 @@ impl App {
             if ui
                 .add_enabled(
                     !self.busy && !self.connecting && !self.strata_models.preparing(),
-                    egui::Button::new(tr("Выгрузить текущую модель")).frame(false),
+                    egui::Button::new(tr("Unload current model")).frame(false),
                 )
                 .clicked()
             {
@@ -572,13 +563,13 @@ impl App {
     }
     pub(crate) fn model_power_button(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, full_width: bool) {
         let label = if self.unloading {
-            tr("Выгрузка…")
+            tr("Unloading…")
         } else if self.connecting {
-            tr("Загрузка…")
+            tr("Loading…")
         } else if self.selected_model_ready() {
-            tr("Выгрузить модель")
+            tr("Unload model")
         } else {
-            tr("Загрузить модель")
+            tr("Load model")
         };
         if ui
             .add_enabled(
@@ -590,9 +581,9 @@ impl App {
                 }),
             )
             .on_hover_text(if self.selected_model_ready() {
-                tr("Освободить ОЗУ и видеопамять. История чатов сохранится.").to_string()
+                tr("Free RAM and VRAM. Chat history is preserved.").to_string()
             } else {
-                lformat!("Загрузить модель: {}", "Load model: {}", self.model_label())
+                crate::lformat!("Load model: {}", self.model_label())
             })
             .clicked()
         {
@@ -625,15 +616,15 @@ impl App {
             .collect();
         let mut chosen = configured;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("Размер окна")).size(theme::size::SMALL).color(colors.muted));
+            ui.label(RichText::new(tr("Window size")).size(theme::size::SMALL).color(colors.muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_enabled_ui(!self.busy && !self.connecting && !self.strata_models.preparing(), |ui| {
                     egui::ComboBox::from_id_salt("context-size")
-                        .selected_text(lformat!("{}K токенов", "{}K tokens", configured / 1024))
+                        .selected_text(crate::lformat!("{}K tokens", configured / 1024))
                         .width(130.0)
                         .show_ui(ui, |ui| {
                             for n in &sizes {
-                                ui.selectable_value(&mut chosen, *n, lformat!("{}K токенов", "{}K tokens", n / 1024));
+                                ui.selectable_value(&mut chosen, *n, crate::lformat!("{}K tokens", n / 1024));
                             }
                         });
                 });
@@ -655,17 +646,17 @@ impl App {
                         }
                     }
                 }
-                Err(e) => self.error = Some(lformat!("Не удалось изменить размер контекста: {}", "Could not change the context size: {}", e)),
+                Err(e) => self.error = Some(crate::lformat!("Could not change the context size: {}", e)),
             }
         }
         if strata {
             let (mut mtp, mut vision) = (model.mtp, model.vision);
             ui.add_space(6.0);
             ui.add_enabled_ui(!self.busy && !self.connecting && !self.strata_models.preparing(), |ui| {
-                switch(ui,&mut mtp, tr("MTP · ускорение генерации"))
-                    .on_hover_text(tr("Ускоряет генерацию кода. На длинном входе ожидание первого токена может вырасти."));
-                switch(ui,&mut vision, tr("Vision · анализ изображений"))
-                    .on_hover_text(tr("Разрешает отправлять изображения в Strata. Требует дополнительной памяти."));
+                switch(ui,&mut mtp, tr("MTP · faster generation"))
+                    .on_hover_text(tr("Speeds up code generation. Long prompts may take longer to produce the first token."));
+                switch(ui,&mut vision, tr("Vision · image analysis"))
+                    .on_hover_text(tr("Allows sending images to Strata. Requires additional memory."));
             });
             if (mtp, vision) != (model.mtp, model.vision) {
                 match crate::strata_models::set_features(&self.root, &model, mtp, vision) {
@@ -690,23 +681,23 @@ impl App {
         });
         if strata {
             if let Some(active) = loaded {
-                let state = |on: bool| if on { tr("Вкл") } else { tr("Выкл") };
+                let state = |on: bool| if on { tr("On") } else { tr("Off") };
                 let status = format!("{}K · MTP {} · Vision {}", active.context / 1024,
                     state(active.mtp), state(active.vision));
-                ui.label(RichText::new(format!("{}  {}", tr("Сейчас"), status)).size(theme::size::SMALL));
+                ui.label(RichText::new(format!("{}  {}", tr("Active"), status)).size(theme::size::SMALL));
             } else if !self.connecting {
-                ui.small(tr("Настройки применятся при загрузке модели."));
+                ui.small(tr("Settings apply when the model loads."));
             }
         }
         if pending {
-            ui.add(egui::Label::new(RichText::new(tr("Изменения применятся после перезапуска модели."))
+            ui.add(egui::Label::new(RichText::new(tr("Changes apply after the model restarts."))
                 .size(theme::size::SMALL).color(colors.accent)).wrap());
-            if ui.add_enabled(!self.busy && !self.connecting && !self.strata_models.preparing(), egui::Button::new(tr("Перезапустить модель"))).clicked() {
+            if ui.add_enabled(!self.busy && !self.connecting && !self.strata_models.preparing(), egui::Button::new(tr("Restart model"))).clicked() {
                 self.connect(ctx);
             }
         }
         if wanted > 32768 {
-            ui.add(egui::Label::new(RichText::new(tr("Большое окно занимает больше видеопамяти: генерация может замедлиться, а длинный запрос дольше обрабатывается.")).size(theme::size::SMALL).color(colors.muted)).wrap());
+            ui.add(egui::Label::new(RichText::new(tr("A large window takes more video memory: generation may slow down and long prompts take longer to process.")).size(theme::size::SMALL).color(colors.muted)).wrap());
         }
     }
     /// Instrument strip in the header: VRAM, RAM, context and speed,
@@ -760,15 +751,15 @@ impl App {
                 prev = Some(pt);
             }
             if let Some(pt) = prev {ui.painter().circle_filled(pt,3.0,p.accent);}
-            response.on_hover_text(tr("График скорости по запросам"));
+            response.on_hover_text(tr("Generation speed by request"));
         } else if graph.width()>55.0 {
-            ui.painter().text(r.left_center(),egui::Align2::LEFT_CENTER,tr("Скорость"),egui::FontId::proportional(13.0),p.muted);
+            ui.painter().text(r.left_center(),egui::Align2::LEFT_CENTER,tr("Speed"),egui::FontId::proportional(13.0),p.muted);
         }
         let rate = speed.map(|v| format!("{v:.1}")).unwrap_or_else(|| "—".into());
         ui.painter().text(r.right_center(),egui::Align2::RIGHT_CENTER,format!("{rate} t/s"),theme::figures(19.0),p.text);
-        if let Some(first)=self.stats.ttft_s { row(ui,"TTFT",&lformat!("{first:.2} с","{first:.2} s")); }
+        if let Some(first)=self.stats.ttft_s { row(ui,"TTFT",&crate::lformat!("{0:.2} s", first)); }
         if let Some((cached,total))=self.stats.agent_cache() {
-            row(ui,tr("KV-кэш задачи"), &format!("{:.1}%",cached as f64*100.0/total as f64));
+            row(ui,tr("Task KV cache"), &format!("{:.1}%",cached as f64*100.0/total as f64));
         }
     }
     pub(crate) fn generation_statistics(&self, ui: &mut egui::Ui) {
@@ -781,13 +772,13 @@ impl App {
         let state = if self.busy {
             tr(self.reply_state.label())
         } else if !available {
-            tr("Пока нет данных ответа")
+            tr("No response data yet")
         } else if self.reply_state == reply_state::ReplyState::Stopped {
-            tr("Последний ответ · остановлен")
+            tr("Last response · stopped")
         } else if self.reply_state == reply_state::ReplyState::Failed {
-            tr("Последний ответ · ошибка")
+            tr("Last response · failed")
         } else {
-            tr("Последний ответ")
+            tr("Last response")
         };
         ui.add(
             egui::Label::new(RichText::new(state).size(theme::size::SMALL).color(if self.busy {
@@ -816,9 +807,9 @@ impl App {
         metric_row(
             ui,
             if self.busy {
-                tr("Текущая скорость")
+                tr("Current speed")
             } else {
-                tr("Средняя скорость")
+                tr("Average speed")
             },
             &speed,
             true,
@@ -828,7 +819,7 @@ impl App {
         }
         if self.busy {
             if let Some(v) = self.stats.mean_tokens_per_s {
-                row(ui, tr("Средняя за ответ"), &format!("{v:.1} t/s"));
+                row(ui, tr("Response average"), &format!("{v:.1} t/s"));
             }
         }
         let elapsed = if self.busy {
@@ -840,24 +831,22 @@ impl App {
         };
         row(
             ui,
-            tr("Время ответа"),
-            &lformat!("{elapsed:.1} с", "{elapsed:.1} s"),
+            tr("Response time"),
+            &crate::lformat!("{0:.1} s", elapsed),
         );
         row(
             ui,
-            tr("До первого токена"),
+            tr("Time to first token"),
             &self
                 .stats
                 .ttft_s
-                .map(|v| lformat!("{v:.2} с", "{v:.2} s"))
+                .map(|v| crate::lformat!("{0:.2} s", v))
                 .unwrap_or_else(|| "—".into()),
         );
         row(
             ui,
-            tr("Вход / выход"),
-            &lformat!(
-                "{} / {} ток.",
-                "{} / {} tokens",
+            tr("Input / output"),
+            &crate::lformat!("{} / {} tokens",
                 self.stats
                     .prompt_tokens
                     .map(|n| n.to_string())
@@ -871,59 +860,57 @@ impl App {
         if !self.stats.agent_steps.is_empty() {
             if let Some((cached, total)) = self.stats.agent_cache() {
                 let ratio = cached as f64 * 100.0 / total as f64;
-                row(ui, tr("KV-кэш задачи"), &format!("{ratio:.1}%"));
-                ui.small(lformat!("{cached} из {total} входных токенов использованы повторно",
-                                  "{cached} of {total} input tokens reused"));
+                row(ui, tr("Task KV cache"), &format!("{ratio:.1}%"));
+                ui.small(crate::lformat!("{0} of {1} input tokens reused", cached, total));
             }
-            disclosure(ui, "agent-timings", tr("Шаги агента"), |ui| {
+            disclosure(ui, "agent-timings", tr("Agent steps"), |ui| {
                 let count = |n: Option<u64>| n.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
                 for (i, step) in self.stats.agent_steps.iter().enumerate() {
                     let title = format!("{}. {}", i + 1, step.name);
                     let s = step.seconds;
-                    row(ui, &title, &lformat!("{s:.2} с", "{s:.2} s"));
+                    row(ui, &title, &crate::lformat!("{0:.2} s", s));
                     if let Some(r) = &step.request {
                         let first = r.first_s.map(|v| format!("{v:.2}")).unwrap_or_else(|| "—".into());
                         let rate = r.rate.map(|v| format!("{v:.1}")).unwrap_or_else(|| "—".into());
                         ui.small(format!("{} · TTFT {} s · {} t/s", tr(r.effort.label()), first, rate));
                         let (input, cached, output) = (count(r.input), count(r.cached), count(r.output));
-                        ui.small(lformat!("Вход {input} · кэш {cached} · выход {output}",
-                                          "Input {input} · cached {cached} · output {output}"));
+                        ui.small(crate::lformat!("Input {0} · cached {1} · output {2}", input, cached, output));
                     }
                 }
             });
         }
         if let Some(n) = self.stats.cached_tokens {
-            row(ui, tr("Из кэша"), &lformat!("{n} ток.", "{n} tokens"));
+            row(ui, tr("Cached"), &crate::lformat!("{0} tokens", n));
         }
         if let Some(n) = self.stats.prompt_per_s {
-            row(ui, tr("Обработка запроса"), &format!("{n:.0} t/s"));
+            row(ui, tr("Prompt processing"), &format!("{n:.0} t/s"));
         }
     }
     pub(crate) fn memory_panel(&self, ui: &mut egui::Ui) {
         let colors = self.store.settings.theme.palette();
         fn amount(used: Option<f64>, total: Option<f64>) -> String {
             match (used, total) {
-                (Some(u), Some(t)) => lformat!("{u:.1} / {t:.1} ГиБ", "{u:.1} / {t:.1} GiB"),
+                (Some(u), Some(t)) => crate::lformat!("{0:.1} / {1:.1} GiB", u, t),
                 _ => "—".into(),
             }
         }
         row(
             ui,
-            tr("ОЗУ"),
+            tr("RAM"),
             &amount(self.resources.ram_used, self.resources.ram_total),
         );
         memory_meter(ui, self.resources.ram_used, self.resources.ram_total);
         row(
             ui,
-            tr("Видеопамять"),
+            tr("VRAM"),
             &amount(self.resources.vram_used, self.resources.vram_total),
         );
         memory_meter(ui, self.resources.vram_used, self.resources.vram_total);
         if let Some(n) = self.resources.arena_mib {
             row(
                 ui,
-                tr("Эксперты в ОЗУ"),
-                &lformat!("{:.2} ГиБ", "{:.2} GiB", n as f64 / 1024.0),
+                tr("Experts in RAM"),
+                &crate::lformat!("{:.2} GiB", n as f64 / 1024.0),
             );
             if n < 16640
                 && self.ready
@@ -944,16 +931,16 @@ impl App {
         if let Some(n) = self.resources.gpu_cache_mib {
             row(
                 ui,
-                tr("Эксперты в VRAM"),
-                &lformat!("{:.2} ГиБ", "{:.2} GiB", n as f64 / 1024.0),
+                tr("Experts in VRAM"),
+                &crate::lformat!("{:.2} GiB", n as f64 / 1024.0),
             );
         }
         if let Some(n) = self.resources.commit_free {
             row(
                 ui,
-                tr("Доступно для выделения"),
-                &lformat!("{n:.1} ГиБ", "{n:.1} GiB"),
-            ).on_hover_text(tr("Оставшийся лимит выделения памяти Windows с учётом ОЗУ и файла подкачки. Это не свободная физическая ОЗУ."));
+                tr("Available commit"),
+                &crate::lformat!("{0:.1} GiB", n),
+            ).on_hover_text(tr("Remaining Windows commit limit, including RAM and the paging file. This is not free physical RAM."));
         }
         ui.label(
             RichText::new(tr(

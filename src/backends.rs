@@ -202,10 +202,10 @@ pub fn set_strata_features(root: &Path, mtp: bool, vision: bool) -> Result<Model
     let rt = root.join("Models/qwen4-35b-a3b/mtp-rt");
     if mtp && !["dense.bin", "dense.txt", "experts.bin", "experts.txt"].iter()
         .all(|name| rt.join(name).metadata().is_ok_and(|m| m.is_file() && m.len() > 0)) {
-        return Err(crate::i18n::tr("Не найден подготовленный слой MTP для Qwen4.").into());
+        return Err(crate::i18n::tr("Prepared MTP layer for Qwen4 was not found.").into());
     }
     if vision && !config["vision"]["mmproj"].as_str().is_some_and(|p| Path::new(p).is_file()) {
-        return Err(crate::i18n::tr("Не найден проектор Vision для Qwen4.").into());
+        return Err(crate::i18n::tr("Vision projector for Qwen4 was not found.").into());
     }
     if max_context_arg(&config).is_none() {
         return Err("В конфигурации Strata нет параметра --max-context".into());

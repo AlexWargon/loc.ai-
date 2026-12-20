@@ -92,7 +92,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut TuiApp) {
     let area = frame.size();
     frame.render_widget(Block::default().style(Style::default().bg(p.bg).fg(p.fg)), area);
     if area.width < 40 || area.height < 12 {
-        frame.render_widget(Paragraph::new(tr("Окно терминала слишком маленькое для loc.ai")).wrap(Wrap { trim: true }), area);
+        frame.render_widget(Paragraph::new(tr("The terminal window is too small for loc.ai")).wrap(Wrap { trim: true }), area);
         if app.own_window && !app.window_grips {
             window_edges(&mut app.hits, area);
         }
@@ -153,7 +153,7 @@ fn window_edges(hits: &mut Hits, area: Rect) {
 fn draw_header(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &Palette) {
     let mode = app.prefs.mode;
     let chat = app.chat();
-    let title = if chat.title.trim().is_empty() { tr("Новый чат").to_string() } else { chat.title.clone() };
+    let title = if chat.title.trim().is_empty() { tr("New chat").to_string() } else { chat.title.clone() };
     // The layouts, on the right of the tabs row (the title row in focus).
     let mut modes = vec![];
     for (n, m) in Mode::ALL.iter().enumerate() {
@@ -165,7 +165,7 @@ fn draw_header(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: 
     }
     let rule = Line::styled("─".repeat(area.width as usize), fg(p.line));
     // A newer build is ready: a button, on the left of the layouts.
-    let update = app.new_build.map(|_| (format!(" ↑ {} ", tr("Обновить")), Style::default().fg(p.bg).bg(p.accent), Some(Hit::Update)));
+    let update = app.new_build.map(|_| (format!(" ↑ {} ", tr("Update")), Style::default().fg(p.bg).bg(p.accent), Some(Hit::Update)));
     if let Some(button) = &update {
         modes.insert(0, ("  ".to_string(), fg(p.line), None));
         modes.insert(0, button.clone());
@@ -195,11 +195,11 @@ fn draw_header(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: 
     let version = format!(" v{} ", env!("CARGO_PKG_VERSION"));
     pen.put(frame, hits, &version, fg(p.muted), None);
     let (dot, word, color) = if app.model_ready() {
-        ("●", tr("модель готова"), p.green)
+        ("●", tr("model ready"), p.green)
     } else if app.connecting {
-        ("○", tr("загрузка…"), p.accent)
+        ("○", tr("loading…"), p.accent)
     } else {
-        ("○", tr("модель не загружена · F5"), p.muted)
+        ("○", tr("model not loaded · F5"), p.muted)
     };
     let mut items = vec![];
     if let Some(button) = update {
@@ -216,22 +216,22 @@ fn draw_header(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: 
     let mut pen = Pen::at(area, 1);
     let (project, branch) = &app.branch;
     let place = if project.is_empty() {
-        tr("без папки проекта").to_string()
+        tr("no project folder").to_string()
     } else {
         let shown = clip(&project_name(project), (area.width as usize / 2).max(20));
         if branch.is_empty() { shown } else { format!("{shown} · {branch}") }
     };
     pen.put(frame, hits, &place, fg(p.muted), None);
-    let agent = if chat.agent.enabled { tr("агент") } else { tr("чат") };
+    let agent = if chat.agent.enabled { tr("agent") } else { tr("chat") };
     right_aligned(
         frame,
         hits,
         area,
         1,
         &[
-            (format!("{}: {agent} · F2  ", tr("режим")), fg(p.aqua), Some(Hit::AgentMode)),
-            (format!("F3 {}  ", tr("настройки")), fg(p.muted), Some(Hit::Settings)),
-            (format!("F1 {}", tr("справка")), fg(p.muted), Some(Hit::Help)),
+            (format!("{}: {agent} · F2  ", tr("mode")), fg(p.aqua), Some(Hit::AgentMode)),
+            (format!("F3 {}  ", tr("settings")), fg(p.muted), Some(Hit::Settings)),
+            (format!("F1 {}", tr("help")), fg(p.muted), Some(Hit::Help)),
         ],
     );
     // The tabs and the layouts.
@@ -296,7 +296,7 @@ fn draw_body(frame: &mut Frame, app: &mut TuiApp, hits: &mut Hits, area: Rect, p
         frame.render_widget(Paragraph::new(lines), inside);
     }
     if let Some(log) = log {
-        let block = Block::default().borders(Borders::TOP).border_style(fg(p.line)).title(Span::styled(format!(" {} ", tr("Журнал").to_uppercase()), fg(p.accent).add_modifier(Modifier::BOLD)));
+        let block = Block::default().borders(Borders::TOP).border_style(fg(p.line)).title(Span::styled(format!(" {} ", tr("Log").to_uppercase()), fg(p.accent).add_modifier(Modifier::BOLD)));
         let inside = block.inner(log);
         frame.render_widget(block, log);
         let lines: Vec<Line> = app
@@ -316,13 +316,13 @@ fn chat_list(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &P
     let inside = block.inner(area);
     frame.render_widget(block, area);
     let mut pen = Pen::at(inside, 0);
-    pen.put(frame, hits, &tr("Чаты").to_uppercase(), fg(p.accent).add_modifier(Modifier::BOLD), None);
-    right_aligned(frame, hits, Rect { width: inside.width.saturating_sub(1), ..inside }, 0, &[(format!("+ {}", tr("новый")), fg(p.aqua), Some(Hit::NewChat))]);
+    pen.put(frame, hits, &tr("Chats").to_uppercase(), fg(p.accent).add_modifier(Modifier::BOLD), None);
+    right_aligned(frame, hits, Rect { width: inside.width.saturating_sub(1), ..inside }, 0, &[(format!("+ {}", tr("new")), fg(p.aqua), Some(Hit::NewChat))]);
     let rows = inside.height.saturating_sub(1) as usize;
     let first = (app.selected + 1).saturating_sub(rows);
     for (n, chat) in app.store.chats.iter().enumerate().skip(first).take(rows) {
         let row = Rect { x: inside.x, y: inside.y + 1 + (n - first) as u16, width: inside.width, height: 1 };
-        let title = if chat.title.trim().is_empty() { tr("Новый чат").to_string() } else { chat.title.clone() };
+        let title = if chat.title.trim().is_empty() { tr("New chat").to_string() } else { chat.title.clone() };
         let mark = if app.busy && chat.id == app.reply_chat { "● " } else if chat.agent.enabled { "» " } else { "  " };
         let mut style = if chat.id == app.store.active { fg(p.fg).add_modifier(Modifier::BOLD) } else { fg(p.muted) };
         if n == app.selected {
@@ -341,23 +341,23 @@ fn session_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
     let look = text::Look { max, p, live: app.busy && chat.id == app.reply_chat, detailed: app.prefs.mode == Mode::Developer };
     let mut lines = text::transcript(chat, &look);
     if lines.is_empty() {
-        lines.push(Line::styled(tr("Начнём разговор? Напишите сообщение внизу и нажмите Enter."), fg(p.muted)));
-        lines.push(Line::styled(tr("F2 — режим агента, F3 — настройки и модель, F6 — раскладка, F1 — все клавиши."), fg(p.muted)));
+        lines.push(Line::styled(tr("Shall we start? Write a message below and press Enter."), fg(p.muted)));
+        lines.push(Line::styled(tr("F2 — agent mode, F3 — settings and model, F6 — layout, F1 — all keys."), fg(p.muted)));
     }
     if app.plan_waiting() && !app.busy {
         lines.push(Line::default());
-        lines.push(Line::styled(tr("Ctrl-E — выполнить этот план, или напишите, что в нём поменять"), fg(p.accent).add_modifier(Modifier::BOLD)));
+        lines.push(Line::styled(tr("Ctrl-E — carry out this plan, or write what to change in it"), fg(p.accent).add_modifier(Modifier::BOLD)));
     }
     lines
 }
 
 fn changes_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
     let Some(answer) = latest(app, |m| !crate::agent_changes::changed_files(&m.agent_actions).is_empty()) else {
-        return vec![Line::styled(tr("В этом чате агент ещё ничего не менял."), fg(p.muted))];
+        return vec![Line::styled(tr("The agent has not changed anything in this chat yet."), fg(p.muted))];
     };
     let files = crate::agent_changes::changed_files(&answer.agent_actions);
     let mut lines = vec![Line::styled(
-        crate::lformat!("Последний ответ с правками изменил файлов: {}", "The latest answer with edits changed {} files", files.len()),
+        crate::lformat!("The latest answer with edits changed {} files", files.len()),
         fg(p.muted),
     )];
     for file in &files {
@@ -367,7 +367,7 @@ fn changes_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
             Span::styled(format!("+{}", file.added), fg(p.green)),
             Span::raw(" "),
             Span::styled(format!("-{}", file.removed), fg(p.red)),
-            Span::styled(if file.before.is_none() { format!("  {}", tr("новый")) } else { String::new() }, fg(p.aqua)),
+            Span::styled(if file.before.is_none() { format!("  {}", tr("new")) } else { String::new() }, fg(p.aqua)),
         ]));
         lines.extend(text::diff_lines(file, max, p));
     }
@@ -376,9 +376,9 @@ fn changes_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
 
 fn sub_line(sub: &crate::model::SubAgent, last: bool, p: &Palette) -> (Line<'static>, Line<'static>) {
     let (word, color) = text::sub_status(sub.status, p);
-    let goal = if sub.goal.is_empty() { crate::lformat!("шаг {}", "step {}", sub.step) } else { sub.goal.clone() };
+    let goal = if sub.goal.is_empty() { crate::lformat!("step {}", sub.step) } else { sub.goal.clone() };
     let first = Line::from(vec![Span::styled(if last { "└ " } else { "├ " }, fg(p.line)), Span::styled(goal, fg(if sub.status == SubStatus::Running { p.accent } else { p.fg }))]);
-    let tokens_used = if sub.tokens.is_empty() { String::new() } else { crate::lformat!("{} ток. · ", "{} tok · ", tokens(sub.tokens.context)) };
+    let tokens_used = if sub.tokens.is_empty() { String::new() } else { crate::lformat!("{} tok · ", tokens(sub.tokens.context)) };
     let second = Line::from(vec![
         Span::styled(if last { "  " } else { "│ " }, fg(p.line)),
         Span::styled(format!("{tokens_used}{}/{} · ", sub.turn, sub.max_turns), fg(p.muted)),
@@ -390,11 +390,11 @@ fn sub_line(sub: &crate::model::SubAgent, last: bool, p: &Palette) -> (Line<'sta
 fn agents_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
     let Some(answer) = latest(app, |m| !m.subagents.is_empty()) else {
         return vec![
-            Line::styled(tr("Суб-агенты в этом чате не запускались."), fg(p.muted)),
-            Line::styled(tr("Их включает строка «Агент: суб-агенты» в настройках (F3): задача делится на шаги, каждый делает свой агент с чистым контекстом."), fg(p.muted)),
+            Line::styled(tr("No sub-agents ran in this chat."), fg(p.muted)),
+            Line::styled(tr("Turn them on with «Agent: sub-agents» in the settings (F3): the task is split into steps, each done by its own agent with a clean context."), fg(p.muted)),
         ];
     };
-    let mut lines = vec![Line::styled(format!("● {}", tr("Главный агент")), fg(p.accent).add_modifier(Modifier::BOLD))];
+    let mut lines = vec![Line::styled(format!("● {}", tr("Main agent")), fg(p.accent).add_modifier(Modifier::BOLD))];
     if !answer.orchestrator.is_empty() {
         lines.push(usage_line(&answer.orchestrator, "  ", p));
     }
@@ -403,9 +403,9 @@ fn agents_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
         let (word, color) = text::sub_status(sub.status, p);
         lines.push(Line::default());
         lines.push(Line::from(vec![
-            Span::styled(crate::lformat!("{} Шаг {} из {} · попытка {} · ", "{} Step {} of {} · attempt {} · ", if n + 1 == count { "└" } else { "├" }, sub.step, sub.steps, sub.attempt), fg(p.fg)),
+            Span::styled(crate::lformat!("{} Step {} of {} · attempt {} · ", if n + 1 == count { "└" } else { "├" }, sub.step, sub.steps, sub.attempt), fg(p.fg)),
             Span::styled(word.to_string(), fg(color)),
-            Span::styled(crate::lformat!(" · ход {}/{}", " · turn {}/{}", sub.turn, sub.max_turns), fg(p.muted)),
+            Span::styled(crate::lformat!(" · turn {}/{}", sub.turn, sub.max_turns), fg(p.muted)),
         ]));
         for line in text::wrap(&sub.goal, max.saturating_sub(2)) {
             lines.push(Line::styled(format!("  {line}"), fg(p.fg)));
@@ -425,12 +425,12 @@ fn agents_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
 /// An agent's tokens in full: its context now, all it read (and the cache's
 /// share of it), what it wrote, in how many requests.
 fn usage_line(t: &crate::model::TokenUse, pad: &str, p: &Palette) -> Line<'static> {
-    let cache = t.cache_hit().map(|h| crate::lformat!(" (кеш {:.0}%)", " (cache {:.0}%)", h * 100.0)).unwrap_or_default();
+    let cache = t.cache_hit().map(|h| crate::lformat!(" (cache {}%)", format!("{:.0}", h * 100.0))).unwrap_or_default();
     Line::from(vec![
         Span::raw(pad.to_string()),
-        Span::styled(crate::lformat!("контекст {}", "context {}", tokens(t.context)), fg(p.aqua)),
+        Span::styled(crate::lformat!("context {}", tokens(t.context)), fg(p.aqua)),
         Span::styled(
-            crate::lformat!(" · прочитано {}{} · написано {} · запросов {}", " · read {}{} · wrote {} · requests {}", tokens(t.input), cache, tokens(t.output), t.requests),
+            crate::lformat!(" · read {}{} · wrote {} · requests {}", tokens(t.input), cache, tokens(t.output), t.requests),
             fg(p.muted),
         ),
     ])
@@ -452,42 +452,42 @@ fn context_size(app: &TuiApp) -> u64 {
 
 fn resource_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
     let r = &app.resources;
-    let mut lines = vec![heading(tr("Ресурсы"), p)];
+    let mut lines = vec![heading(tr("Resources"), p)];
     for (name, used, total) in [("VRAM", r.vram_used, r.vram_total), ("RAM", r.ram_used, r.ram_total)] {
         match (used, total) {
             (Some(used), Some(total)) if total > 0.0 => {
                 let fraction = used / total;
-                lines.push(Line::styled(format!("{name} {used:.1}/{total:.0} {}", tr("ГБ")), fg(p.fg)));
+                lines.push(Line::styled(format!("{name} {used:.1}/{total:.0} {}", tr("GB")), fg(p.fg)));
                 lines.push(bar(max, fraction, if fraction > 0.92 { p.red } else { p.green }, p));
             }
             _ => lines.push(Line::styled(format!("{name} —"), fg(p.muted))),
         }
     }
     lines.push(Line::styled(
-        if r.engine_busy { tr("Движок: занят") } else { tr("Движок: свободен") }.to_string(),
+        if r.engine_busy { tr("Engine: busy") } else { tr("Engine: idle") }.to_string(),
         fg(if r.engine_busy { p.accent } else { p.muted }),
     ));
     lines
 }
 
 fn model_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
-    let mut lines = vec![heading(tr("Модель"), p)];
+    let mut lines = vec![heading(tr("Model"), p)];
     for line in text::wrap(&app.model_label(), max).into_iter().take(2) {
         lines.push(Line::styled(line, fg(p.fg)));
     }
-    let state = if app.model_ready() { tr("загружена") } else if app.connecting { tr("загружается…") } else { tr("не загружена") };
+    let state = if app.model_ready() { tr("loaded") } else if app.connecting { tr("loading…") } else { tr("not loaded") };
     lines.push(Line::styled(state.to_string(), fg(if app.model_ready() { p.green } else { p.muted })));
     if let Some(choice) = &app.active_model {
-        lines.push(Line::styled(format!("{:?} · {} {}", choice.backend, tr("контекст"), tokens(context_size(app))), fg(p.muted)));
+        lines.push(Line::styled(format!("{:?} · {} {}", choice.backend, tr("context"), tokens(context_size(app))), fg(p.muted)));
     }
     if let Some(hit) = kv_hit(app) {
-        lines.push(Line::styled(crate::lformat!("KV-кеш: {:.0}%", "KV cache: {:.0}%", hit * 100.0), fg(p.aqua)));
+        lines.push(Line::styled(crate::lformat!("KV cache: {:.0}%", hit * 100.0), fg(p.aqua)));
     }
     lines
 }
 
 fn context_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
-    let mut lines = vec![heading(tr("Контекст"), p)];
+    let mut lines = vec![heading(tr("Context"), p)];
     let (used, total) = (app.chat().last_tokens, context_size(app));
     lines.push(Line::styled(format!("{} / {}", tokens(used), if total > 0 { tokens(total) } else { "—".into() }), fg(p.fg)));
     if total > 0 {
@@ -495,7 +495,7 @@ fn context_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
         lines.push(bar(max, fraction, if fraction > 0.85 { p.red } else { p.aqua }, p));
     }
     if let Some(hit) = kv_hit(app) {
-        lines.push(Line::styled(crate::lformat!("KV-кеш: {:.0}%", "KV cache: {:.0}%", hit * 100.0), fg(p.aqua)));
+        lines.push(Line::styled(crate::lformat!("KV cache: {:.0}%", hit * 100.0), fg(p.aqua)));
     }
     if let Some(s) = last_stats(app) {
         let mut push = |label: &str, value: Option<String>| {
@@ -503,28 +503,28 @@ fn context_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
                 lines.push(Line::from(vec![Span::styled(format!("{label} "), fg(p.muted)), Span::styled(v, fg(p.fg))]));
             }
         };
-        push(tr("промпт:"), s.prompt_tokens.map(tokens));
-        push(tr("из кеша:"), s.cached_tokens.map(tokens));
-        push(tr("ответ:"), s.output_tokens.map(tokens));
-        push(tr("первый токен:"), s.ttft_s.map(|v| format!("{v:.2} {}", tr("с"))));
-        push(tr("чтение:"), s.prompt_per_s.map(|v| format!("{v:.0} t/s")));
-        push(tr("генерация:"), s.tokens_per_s.map(|v| format!("{v:.1} t/s")));
+        push(tr("prompt:"), s.prompt_tokens.map(tokens));
+        push(tr("from cache:"), s.cached_tokens.map(tokens));
+        push(tr("answer:"), s.output_tokens.map(tokens));
+        push(tr("first token:"), s.ttft_s.map(|v| format!("{v:.2} {}", tr("s"))));
+        push(tr("reading:"), s.prompt_per_s.map(|v| format!("{v:.0} t/s")));
+        push(tr("generation:"), s.tokens_per_s.map(|v| format!("{v:.1} t/s")));
     }
     lines
 }
 
 fn agent_overview(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
-    let mut lines = vec![heading(tr("Агенты"), p)];
+    let mut lines = vec![heading(tr("Agents"), p)];
     let answer = app.last_answer();
     let actions = answer.map(|m| m.agent_actions.len()).unwrap_or(0);
     let subs = answer.map(|m| m.subagents.as_slice()).unwrap_or(&[]);
     let main_active = app.busy && !subs.iter().any(|s| s.status == SubStatus::Running);
     let style = if main_active { Style::default().fg(p.accent).bg(p.select).add_modifier(Modifier::BOLD) } else { fg(p.fg) };
-    lines.push(Line::styled(clip(&format!("● {}", tr("Главный")), max), style));
+    lines.push(Line::styled(clip(&format!("● {}", tr("Main")), max), style));
     // The orchestrator's own context in sub-agent mode, else the chat's.
     let context = answer.filter(|m| !m.orchestrator.is_empty()).map(|m| m.orchestrator.context).unwrap_or(app.chat().last_tokens);
-    let used = if context > 0 { crate::lformat!("{} ток. · ", "{} tok · ", tokens(context)) } else { String::new() };
-    lines.push(Line::styled(crate::lformat!("  {}действий: {}", "  {}actions: {}", used, actions), fg(p.muted)));
+    let used = if context > 0 { crate::lformat!("{} tok · ", tokens(context)) } else { String::new() };
+    lines.push(Line::styled(crate::lformat!("  {}actions: {}", used, actions), fg(p.muted)));
     let shown = subs.len().min(6);
     for (n, sub) in subs[subs.len() - shown..].iter().enumerate() {
         let (first, second) = sub_line(sub, n + 1 == shown, p);
@@ -537,9 +537,9 @@ fn agent_overview(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
 
 fn changed_overview(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
     let files = app.last_answer().map(|m| crate::agent_changes::changed_files(&m.agent_actions)).unwrap_or_default();
-    let mut lines = vec![heading(tr("Изменения"), p)];
+    let mut lines = vec![heading(tr("Changes"), p)];
     if files.is_empty() {
-        lines.push(Line::styled(tr("нет"), fg(p.muted)));
+        lines.push(Line::styled(tr("none"), fg(p.muted)));
     }
     for file in files.iter().take(4) {
         let name = std::path::Path::new(&file.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -547,7 +547,7 @@ fn changed_overview(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>>
         lines.push(Line::from(vec![Span::styled(counts.clone(), fg(p.green)), Span::styled(clip(&name, max.saturating_sub(counts.len())), fg(p.fg))]));
     }
     if files.len() > 4 {
-        lines.push(Line::styled(crate::lformat!("ещё {} · вкладка 2", "{} more · tab 2", files.len() - 4), fg(p.muted)));
+        lines.push(Line::styled(crate::lformat!("{} more · tab 2", files.len() - 4), fg(p.muted)));
     }
     lines
 }
@@ -578,7 +578,7 @@ fn system_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
         lines.extend(part);
     }
     lines.push(Line::default());
-    lines.push(heading(tr("Журнал"), p));
+    lines.push(heading(tr("Log"), p));
     lines.extend(app.log.iter().map(|l| Line::styled(clip(l, max), if l.contains("] !") { fg(p.red) } else { fg(p.muted) })));
     lines
 }
@@ -599,11 +599,11 @@ fn input_pane(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &
     let width = inner.width as usize;
     if draft.is_empty() {
         let hint = if replying {
-            tr("Идёт ответ · Esc — остановить")
+            tr("Answering · Esc — stop")
         } else if app.chat().agent.enabled {
-            tr("Опишите задачу агенту · Enter — отправить, Shift+Enter — новая строка")
+            tr("Describe the task for the agent · Enter — send, Shift+Enter — new line")
         } else {
-            tr("Напишите сообщение · Enter — отправить, Shift+Enter — новая строка")
+            tr("Write a message · Enter — send, Shift+Enter — new line")
         };
         frame.buffer_mut().set_stringn(inner.x, inner.y, hint, width, fg(p.muted));
     }
@@ -617,7 +617,7 @@ fn input_pane(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &
     }
     if button > 0 {
         let rect = Rect { x: field.x + field.width + 1, width: button - 1, ..area };
-        let (label, color, hit) = if replying { (format!("■ {}", tr("Стоп")), p.red, Hit::Stop) } else { (format!("» {}", tr("Отправить")), p.accent, Hit::Send) };
+        let (label, color, hit) = if replying { (format!("■ {}", tr("Stop")), p.red, Hit::Stop) } else { (format!("» {}", tr("Send")), p.accent, Hit::Send) };
         let block = Block::default().borders(Borders::ALL).border_style(fg(p.line));
         let inside = block.inner(rect);
         frame.render_widget(block, rect);
@@ -634,14 +634,14 @@ fn buttons_row(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: 
     let button = Style::default().fg(p.fg).bg(p.panel);
     let mut items: Vec<(String, Style, Hit)> = vec![];
     if app.busy {
-        items.push((format!(" ■ {} · Esc ", tr("Стоп")), button.fg(p.red), Hit::Stop));
+        items.push((format!(" ■ {} · Esc ", tr("Stop")), button.fg(p.red), Hit::Stop));
     }
     if app.plan_waiting() && !app.busy {
-        items.push((format!(" ► {} · Ctrl-E ", tr("Выполнить план")), button.fg(p.green), Hit::RunPlan));
+        items.push((format!(" ► {} · Ctrl-E ", tr("Carry out the plan")), button.fg(p.green), Hit::RunPlan));
     }
-    items.push((format!(" + {} · Ctrl-N ", tr("Новый чат")), button, Hit::NewChat));
-    items.push((format!(" ≡ {} · Tab ", tr("Чаты")), button, Hit::Chats));
-    items.push((format!(" {} · F4 ", tr("Окно")), button, Hit::Window));
+    items.push((format!(" + {} · Ctrl-N ", tr("New chat")), button, Hit::NewChat));
+    items.push((format!(" ≡ {} · Tab ", tr("Chats")), button, Hit::Chats));
+    items.push((format!(" {} · F4 ", tr("Window")), button, Hit::Window));
     let mut pen = Pen::at(area, 0);
     pen.x += 2;
     for (text, style, hit) in items {
@@ -670,17 +670,17 @@ fn status_bar(frame: &mut Frame, app: &TuiApp, area: Rect, p: &Palette) {
     }
     frame.buffer_mut().set_style(area, Style::default().bg(p.panel));
     let (badge, color) = if app.pending.is_some() {
-        (format!("? {}", tr("ЖДЁТ ОТВЕТА")), p.orange)
+        (format!("? {}", tr("WAITING FOR YOU")), p.orange)
     } else if app.busy {
-        (format!("● {}", tr("РАБОТАЕТ")), p.green)
+        (format!("● {}", tr("RUNNING")), p.green)
     } else if app.connecting {
-        (format!("○ {}", tr("ЗАГРУЗКА")), p.accent)
+        (format!("○ {}", tr("LOADING")), p.accent)
     } else if app.model_ready() {
-        (format!("■ {}", tr("ГОТОВ")), p.accent)
+        (format!("■ {}", tr("READY")), p.accent)
     } else {
-        (format!("○ {}", tr("НЕТ МОДЕЛИ")), p.muted)
+        (format!("○ {}", tr("NO MODEL")), p.muted)
     };
-    let badge = if mode == Mode::Developer { format!(" {badge} · {} ", tr("ОТЛАДКА")) } else { format!(" {badge} ") };
+    let badge = if mode == Mode::Developer { format!(" {badge} · {} ", tr("DEBUG")) } else { format!(" {badge} ") };
     let elapsed = match (&app.started, &stats) {
         (Some(start), _) if app.busy => start.elapsed().as_secs(),
         (_, Some(s)) => s.elapsed_s as u64,
@@ -711,7 +711,7 @@ fn settings(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &Pa
     let inner = Rect { x: area.x + 2, width: area.width.saturating_sub(4), ..area };
     let value_width = (inner.width as usize).saturating_sub(label_width + 2);
     let mut pen = Pen::at(inner, 0);
-    pen.put(frame, hits, &tr("Настройки").to_uppercase(), fg(p.accent).add_modifier(Modifier::BOLD), None);
+    pen.put(frame, hits, &tr("Settings").to_uppercase(), fg(p.accent).add_modifier(Modifier::BOLD), None);
     let rows = inner.height.saturating_sub(4) as usize;
     let first = (app.setting + 1).saturating_sub(rows);
     for (n, field) in FIELDS.iter().enumerate().skip(first).take(rows) {
@@ -732,7 +732,7 @@ fn settings(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &Pa
     let hint = Rect { y: inner.y + inner.height.saturating_sub(1), height: 1, ..inner };
     frame.render_widget(
         Paragraph::new(Line::styled(
-            tr("↑↓ — выбрать · ←→ — изменить · Enter или клик — переключить · голубые — этот чат, оранжевые — терминал · Esc — назад"),
+            tr("↑↓ — choose · ←→ — change · Enter or click — toggle · blue — this chat, orange — the terminal · Esc — back"),
             fg(p.muted),
         )),
         hint,
@@ -741,32 +741,32 @@ fn settings(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &Pa
 
 fn help(frame: &mut Frame, area: Rect, p: &Palette) {
     let rows: [(&str, &str); 21] = [
-        ("Enter", "отправить сообщение"),
-        ("Shift+Enter", "новая строка (или Alt+Enter, Ctrl-J)"),
-        ("Esc", "остановить ответ; закрыть настройки или справку"),
-        ("Tab", "показать список чатов и перейти в него, обратно — к вводу"),
-        ("↑↓ Enter", "в списке чатов: выбрать и открыть чат"),
-        ("N, Delete", "в списке чатов: новый чат, удалить чат"),
-        ("Ctrl-N", "новый чат"),
-        ("PageUp PageDown, ↑↓", "прокрутить разговор"),
-        ("F2", "переключить режим чата: чат или агент"),
-        ("F3", "настройки: модель, генерация, агент, вид терминала"),
-        ("F4", "перейти в окно loc.ai (модель останется загруженной)"),
-        ("F5", "загрузить выбранную модель"),
-        ("F6", "раскладка: фокус, работа, разработка"),
-        ("F7, Alt+1…4", "вкладки: сессия, изменения, агенты, система"),
-        ("Y / N", "ответить агенту, когда он просит разрешения"),
-        ("Ctrl-E", "выполнить план агента (режим «сначала план»)"),
-        ("Ctrl-W, Ctrl-U", "стереть слово, стереть всё сообщение"),
-        ("Ctrl-C, Ctrl-Q", "выйти (история сохранится)"),
-        ("Клик, колесо", "клик по вкладкам, кнопкам, чатам и настройкам; колесо — прокрутка"),
-        ("", "чтобы выделить текст мышью, выключите «Управление мышью» в настройках"),
-        ("F1", "закрыть справку"),
+        ("Enter", "send the message"),
+        ("Shift+Enter", "new line (or Alt+Enter, Ctrl-J)"),
+        ("Esc", "stop the answer; close the settings or help"),
+        ("Tab", "show the chat list and go to it, again — back to the input"),
+        ("↑↓ Enter", "in the chat list: pick and open a chat"),
+        ("N, Delete", "in the chat list: new chat, delete chat"),
+        ("Ctrl-N", "new chat"),
+        ("PageUp PageDown, ↑↓", "scroll the conversation"),
+        ("F2", "switch the chat's mode: chat or agent"),
+        ("F3", "settings: model, generation, agent, terminal look"),
+        ("F4", "go to the loc.ai window (the model stays loaded)"),
+        ("F5", "load the chosen model"),
+        ("F6", "layout: focus, workspace, developer"),
+        ("F7, Alt+1…4", "tabs: session, changes, agents, system"),
+        ("Y / N", "answer the agent when it asks for permission"),
+        ("Ctrl-E", "carry out the agent's plan (plan-first mode)"),
+        ("Ctrl-W, Ctrl-U", "erase a word, erase the whole message"),
+        ("Ctrl-C, Ctrl-Q", "quit (the history is kept)"),
+        ("Click, wheel", "click tabs, buttons, chats and settings; the wheel scrolls"),
+        ("", "to select text with the mouse, turn «Mouse control» off in the settings"),
+        ("F1", "close the help"),
     ];
-    let mut lines = vec![heading(tr("Клавиши"), p), Line::default()];
+    let mut lines = vec![heading(tr("Keys"), p), Line::default()];
     lines.extend(rows.iter().map(|(keys, what)| Line::from(vec![Span::styled(format!("{:<22}", tr(keys)), fg(p.accent)), Span::styled(tr(what), fg(p.fg))])));
     lines.push(Line::default());
-    lines.push(Line::styled(tr("Чаты те же, что в окне loc.ai. Окно и терминальный режим не открываются одновременно."), fg(p.muted)));
+    lines.push(Line::styled(tr("The chats are those of the loc.ai window. The window and text mode do not open at the same time."), fg(p.muted)));
     frame.render_widget(Paragraph::new(lines), Rect { x: area.x + 2, width: area.width.saturating_sub(4), ..area });
 }
 
@@ -807,13 +807,13 @@ fn popups(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &Pale
                 }
             }
         }
-        let buttons = [(format!(" Y {} ", tr("Разрешить")), button(p.green), Hit::Allow), (format!(" N {} ", tr("Запретить")), button(p.red), Hit::Deny)];
-        question(frame, hits, area, tr("Агент просит разрешения"), lines, &buttons, p);
+        let buttons = [(format!(" Y {} ", tr("Allow")), button(p.green), Hit::Allow), (format!(" N {} ", tr("Deny")), button(p.red), Hit::Deny)];
+        question(frame, hits, area, tr("The agent asks for permission"), lines, &buttons, p);
     } else if let Some(id) = app.confirm_delete {
         let title = app.store.chats.iter().find(|c| c.id == id).map(|c| c.title.clone()).unwrap_or_default();
-        let lines = vec![Line::styled(clip(&title, 70), fg(p.fg)), Line::styled(tr("Он попадёт в корзину окна loc.ai."), fg(p.muted))];
-        let buttons = [(format!(" Y {} ", tr("Удалить")), button(p.red), Hit::DeleteYes), (format!(" {} ", tr("Отмена")), button(p.muted), Hit::DeleteNo)];
-        question(frame, hits, area, tr("Удалить чат?"), lines, &buttons, p);
+        let lines = vec![Line::styled(clip(&title, 70), fg(p.fg)), Line::styled(tr("It goes to the loc.ai window's trash."), fg(p.muted))];
+        let buttons = [(format!(" Y {} ", tr("Delete")), button(p.red), Hit::DeleteYes), (format!(" {} ", tr("Cancel")), button(p.muted), Hit::DeleteNo)];
+        question(frame, hits, area, tr("Delete chat?"), lines, &buttons, p);
     } else if let Some(editing) = &app.editing {
         let box_area = centered(area, area.width.saturating_sub(8).min(90), 9);
         let block = Block::default()
@@ -834,7 +834,7 @@ fn popups(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &Pale
             lines.push(Line::default());
         }
         lines.push(Line::default());
-        lines.push(Line::styled(tr("Enter — сохранить, Esc — отмена"), fg(p.muted)));
+        lines.push(Line::styled(tr("Enter — save, Esc — cancel"), fg(p.muted)));
         frame.render_widget(Paragraph::new(lines), inner);
         frame.set_cursor(inner.x + col as u16, inner.y + (row - first) as u16);
     }
@@ -863,11 +863,11 @@ mod tests {
     #[test]
     fn the_workspace_shows_the_header_tabs_chat_side_panel_and_status() {
         let mut app = app();
-        app.chat_mut().title = "Первый чат".into();
-        app.chat_mut().messages.push(crate::model::Message::new("user", "Как дела?".into()));
-        app.chat_mut().draft = "черновик".into();
+        app.chat_mut().title = "First chat".into();
+        app.chat_mut().messages.push(crate::model::Message::new("user", "How are you?".into()));
+        app.chat_mut().draft = "draft".into();
         let shown = screen(&mut app, 110, 30);
-        for part in ["loc.ai", "Первый чат", "1 Сессия", "4 Система", "Работа", "› Как дела?", "черновик", "АГЕНТЫ", "РЕСУРСЫ", "МОДЕЛЬ", "Qwen4 Heretic", "НЕТ МОДЕЛИ", "Gruvbox", "Отправить", "Чаты · Tab"] {
+        for part in ["loc.ai", "First chat", "1 Session", "4 System", "Workspace", "› How are you?", "draft", "AGENTS", "RESOURCES", "MODEL", "Qwen4 Heretic", "NO MODEL", "Gruvbox", "Send", "Chats · Tab"] {
             assert!(shown.contains(part), "{part} is missing:\n{shown}");
         }
     }
@@ -875,29 +875,29 @@ mod tests {
     #[test]
     fn focus_and_developer_layouts_differ() {
         let mut app = app();
-        app.chat_mut().messages.push(crate::model::Message::new("user", "Как дела?".into()));
+        app.chat_mut().messages.push(crate::model::Message::new("user", "How are you?".into()));
         app.key(key(KeyCode::F(6)));
         app.key(key(KeyCode::F(6)));
         assert_eq!(app.prefs.mode, Mode::Focus);
         let shown = screen(&mut app, 110, 30);
-        assert!(shown.contains("› Как дела?") && !shown.contains("АГЕНТЫ") && !shown.contains("1 Сессия"), "{shown}");
+        assert!(shown.contains("› How are you?") && !shown.contains("AGENTS") && !shown.contains("1 Session"), "{shown}");
         app.key(key(KeyCode::F(6)));
         app.key(key(KeyCode::F(6)));
         assert_eq!(app.prefs.mode, Mode::Developer);
         app.note("Tool completed");
         let shown = screen(&mut app, 110, 30);
-        assert!(shown.contains("ЖУРНАЛ") && shown.contains("Tool completed") && shown.contains("КОНТЕКСТ") && shown.contains("ОТЛАДКА"), "{shown}");
+        assert!(shown.contains("LOG") && shown.contains("Tool completed") && shown.contains("CONTEXT") && shown.contains("DEBUG"), "{shown}");
     }
 
     #[test]
     fn the_tabs_show_changes_agents_and_the_system() {
         let mut app = app();
-        let mut answer = crate::model::Message::new("assistant", "готово".into());
+        let mut answer = crate::model::Message::new("assistant", "done".into());
         answer.agent_actions.push(crate::agent_tools::Action {
             id: 1, tool: "edit_file".into(), arguments: serde_json::json!({"path":"src/main.rs"}), project: String::new(),
             state: crate::agent_tools::State::Done, result: String::new(), before: Some("a\nb\n".into()), after: Some("a\nc\n".into()), image: None,
         });
-        let mut sub = crate::model::SubAgent { step: 1, steps: 2, attempt: 1, goal: "Найти функцию".into(), max_turns: 10, turn: 4, status: SubStatus::Done, ..Default::default() };
+        let mut sub = crate::model::SubAgent { step: 1, steps: 2, attempt: 1, goal: "Find the function".into(), max_turns: 10, turn: 4, status: SubStatus::Done, ..Default::default() };
         sub.tokens.add(Some(6200), Some(5000), Some(310));
         answer.subagents.push(sub);
         answer.orchestrator.add(Some(12400), None, Some(90));
@@ -907,11 +907,11 @@ mod tests {
         assert!(shown.contains("src/main.rs") && shown.contains("- b") && shown.contains("+ c"), "{shown}");
         app.key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::ALT));
         let shown = screen(&mut app, 110, 30);
-        assert!(shown.contains("Шаг 1 из 2") && shown.contains("Найти функцию"), "{shown}");
-        assert!(shown.contains("контекст 6.2k") && shown.contains("(кеш 81%)") && shown.contains("контекст 12.4k"), "{shown}");
-        assert!(shown.contains("6.2k ток. · 4/10") && shown.contains("12.4k ток."), "the side panel: {shown}");
+        assert!(shown.contains("Step 1 of 2") && shown.contains("Find the function"), "{shown}");
+        assert!(shown.contains("context 6.2k") && shown.contains("(cache 81%)") && shown.contains("context 12.4k"), "{shown}");
+        assert!(shown.contains("6.2k tok · 4/10") && shown.contains("12.4k tok"), "the side panel: {shown}");
         app.key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::ALT));
-        assert!(screen(&mut app, 110, 30).contains("ЖУРНАЛ"));
+        assert!(screen(&mut app, 110, 30).contains("LOG"));
     }
 
     #[test]
@@ -972,13 +972,13 @@ mod tests {
     fn a_long_chat_scrolls_from_its_end() {
         let mut app = app();
         for n in 0..40 {
-            app.chat_mut().messages.push(crate::model::Message::new("user", format!("сообщение {n}")));
+            app.chat_mut().messages.push(crate::model::Message::new("user", format!("message {n}")));
         }
         let shown = screen(&mut app, 110, 30);
-        assert!(shown.contains("сообщение 39") && !shown.contains("сообщение 0 "), "the newest is in view");
+        assert!(shown.contains("message 39") && !shown.contains("message 0 "), "the newest is in view");
         app.key(key(KeyCode::PageUp));
         let shown = screen(&mut app, 110, 30);
-        assert!(!shown.contains("сообщение 39"), "{shown}");
+        assert!(!shown.contains("message 39"), "{shown}");
         app.scroll = 10_000;
         screen(&mut app, 110, 30);
         assert!(app.scroll < 200, "scrolling stops at the top");
@@ -989,7 +989,7 @@ mod tests {
         let mut app = app();
         app.key(key(KeyCode::F(3)));
         let shown = screen(&mut app, 110, 34);
-        assert!(shown.contains("Температура") && shown.contains("Тема терминала") && shown.contains("Управление мышью"), "{shown}");
+        assert!(shown.contains("Temperature") && shown.contains("Terminal theme") && shown.contains("Mouse control"), "{shown}");
         app.key(key(KeyCode::F(1)));
         assert!(screen(&mut app, 110, 34).contains("Ctrl-E"));
         app.key(key(KeyCode::Esc));
@@ -1004,14 +1004,14 @@ mod tests {
             decision,
         });
         let shown = screen(&mut app, 110, 30);
-        assert!(shown.contains("Агент просит разрешения") && shown.contains("cargo test --offline") && shown.contains("Y Разрешить"), "{shown}");
+        assert!(shown.contains("The agent asks for permission") && shown.contains("cargo test --offline") && shown.contains("Y Allow"), "{shown}");
         click(&mut app, Hit::Deny);
         assert_eq!(answer.recv().unwrap(), false);
         for theme in Theme::ALL {
             app.prefs.theme = theme;
             screen(&mut app, 110, 30);
         }
-        assert!(screen(&mut app, 30, 8).contains("маленькое"), "a tiny terminal gets a note, not a panic");
+        assert!(screen(&mut app, 30, 8).contains("terminal"), "a tiny terminal gets a note, not a panic");
         screen(&mut app, 40, 12);
     }
 }

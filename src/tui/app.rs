@@ -250,7 +250,7 @@ impl TuiApp {
             reply_chat: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             pending: None,
-            status: tr("Модель не загружена: F5 — загрузить").into(),
+            status: tr("Model not loaded: F5 — load").into(),
             error: None,
             screen: Screen::Chat,
             focus: Focus::Input,
@@ -301,7 +301,7 @@ impl TuiApp {
             backends::adopt_running(choice, self.tx.clone(), self.ctx.clone());
         }
         crate::resources::start(self.tx.clone(), self.ctx.clone());
-        self.note(tr("Терминальный режим запущен"));
+        self.note(tr("Text mode started"));
     }
 
     /// A line of the log, with the time.
@@ -333,7 +333,7 @@ impl TuiApp {
     /// The theme's name; "as in the window" says which that is.
     pub(crate) fn theme_label(&self) -> String {
         match self.prefs.theme {
-            Theme::Window => format!("{} · {}", tr("Как в окне"), self.store.settings.theme.label()),
+            Theme::Window => format!("{} · {}", tr("As in the window"), self.store.settings.theme.label()),
             theme => theme.label().to_string(),
         }
     }
@@ -416,7 +416,7 @@ impl TuiApp {
                 self.dirty = false;
                 self.last_save = Instant::now();
             }
-            Err(e) => self.error = Some(crate::lformat!("Не удалось сохранить историю: {}", "Could not save the history: {}", e)),
+            Err(e) => self.error = Some(crate::lformat!("Could not save the history: {}", e)),
         }
     }
 
@@ -495,7 +495,7 @@ impl TuiApp {
             }
             Event::AgentApproval(pending) => {
                 if current(self, pending.request) && !self.cancel.load(Ordering::Relaxed) {
-                    self.status = tr("Агент ждёт разрешения: Y — да, N — нет").into();
+                    self.status = tr("The agent is waiting for permission: Y — yes, N — no").into();
                     self.pending = Some(pending);
                 } else {
                     let _ = pending.decision.send(false);
@@ -508,8 +508,8 @@ impl TuiApp {
             }
             Event::Ready(choice, context) => {
                 self.context = context;
-                self.note(crate::lformat!("Модель готова: {} · контекст {}", "Model ready: {} · context {}", choice.label, context));
-                self.status = crate::lformat!("Готов к разговору · {}", "Ready to talk · {}", choice.label);
+                self.note(crate::lformat!("Model ready: {} · context {}", choice.label, context));
+                self.status = crate::lformat!("Ready to talk · {}", choice.label);
                 self.active_model = Some(choice);
                 self.ready = true;
                 self.connecting = false;
@@ -520,7 +520,7 @@ impl TuiApp {
                     if let Some(m) = self.reply_message() {
                         m.append_text(&text);
                     }
-                    self.status = tr("Пишет ответ…").into();
+                    self.status = tr("Writing the answer…").into();
                     self.dirty = true;
                 }
             }
@@ -569,9 +569,9 @@ impl TuiApp {
             }
             Event::Done(stopped) => {
                 let speed = self.stats.tokens_per_s.map(|v| format!(" · {v:.1} t/s")).unwrap_or_default();
-                self.note(format!("{}{speed}", if stopped { tr("Ответ остановлен") } else { tr("Ответ готов") }));
+                self.note(format!("{}{speed}", if stopped { tr("Response stopped") } else { tr("Answer ready") }));
                 self.finish_reply(stopped);
-                self.status = if stopped { tr("Ответ остановлен") } else { tr("Ответ готов") }.into();
+                self.status = if stopped { tr("Response stopped") } else { tr("Answer ready") }.into();
                 self.persist();
             }
             Event::Error(e) => {
@@ -581,16 +581,16 @@ impl TuiApp {
                 }
                 self.connecting = false;
                 self.error = Some(crate::i18n::diagnostic(&e));
-                self.status = if self.ready { tr("Ошибка ответа") } else { tr("Модель не подключена") }.into();
+                self.status = if self.ready { tr("Response error") } else { tr("Model not connected") }.into();
                 self.persist();
             }
             Event::ModelStopped => {
-                self.note(tr("Модель выгружена из памяти"));
+                self.note(tr("Model unloaded from memory"));
                 self.context = 0;
                 self.ready = false;
                 self.connecting = false;
                 self.active_model = None;
-                self.status = tr("Модель выгружена из памяти").into();
+                self.status = tr("Model unloaded from memory").into();
             }
             Event::Resources(r) => self.resources = r,
             Event::Attachments(..) => {}
@@ -619,13 +619,13 @@ impl TuiApp {
             return;
         }
         let Some(choice) = self.selected_choice() else {
-            self.error = Some(tr("Выбранной модели нет в списке: выберите другую в настройках (F3).").into());
+            self.error = Some(tr("The chosen model is not in the list: pick another in the settings (F3).").into());
             return;
         };
         self.error = None;
         self.connecting = true;
         self.ready = false;
-        self.status = crate::lformat!("Загрузка {}…", "Loading {}…", choice.label);
+        self.status = crate::lformat!("Loading {}…", choice.label);
         backends::connect(self.root.clone(), choice, self.active_model.take(), self.tx.clone(), self.ctx.clone(), self.close_cleanup.clone());
     }
 
@@ -635,7 +635,7 @@ impl TuiApp {
         }
         if let Some(choice) = self.active_model.clone() {
             self.connecting = true;
-            self.status = tr("Выгрузка модели…").into();
+            self.status = tr("Unloading model…").into();
             service::stop(self.root.clone(), choice, self.tx.clone(), self.ctx.clone());
         }
     }
@@ -643,19 +643,19 @@ impl TuiApp {
     /// Sends the draft of the active chat.
     pub(crate) fn send(&mut self) {
         if self.busy {
-            self.status = tr("Ответ ещё идёт: Esc — остановить").into();
+            self.status = tr("An answer is still coming: Esc — stop").into();
             return;
         }
         if self.chat().draft.trim().is_empty() {
             return;
         }
         if !self.model_ready() {
-            self.error = Some(if self.connecting { tr("Модель ещё загружается.") } else { tr("Модель не загружена: F5 — загрузить.") }.into());
+            self.error = Some(if self.connecting { tr("The model is still loading.") } else { tr("Model not loaded: F5 — load.") }.into());
             return;
         }
         if self.chat().agent.enabled {
             if let Err(e) = agent_tools::project(&self.chat().agent.project) {
-                self.error = Some(crate::lformat!("Папка проекта агента: {} Укажите её в настройках (F3).", "Agent project folder: {} Set it in the settings (F3).", e));
+                self.error = Some(crate::lformat!("Agent project folder: {} Set it in the settings (F3).", e));
                 return;
             }
         }
@@ -701,8 +701,8 @@ impl TuiApp {
         self.logged.clear();
         self.reply_chat = self.store.active;
         self.scroll = 0;
-        self.status = tr("Обрабатываю запрос…").into();
-        self.note(crate::lformat!("Запрос: {}", "Request: {}", self.chat().messages.iter().rev().nth(1).map(|m| super::text::clip(m.content.lines().next().unwrap_or(""), 60)).unwrap_or_default()));
+        self.status = tr("Processing the request…").into();
+        self.note(crate::lformat!("Request: {}", self.chat().messages.iter().rev().nth(1).map(|m| super::text::clip(m.content.lines().next().unwrap_or(""), 60)).unwrap_or_default()));
         self.persist();
         let i = self.index();
         let mut config = self.store.chats[i].agent.clone();
@@ -731,14 +731,14 @@ impl TuiApp {
         if let Some(pending) = self.pending.take() {
             let _ = pending.decision.send(false);
         }
-        self.status = tr("Останавливаю…").into();
+        self.status = tr("Stopping…").into();
     }
 
     /// The user's answer to the agent's request.
     pub(crate) fn decide(&mut self, allow: bool) {
         if let Some(pending) = self.pending.take() {
             let _ = pending.decision.send(allow);
-            self.status = if allow { tr("Разрешено") } else { tr("Запрещено") }.into();
+            self.status = if allow { tr("Allowed") } else { tr("Not allowed") }.into();
         }
     }
 
@@ -765,7 +765,7 @@ impl TuiApp {
 
     fn delete(&mut self, id: u64) {
         if self.busy && id == self.reply_chat {
-            self.error = Some(tr("Этот чат сейчас отвечает: сначала остановите ответ (Esc).").into());
+            self.error = Some(tr("This chat is answering: stop the answer first (Esc).").into());
             return;
         }
         self.store.delete_chat(id);
@@ -773,7 +773,7 @@ impl TuiApp {
             self.store.insert_chat(Chat::new());
         }
         self.opened();
-        self.status = tr("Чат удалён (он в корзине окна loc.ai)").into();
+        self.status = tr("Chat deleted (it is in the loc.ai window's trash)").into();
         self.persist();
     }
 
@@ -1011,7 +1011,7 @@ impl TuiApp {
             return;
         }
         if self.busy {
-            self.status = tr("Дождитесь конца ответа, затем обновите.").into();
+            self.status = tr("Wait for the reply to finish, then update.").into();
             return;
         }
         self.store.last_mode = crate::model::Mode::Tui;
@@ -1021,7 +1021,7 @@ impl TuiApp {
 
     pub(crate) fn open_window(&mut self) {
         if self.busy {
-            self.status = tr("Дождитесь конца ответа, затем переходите в окно (или Esc — остановить)").into();
+            self.status = tr("Wait for the answer to finish, then switch to the window (or Esc — stop)").into();
             return;
         }
         self.store.last_mode = crate::model::Mode::Gui;
@@ -1119,7 +1119,7 @@ impl TuiApp {
         let chat = self.chat_mut();
         chat.agent.enabled = !chat.agent.enabled;
         let agent = chat.agent.enabled;
-        self.status = if agent { tr("Режим: агент") } else { tr("Режим: чат") }.into();
+        self.status = if agent { tr("Mode: agent") } else { tr("Mode: chat") }.into();
         self.persist();
     }
 
@@ -1127,16 +1127,16 @@ impl TuiApp {
     pub(crate) fn value(&self, field: Field) -> String {
         let s = &self.store.settings;
         let agent = &self.chat().agent;
-        let on = |b: bool| if b { tr("вкл") } else { tr("выкл") }.to_string();
+        let on = |b: bool| if b { tr("on") } else { tr("off") }.to_string();
         match field {
             Field::Model => self.model_label(),
             Field::Load => {
                 if self.connecting {
-                    tr("загружается…").into()
+                    tr("loading…").into()
                 } else if self.model_ready() {
-                    tr("загружена — Enter: выгрузить").into()
+                    tr("loaded — Enter: unload").into()
                 } else {
-                    tr("не загружена — Enter: загрузить").into()
+                    tr("not loaded — Enter: load").into()
                 }
             }
             Field::Temperature => format!("{:.2}", s.temperature),
@@ -1144,48 +1144,48 @@ impl TuiApp {
             Field::Thinking => tr(s.thinking.label()).into(),
             Field::SystemPrompt => {
                 let first = s.system_prompt.lines().next().unwrap_or("");
-                if first.is_empty() { tr("(нет)").into() } else { first.chars().take(60).collect() }
+                if first.is_empty() { tr("(none)").into() } else { first.chars().take(60).collect() }
             }
-            Field::Mode => if agent.enabled { tr("агент") } else { tr("чат") }.into(),
-            Field::Project => if agent.project.is_empty() { tr("(не выбрана)").into() } else { agent.project.clone() },
+            Field::Mode => if agent.enabled { tr("agent") } else { tr("chat") }.into(),
+            Field::Project => if agent.project.is_empty() { tr("(not chosen)").into() } else { agent.project.clone() },
             Field::ReadOnly => on(agent.read_only),
             Field::AutoApprove => on(agent.auto_approve),
             Field::PlanFirst => on(agent.plan_first),
             Field::SubAgents => on(agent.subagents),
             Field::SubContext => match agent.subagent_context {
-                crate::subagent::ContextStrategy::Shared => format!("Shared — {}", tr("до 16 тыс. токенов на шаг")),
-                crate::subagent::ContextStrategy::Isolated => format!("Isolated — {}", tr("весь контекст модели на шаг")),
+                crate::subagent::ContextStrategy::Shared => format!("Shared — {}", tr("up to 16k tokens a step")),
+                crate::subagent::ContextStrategy::Isolated => format!("Isolated — {}", tr("the model's whole context a step")),
             },
-            Field::SubChecks => if agent.subagent_checks { tr("вкл: тесты вокруг шагов, проверяющий, правила, заметки") } else { tr("выкл: только полное условие и шаг") }.into(),
+            Field::SubChecks => if agent.subagent_checks { tr("on: tests around steps, a reviewer, rules, notes") } else { tr("off: only the whole task and the step") }.into(),
             Field::Language => if crate::i18n::english() { "English".into() } else { "Русский".into() },
             Field::Layout => self.prefs.mode.label().into(),
             Field::Theme => self.theme_label(),
-            Field::ResetView => tr("Enter — масштаб, раскладка, тема, мышь и размер окна по умолчанию").into(),
-            Field::Mouse => if self.prefs.mouse { tr("вкл (выключите, чтобы выделять текст мышью)") } else { tr("выкл") }.into(),
+            Field::ResetView => tr("Enter — scale, layout, theme, mouse and window size back to defaults").into(),
+            Field::Mouse => if self.prefs.mouse { tr("on (turn off to select text with the mouse)") } else { tr("off") }.into(),
         }
     }
 
     pub(crate) fn label(field: Field) -> &'static str {
         tr(match field {
-            Field::Model => "Модель",
-            Field::Load => "Состояние модели",
-            Field::Temperature => "Температура",
-            Field::MaxTokens => "Макс. токенов ответа",
-            Field::Thinking => "Размышления",
-            Field::SystemPrompt => "Системный промпт",
-            Field::Mode => "Режим этого чата",
-            Field::Project => "Папка проекта агента",
-            Field::ReadOnly => "Агент: только чтение",
-            Field::AutoApprove => "Агент: не спрашивать разрешения",
-            Field::PlanFirst => "Агент: сначала план",
-            Field::SubAgents => "Агент: суб-агенты",
-            Field::SubContext => "Агент: контекст суб-агента",
-            Field::SubChecks => "Агент: проверки суб-агентов",
-            Field::Language => "Язык интерфейса",
-            Field::Layout => "Раскладка терминала",
-            Field::Theme => "Тема терминала",
-            Field::Mouse => "Управление мышью",
-            Field::ResetView => "Сбросить вид терминала",
+            Field::Model => "Model",
+            Field::Load => "Model state",
+            Field::Temperature => "Temperature",
+            Field::MaxTokens => "Max answer tokens",
+            Field::Thinking => "Thinking",
+            Field::SystemPrompt => "System prompt",
+            Field::Mode => "This chat's mode",
+            Field::Project => "Agent project folder",
+            Field::ReadOnly => "Agent: read only",
+            Field::AutoApprove => "Agent: don't ask",
+            Field::PlanFirst => "Agent: plan first",
+            Field::SubAgents => "Agent: sub-agents",
+            Field::SubContext => "Agent: sub-agent context",
+            Field::SubChecks => "Agent: sub-agent checks",
+            Field::Language => "Interface language",
+            Field::Layout => "Terminal layout",
+            Field::Theme => "Terminal theme",
+            Field::Mouse => "Mouse control",
+            Field::ResetView => "Reset terminal view",
         })
     }
 
@@ -1212,7 +1212,7 @@ impl TuiApp {
                 let next = (at + step).rem_euclid(self.models.len() as i32) as usize;
                 let key = self.models[next].key.clone();
                 self.store.switch_settings(key);
-                self.status = if self.model_ready() { tr("Готов к разговору") } else { tr("Модель выбрана: Enter на «Состояние модели» или F5 — загрузить") }.into();
+                self.status = if self.model_ready() { tr("Ready to chat") } else { tr("Model chosen: Enter on «Model state» or F5 to load it") }.into();
             }
             Field::Temperature => s.temperature = ((s.temperature + 0.05 * step as f32) * 100.0).round().clamp(0.0, 200.0) / 100.0,
             Field::MaxTokens => s.max_tokens = (s.max_tokens as i64 + 256 * step as i64).clamp(256, 32768) as u32,
@@ -1254,13 +1254,13 @@ impl TuiApp {
         let font_base = self.prefs.font_base;
         self.prefs = Prefs { font_base, ..Prefs::default() };
         self.save_prefs();
-        self.status = tr("Вид терминала сброшен").into();
+        self.status = tr("Terminal view reset").into();
     }
 
     /// Enter on a settings row.
     pub(crate) fn activate(&mut self, field: Field) {
         if self.busy && matches!(field, Field::Mode | Field::Project | Field::ReadOnly | Field::AutoApprove | Field::PlanFirst | Field::SubAgents | Field::SubContext | Field::SubChecks) {
-            self.status = tr("Пока идёт ответ, режим агента не меняется").into();
+            self.status = tr("The agent mode does not change while an answer is coming").into();
             return;
         }
         let agent = &mut self.chat_mut().agent;
@@ -1327,7 +1327,7 @@ impl TuiApp {
                     }
                 }
                 self.chat_mut().agent.project = text;
-                self.status = tr("Папка проекта сохранена").into();
+                self.status = tr("Project folder saved").into();
             }
             Field::SystemPrompt => self.store.settings.system_prompt = text,
             _ => {}
@@ -1459,22 +1459,22 @@ pub(crate) mod tests {
         app.key(with(KeyCode::Char('n'), KeyModifiers::CONTROL));
         assert_ne!(app.store.active, replying_chat);
         for event in [
-            Event::Reasoning("думаю".into()),
-            Event::Chunk("Ответ".into()),
-            Event::Chunk(" готов".into()),
+            Event::Reasoning("thinking".into()),
+            Event::Chunk("Answer".into()),
+            Event::Chunk(" ready".into()),
         ] {
             app.apply(event);
         }
         app.apply(Event::Done(false));
         let chat = app.store.chats.iter().find(|c| c.id == replying_chat).unwrap();
         let reply = chat.messages.last().unwrap();
-        assert_eq!(reply.content, "Ответ готов");
-        assert_eq!(reply.reasoning, "думаю");
+        assert_eq!(reply.content, "Answer ready");
+        assert_eq!(reply.reasoning, "thinking");
         assert!(!app.busy && !reply.interrupted);
         assert!(app.chat().messages.is_empty(), "the new chat got nothing");
         // Saved: the reply is on disk.
         let saved = Store::load(&app.data_file).unwrap();
-        assert!(saved.chats.iter().any(|c| c.messages.last().is_some_and(|m| m.content.starts_with("Ответ готов"))));
+        assert!(saved.chats.iter().any(|c| c.messages.last().is_some_and(|m| m.content.starts_with("Answer ready"))));
     }
 
     #[test]
@@ -1494,8 +1494,8 @@ pub(crate) mod tests {
         assert_eq!(answer.recv().unwrap(), true);
         let (decision, answer) = mpsc::channel();
         app.apply(Event::AgentApproval(crate::agent::Pending { request: 7, action: action.clone(), decision }));
-        app.key(key(KeyCode::Char('т')));
-        assert_eq!(answer.recv().unwrap(), false, "N in the Russian layout");
+        app.key(key(KeyCode::Char('n')));
+        assert_eq!(answer.recv().unwrap(), false, "N refuses");
         // A request of an older reply is refused at once.
         let (decision, answer) = mpsc::channel();
         app.apply(Event::AgentApproval(crate::agent::Pending { request: 3, action, decision }));
@@ -1518,7 +1518,7 @@ pub(crate) mod tests {
     fn chats_are_listed_opened_created_and_deleted_with_confirmation() {
         let mut app = app();
         let first = app.store.active;
-        app.chat_mut().draft = "черновик".into();
+        app.chat_mut().draft = "draft".into();
         app.key(with(KeyCode::Char('n'), KeyModifiers::CONTROL));
         assert_eq!(app.store.chats.len(), 2);
         app.key(key(KeyCode::Tab));
@@ -1530,11 +1530,11 @@ pub(crate) mod tests {
         }
         app.key(key(KeyCode::Enter));
         assert_eq!(app.store.active, first);
-        assert_eq!((app.focus, app.cursor), (Focus::Input, "черновик".len()), "back in the input, at the end of its draft");
+        assert_eq!((app.focus, app.cursor), (Focus::Input, "draft".len()), "back in the input, at the end of its draft");
         app.key(key(KeyCode::Tab));
         app.key(key(KeyCode::Delete));
         assert!(app.confirm_delete.is_some());
-        app.key(key(KeyCode::Char('x')));
+        app.key(key(KeyCode::Char('n')));
         assert_eq!(app.store.chats.len(), 2, "anything but yes keeps it");
         app.key(key(KeyCode::Delete));
         app.key(key(KeyCode::Char('y')));
@@ -1567,7 +1567,7 @@ pub(crate) mod tests {
         app.key(key(KeyCode::Enter));
         assert_eq!(app.chat().agent.subagent_context, crate::subagent::ContextStrategy::Isolated, "Enter switches back");
         app.setting = row(Field::SubChecks);
-        assert!(!app.chat().agent.subagent_checks && app.value(Field::SubChecks).starts_with("выкл"), "off by default");
+        assert!(!app.chat().agent.subagent_checks && app.value(Field::SubChecks).starts_with("off"), "off by default");
         app.key(key(KeyCode::Enter));
         assert!(app.chat().agent.subagent_checks);
         app.setting = row(Field::SubContext);
@@ -1575,9 +1575,9 @@ pub(crate) mod tests {
         app.setting = row(Field::SystemPrompt);
         app.key(key(KeyCode::Enter));
         assert!(app.editing.is_some());
-        typed(&mut app, "Отвечай кратко");
+        typed(&mut app, "Answer briefly");
         app.key(key(KeyCode::Enter));
-        assert_eq!(app.store.settings.system_prompt, "Отвечай кратко");
+        assert_eq!(app.store.settings.system_prompt, "Answer briefly");
         app.setting = row(Field::Project);
         app.key(key(KeyCode::Enter));
         typed(&mut app, "Z:/no/such/folder");
@@ -1586,7 +1586,7 @@ pub(crate) mod tests {
         app.key(key(KeyCode::F(2)));
         assert!(app.chat().agent.enabled, "F2 switches chat and agent");
         let saved = Store::load(&app.data_file).unwrap();
-        assert_eq!(saved.settings.system_prompt, "Отвечай кратко");
+        assert_eq!(saved.settings.system_prompt, "Answer briefly");
         app.key(key(KeyCode::Esc));
         assert_eq!(app.screen, Screen::Chat);
     }
