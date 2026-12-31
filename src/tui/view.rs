@@ -3,6 +3,7 @@
 //! status bar; settings, help and the agent's questions draw over them.
 //! Every clickable part is recorded in `app.hits` for the mouse.
 
+use super::anim;
 use super::app::{FIELDS, Field, Focus, Hit, Screen, TuiApp, git_branch};
 use super::look::{Mode, Palette, Tab};
 use super::text::{self, clip, project_name, width};
@@ -10,13 +11,13 @@ use crate::i18n::tr;
 use crate::model::{Message, SubStatus};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
 type Hits = Vec<(Rect, Hit)>;
 
-fn fg(color: ratatui::style::Color) -> Style {
+fn fg(color: Color) -> Style {
     Style::default().fg(color)
 }
 
@@ -68,23 +69,61 @@ fn tokens(n: u64) -> String {
 }
 
 /// A bar `w` columns wide, `fraction` of it filled.
-fn bar(w: usize, fraction: f64, color: ratatui::style::Color, p: &Palette) -> Line<'static> {
+fn bar(w: usize, fraction: f64, color: Color, p: &Palette) -> Line<'static> {
     let filled = ((fraction.clamp(0.0, 1.0) * w as f64).round() as usize).min(w);
-    Line::from(vec![Span::styled("█".repeat(filled), fg(color)), Span::styled("░".repeat(w - filled), fg(p.line))])
+    Line::from(vec![Span::styled("█".repeat(filled), fg(color)), Span::styled("█".repeat(w - filled), fg(p.select))])
 }
 
-fn heading(text: &str, p: &Palette) -> Line<'static> {
-    Line::styled(text.to_uppercase(), fg(p.accent).add_modifier(Modifier::BOLD))
+/// How alarming a share of something limited is.
+fn level(fraction: f64, calm: Color, p: &Palette) -> Color {
+    if fraction > 0.92 { p.red } else if fraction > 0.8 { p.orange } else { calm }
 }
 
-/// `lines` in `area`, scrolled up from the end by `scroll` (kept in range).
-fn scrolled(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>, scroll: &mut usize) {
+/// A heading with a rule after it, over a part of a panel.
+fn section(text: &str, max: usize, p: &Palette) -> Line<'static> {
+    let name = format!("{} ", text.to_uppercase());
+    let rule = "─".repeat(max.saturating_sub(width(&name)));
+    Line::from(vec![Span::styled(name, fg(p.accent).add_modifier(Modifier::BOLD)), Span::styled(rule, fg(p.line))])
+}
+
+/// A dim label on the left, its value on the right.
+fn pair(label: &str, value: String, max: usize, style: Style, p: &Palette) -> Line<'static> {
+    let label = clip(label, max.saturating_sub(width(&value) + 1));
+    let free = max.saturating_sub(width(&label) + width(&value));
+    Line::from(vec![Span::styled(label, fg(p.muted)), Span::raw(" ".repeat(free)), Span::styled(value, style)])
+}
+
+/// Where `area` is in something longer: a mark along its right edge.
+fn scroll_mark(frame: &mut Frame, x: u16, area: Rect, total: usize, start: usize, p: &Palette) {
+    let height = area.height as usize;
+    if height == 0 || total <= height {
+        return;
+    }
+    let size = (height * height / total).clamp(1, height);
+    let top = (start * (height - size)).div_ceil(total - height).min(height - size);
+    for n in top..top + size {
+        frame.buffer_mut().set_string(x, area.y + n as u16, "▐", fg(p.line));
+    }
+}
+
+/// `lines` in `area`, scrolled up from the end by `scroll` (kept in range),
+/// with the scroll mark right of them.
+fn scrolled(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>, scroll: &mut usize, mark: u16, p: &Palette) {
     let height = area.height as usize;
     *scroll = (*scroll).min(lines.len().saturating_sub(height));
     let end = lines.len() - *scroll;
     let start = end.saturating_sub(height);
+    scroll_mark(frame, mark, area, lines.len(), start, p);
     frame.render_widget(Paragraph::new(lines[start..end].to_vec()), area);
 }
+
+/// The columns of the input's text: the box without its margins, borders
+/// and prompt, and without the send button where there is one.
+fn input_width(area: u16, focus: bool) -> u16 {
+    area.saturating_sub(7 + if focus { 0 } else { SEND_WIDTH })
+}
+/// The send button with the gap before it.
+const SEND_WIDTH: u16 = 15;
 
 pub(crate) fn draw(frame: &mut Frame, app: &mut TuiApp) {
     app.hits.clear();
@@ -105,7 +144,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut TuiApp) {
     }
     let mode = app.prefs.mode;
     let focus = mode == Mode::Focus;
-    let box_width = area.width.saturating_sub(if focus { 4 } else { 19 }) as usize;
+    let box_width = input_width(area.width, focus) as usize;
     let draft_rows = text::hard_wrap(&app.chat().draft, box_width).len().clamp(1, 6) as u16;
     let [header, body, input, buttons, status] = Layout::vertical([
         Constraint::Length(if focus { 2 } else { 4 }),
@@ -163,10 +202,12 @@ fn draw_header(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: 
         let style = if *m == mode { fg(p.accent).add_modifier(Modifier::BOLD) } else { fg(p.muted) };
         modes.push((format!(" {} ", m.label()), style, Some(Hit::Mode(*m))));
     }
-    let rule = Line::styled("─".repeat(area.width as usize), fg(p.line));
+    let rule = "─".repeat(area.width as usize);
+    // The first row is a bar, like the status at the bottom.
+    frame.buffer_mut().set_style(Rect { height: 1, ..area }, Style::default().bg(p.panel));
     // A newer build is ready: a button, on the left of the layouts.
-    let update = app.new_build.map(|_| (format!(" ↑ {} ", tr("Update")), Style::default().fg(p.bg).bg(p.accent), Some(Hit::Update)));
-    if let Some(button) = &update {
+    let update = app.new_build.map(|_| (format!(" ↑ {} ", tr("Update")), Style::default().fg(p.ink()).bg(p.accent), Some(Hit::Update)));
+    if let Some(button) = update.as_ref().filter(|_| mode == Mode::Focus) {
         modes.insert(0, ("  ".to_string(), fg(p.line), None));
         modes.insert(0, button.clone());
     }
@@ -183,21 +224,22 @@ fn draw_header(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: 
         }
         area.width = area.width.saturating_sub(w + 1);
     }
+    area.x += 1;
+    area.width = area.width.saturating_sub(if app.own_window { 1 } else { 2 });
     let mut pen = Pen::at(area, 0);
-    pen.put(frame, hits, "loc.ai", fg(p.accent).add_modifier(Modifier::BOLD), Some(Hit::Help));
+    pen.put(frame, hits, "♦ loc.ai", fg(p.accent).add_modifier(Modifier::BOLD), Some(Hit::Help));
+    pen.put(frame, hits, "  ", Style::default(), None);
     if mode == Mode::Focus {
         let left = right_aligned(frame, hits, area, 0, &modes);
         pen.end = left.saturating_sub(1);
-        pen.put(frame, hits, &format!("  {}", title), fg(p.muted), None);
-        frame.render_widget(Paragraph::new(rule.clone()), Rect { y: full.y + 1, height: 1, ..full });
+        let room = pen.end.saturating_sub(pen.x) as usize;
+        pen.put(frame, hits, &clip(&title, room), fg(p.fg), None);
         return;
     }
-    let version = format!(" v{} ", env!("CARGO_PKG_VERSION"));
-    pen.put(frame, hits, &version, fg(p.muted), None);
     let (dot, word, color) = if app.model_ready() {
         ("●", tr("model ready"), p.green)
     } else if app.connecting {
-        ("○", tr("loading…"), p.accent)
+        (anim::pulse(clock(app)), tr("loading…"), p.accent)
     } else {
         ("○", tr("model not loaded · F5"), p.muted)
     };
@@ -206,50 +248,65 @@ fn draw_header(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: 
         items.push(button);
         items.push(("  ".to_string(), fg(p.line), None));
     }
-    items.push((format!("{dot} {word}  "), fg(color), Some(Hit::Model)));
-    items.push((format!(" {} ▼ ", app.theme_label()), Style::default().fg(p.fg).bg(p.panel), Some(Hit::Theme)));
+    items.push((format!("{dot} {word}"), fg(color), Some(Hit::Model)));
     let left = right_aligned(frame, hits, area, 0, &items);
-    pen.end = left.saturating_sub(1);
-    pen.put(frame, hits, &format!("· {title}"), fg(p.fg), None);
-    // The project and its branch; the agent or chat mode.
-    let area = full;
-    let mut pen = Pen::at(area, 1);
-    let (project, branch) = &app.branch;
-    let place = if project.is_empty() {
-        tr("no project folder").to_string()
-    } else {
-        let shown = clip(&project_name(project), (area.width as usize / 2).max(20));
-        if branch.is_empty() { shown } else { format!("{shown} · {branch}") }
-    };
-    pen.put(frame, hits, &place, fg(p.muted), None);
-    let agent = if chat.agent.enabled { tr("agent") } else { tr("chat") };
-    right_aligned(
+    pen.end = left.saturating_sub(2);
+    let room = pen.end.saturating_sub(pen.x) as usize;
+    pen.put(frame, hits, &clip(&title, room), fg(p.fg).add_modifier(Modifier::BOLD), None);
+    // The project and its branch.
+    let area = Rect { x: full.x + 1, width: full.width.saturating_sub(2), ..full };
+    let right = right_aligned(
         frame,
         hits,
         area,
         1,
         &[
-            (format!("{}: {agent} · F2  ", tr("mode")), fg(p.aqua), Some(Hit::AgentMode)),
-            (format!("F3 {}  ", tr("settings")), fg(p.muted), Some(Hit::Settings)),
-            (format!("F1 {}", tr("help")), fg(p.muted), Some(Hit::Help)),
+            (format!(" {} ▼ ", app.theme_label()), fg(p.fg).bg(p.panel), Some(Hit::Theme)),
+            ("   ".into(), Style::default(), None),
+            ("F3 ".into(), fg(p.accent), Some(Hit::Settings)),
+            (tr("settings").into(), fg(p.muted), Some(Hit::Settings)),
+            ("   ".into(), Style::default(), None),
+            ("F1 ".into(), fg(p.accent), Some(Hit::Help)),
+            (tr("help").into(), fg(p.muted), Some(Hit::Help)),
         ],
     );
+    let mut pen = Pen::at(area, 1);
+    pen.end = right.saturating_sub(2).max(pen.x);
+    let room = pen.end.saturating_sub(pen.x) as usize;
+    let (project, branch) = &app.branch;
+    if project.is_empty() {
+        pen.put(frame, hits, &clip(tr("no project folder"), room), fg(p.muted), None);
+    } else {
+        pen.put(frame, hits, &clip(&project_name(project), room), fg(p.aqua), None);
+        if !branch.is_empty() {
+            pen.put(frame, hits, &format!(" · {branch}"), fg(p.muted), None);
+        }
+    }
     // The tabs and the layouts.
+    frame.buffer_mut().set_string(full.x, full.y + 3, rule, fg(p.line));
     let mut pen = Pen::at(area, 2);
     for (n, tab) in Tab::ALL.iter().enumerate() {
         let selected = *tab == app.tab && app.screen == Screen::Chat;
-        let style = if selected { Style::default().fg(p.accent).bg(p.select).add_modifier(Modifier::BOLD) } else { fg(p.muted) };
+        let style = if selected { fg(p.accent).bg(p.select).add_modifier(Modifier::BOLD) } else { fg(p.muted) };
         pen.put(frame, hits, &format!(" {} {} ", n + 1, tab.label()), style, Some(Hit::Tab(*tab)));
         pen.put(frame, hits, " ", Style::default(), None);
     }
-    right_aligned(frame, hits, area, 2, &modes);
-    frame.render_widget(Paragraph::new(rule), Rect { y: full.y + 3, height: 1, ..full });
+    // Where both do not fit, the tabs stay and F6 still changes the layout.
+    let total: usize = modes.iter().map(|(t, ..)| width(t)).sum();
+    if pen.x as usize + total <= (area.x + area.width) as usize {
+        right_aligned(frame, hits, area, 2, &modes);
+    }
 }
 
 /// The latest answer with something of `has`, newest first.
 fn latest<'a>(app: &'a TuiApp, has: impl Fn(&Message) -> bool) -> Option<&'a Message> {
     app.chat().messages.iter().rev().filter(|m| m.role == "assistant").find(|m| has(m))
 }
+
+/// The side panel with its border.
+const SIDE_WIDTH: u16 = 34;
+/// Longer lines are hard to read: the chat keeps to this on a wide screen.
+const CHAT_WIDTH: u16 = 120;
 
 fn draw_body(frame: &mut Frame, app: &mut TuiApp, hits: &mut Hits, area: Rect, p: &Palette) {
     let mut area = area;
@@ -264,7 +321,7 @@ fn draw_body(frame: &mut Frame, app: &mut TuiApp, hits: &mut Hits, area: Rect, p
     let (main, side, log) = match mode {
         Mode::Focus => (area, None, None),
         Mode::Workspace if wide => {
-            let [main, side] = Layout::horizontal([Constraint::Min(40), Constraint::Length(30)]).areas(area);
+            let [main, side] = Layout::horizontal([Constraint::Min(40), Constraint::Length(SIDE_WIDTH)]).areas(area);
             (main, Some(side), None)
         }
         Mode::Workspace => (area, None, None),
@@ -272,26 +329,33 @@ fn draw_body(frame: &mut Frame, app: &mut TuiApp, hits: &mut Hits, area: Rect, p
             let rows = if area.height >= 18 { 7 } else { 0 };
             let [top, log] = Layout::vertical([Constraint::Min(5), Constraint::Length(rows)]).areas(area);
             if wide {
-                let [main, side] = Layout::horizontal([Constraint::Min(40), Constraint::Length(32)]).areas(top);
+                let [main, side] = Layout::horizontal([Constraint::Min(40), Constraint::Length(SIDE_WIDTH)]).areas(top);
                 (main, Some(side), (rows > 0).then_some(log))
             } else {
                 (top, None, (rows > 0).then_some(log))
             }
         }
     };
-    let inner = Rect { x: main.x + 1, y: main.y, width: main.width.saturating_sub(2), height: main.height };
+    let mut inner = Rect { x: main.x + 1, width: main.width.saturating_sub(3), ..main };
+    if app.tab == Tab::Session && inner.width > CHAT_WIDTH {
+        if mode == Mode::Focus {
+            inner.x += (inner.width - CHAT_WIDTH) / 2;
+        }
+        inner.width = CHAT_WIDTH;
+    }
     let lines = match app.tab {
+        Tab::Session if app.chat().messages.is_empty() => welcome(inner, p),
         Tab::Session => session_lines(app, inner.width as usize, p),
         Tab::Changes => changes_lines(app, inner.width as usize, p),
         Tab::Agents => agents_lines(app, inner.width as usize, p),
         Tab::System => system_lines(app, inner.width as usize, p),
     };
-    scrolled(frame, inner, lines, &mut app.scroll);
+    scrolled(frame, inner, lines, &mut app.scroll, main.x + main.width.saturating_sub(1), p);
     if let Some(side) = side {
         let block = Block::default().borders(Borders::LEFT).border_style(fg(p.line));
         let inside = block.inner(side);
         frame.render_widget(block, side);
-        let inside = Rect { x: inside.x + 1, width: inside.width.saturating_sub(1), ..inside };
+        let inside = Rect { x: inside.x + 1, width: inside.width.saturating_sub(2), ..inside };
         let lines = if mode == Mode::Developer { developer_side(app, inside.width as usize, p) } else { workspace_side(app, inside.width as usize, p) };
         frame.render_widget(Paragraph::new(lines), inside);
     }
@@ -315,9 +379,10 @@ fn chat_list(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &P
     let block = Block::default().borders(Borders::RIGHT).border_style(fg(p.line));
     let inside = block.inner(area);
     frame.render_widget(block, area);
-    let mut pen = Pen::at(inside, 0);
+    let top = Rect { x: inside.x + 1, width: inside.width.saturating_sub(2), ..inside };
+    let mut pen = Pen::at(top, 0);
     pen.put(frame, hits, &tr("Chats").to_uppercase(), fg(p.accent).add_modifier(Modifier::BOLD), None);
-    right_aligned(frame, hits, Rect { width: inside.width.saturating_sub(1), ..inside }, 0, &[(format!("+ {}", tr("new")), fg(p.aqua), Some(Hit::NewChat))]);
+    right_aligned(frame, hits, top, 0, &[(format!("+ {}", tr("new")), fg(p.aqua), Some(Hit::NewChat))]);
     let rows = inside.height.saturating_sub(1) as usize;
     let first = (app.selected + 1).saturating_sub(rows);
     for (n, chat) in app.store.chats.iter().enumerate().skip(first).take(rows) {
@@ -330,20 +395,55 @@ fn chat_list(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &P
             frame.buffer_mut().set_style(row, Style::default().bg(p.select));
         }
         let mut pen = Pen::at(row, 0);
-        pen.put(frame, hits, mark, fg(p.accent), None);
-        pen.put(frame, hits, &clip(&title, (row.width as usize).saturating_sub(3)), style, None);
+        // The open chat has a bar at its edge, wherever the selection is.
+        pen.put(frame, hits, if chat.id == app.store.active { "▌" } else { " " }, fg(p.accent), None);
+        pen.put(frame, hits, mark, fg(p.aqua), None);
+        pen.put(frame, hits, &clip(&title, (row.width as usize).saturating_sub(4)), style, None);
         hits.push((row, Hit::Chat(n)));
     }
 }
 
+/// What the moving marks go by: the time since the answer began, or since
+/// the start while there is none (a model is loading).
+fn clock(app: &TuiApp) -> anim::Clock {
+    let from = app.started.filter(|_| app.busy).unwrap_or(app.opened);
+    anim::Clock { ms: from.elapsed().as_millis(), braille: app.braille }
+}
+
+/// An empty chat: what to do and the main keys, in the middle of `area`.
+fn welcome(area: Rect, p: &Palette) -> Vec<Line<'static>> {
+    let keys = [
+        ("F2", "switch the chat's mode: chat or agent"),
+        ("F3", "settings: model, generation, agent, terminal look"),
+        ("F5", "load the chosen model"),
+        ("F6", "layout: focus, workspace, developer"),
+        ("Tab", "chat list"),
+        ("F1", "all keys"),
+    ];
+    let room = area.width as usize;
+    let block = keys.iter().map(|(_, what)| width(tr(what)) + 6).max().unwrap_or(0).min(room);
+    let pad = |w: usize| Span::raw(" ".repeat(room.saturating_sub(w) / 2));
+    let title = "♦ loc.ai";
+    let start = clip(tr("Shall we start? Write a message below and press Enter."), room);
+    let mut lines = vec![
+        Line::from(vec![pad(width(title)), Span::styled(title, fg(p.accent).add_modifier(Modifier::BOLD))]),
+        Line::default(),
+        Line::from(vec![pad(width(&start)), Span::styled(start, fg(p.fg))]),
+        Line::default(),
+    ];
+    lines.extend(keys.iter().map(|(key, what)| Line::from(vec![pad(block), Span::styled(format!("{key:<6}"), fg(p.accent)), Span::styled(clip(tr(what), block.saturating_sub(6)), fg(p.muted))])));
+    lines.truncate(area.height as usize);
+    let above = (area.height as usize - lines.len()) / 2;
+    let mut all = vec![Line::default(); above];
+    all.extend(lines);
+    all
+}
+
 fn session_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
     let chat = app.chat();
-    let look = text::Look { max, p, live: app.busy && chat.id == app.reply_chat, detailed: app.prefs.mode == Mode::Developer };
+    let fresh = |id: u64| app.seen.get(&id).is_some_and(|t| t.elapsed() < anim::SETTLE);
+    let look = text::Look { max, p, live: app.busy && chat.id == app.reply_chat, detailed: app.prefs.mode == Mode::Developer, clock: clock(app), fresh: &fresh };
     let mut lines = text::transcript(chat, &look);
-    if lines.is_empty() {
-        lines.push(Line::styled(tr("Shall we start? Write a message below and press Enter."), fg(p.muted)));
-        lines.push(Line::styled(tr("F2 — agent mode, F3 — settings and model, F6 — layout, F1 — all keys."), fg(p.muted)));
-    }
     if app.plan_waiting() && !app.busy {
         lines.push(Line::default());
         lines.push(Line::styled(tr("Ctrl-E — carry out this plan, or write what to change in it"), fg(p.accent).add_modifier(Modifier::BOLD)));
@@ -374,7 +474,7 @@ fn changes_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
     lines
 }
 
-fn sub_line(sub: &crate::model::SubAgent, last: bool, p: &Palette) -> (Line<'static>, Line<'static>) {
+fn sub_line(sub: &crate::model::SubAgent, last: bool, moving: Option<anim::Clock>, p: &Palette) -> (Line<'static>, Line<'static>) {
     let (word, color) = text::sub_status(sub.status, p);
     let goal = if sub.goal.is_empty() { crate::lformat!("step {}", sub.step) } else { sub.goal.clone() };
     let first = Line::from(vec![Span::styled(if last { "└ " } else { "├ " }, fg(p.line)), Span::styled(goal, fg(if sub.status == SubStatus::Running { p.accent } else { p.fg }))]);
@@ -382,7 +482,7 @@ fn sub_line(sub: &crate::model::SubAgent, last: bool, p: &Palette) -> (Line<'sta
     let second = Line::from(vec![
         Span::styled(if last { "  " } else { "│ " }, fg(p.line)),
         Span::styled(format!("{tokens_used}{}/{} · ", sub.turn, sub.max_turns), fg(p.muted)),
-        Span::styled(word.to_string(), fg(color)),
+        Span::styled(moving.filter(|_| sub.status == SubStatus::Running).map(|t| format!("{} {word}", anim::gem(t))).unwrap_or_else(|| word.to_string()), fg(color)),
     ]);
     (first, second)
 }
@@ -452,15 +552,15 @@ fn context_size(app: &TuiApp) -> u64 {
 
 fn resource_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
     let r = &app.resources;
-    let mut lines = vec![heading(tr("Resources"), p)];
+    let mut lines = vec![section(tr("Resources"), max, p)];
     for (name, used, total) in [("VRAM", r.vram_used, r.vram_total), ("RAM", r.ram_used, r.ram_total)] {
         match (used, total) {
             (Some(used), Some(total)) if total > 0.0 => {
                 let fraction = used / total;
-                lines.push(Line::styled(format!("{name} {used:.1}/{total:.0} {}", tr("GB")), fg(p.fg)));
-                lines.push(bar(max, fraction, if fraction > 0.92 { p.red } else { p.green }, p));
+                lines.push(pair(name, format!("{used:.1} / {total:.0} {}", tr("GB")), max, fg(p.fg), p));
+                lines.push(bar(max, fraction, level(fraction, p.green, p), p));
             }
-            _ => lines.push(Line::styled(format!("{name} —"), fg(p.muted))),
+            _ => lines.push(pair(name, "—".into(), max, fg(p.muted), p)),
         }
     }
     lines.push(Line::styled(
@@ -471,14 +571,14 @@ fn resource_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
 }
 
 fn model_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
-    let mut lines = vec![heading(tr("Model"), p)];
+    let mut lines = vec![section(tr("Model"), max, p)];
     for line in text::wrap(&app.model_label(), max).into_iter().take(2) {
         lines.push(Line::styled(line, fg(p.fg)));
     }
-    let state = if app.model_ready() { tr("loaded") } else if app.connecting { tr("loading…") } else { tr("not loaded") };
-    lines.push(Line::styled(state.to_string(), fg(if app.model_ready() { p.green } else { p.muted })));
+    let (dot, state, color) = if app.model_ready() { ("●", tr("loaded"), p.green) } else if app.connecting { (anim::pulse(clock(app)), tr("loading…"), p.accent) } else { ("○", tr("not loaded"), p.muted) };
+    lines.push(Line::styled(format!("{dot} {state}"), fg(color)));
     if let Some(choice) = &app.active_model {
-        lines.push(Line::styled(format!("{:?} · {} {}", choice.backend, tr("context"), tokens(context_size(app))), fg(p.muted)));
+        lines.push(pair(&format!("{:?}", choice.backend), format!("{} {}", tr("context"), tokens(context_size(app))), max, fg(p.fg), p));
     }
     if let Some(hit) = kv_hit(app) {
         lines.push(Line::styled(crate::lformat!("KV cache: {:.0}%", hit * 100.0), fg(p.aqua)));
@@ -487,12 +587,12 @@ fn model_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
 }
 
 fn context_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
-    let mut lines = vec![heading(tr("Context"), p)];
+    let mut lines = vec![section(tr("Context"), max, p)];
     let (used, total) = (app.chat().last_tokens, context_size(app));
-    lines.push(Line::styled(format!("{} / {}", tokens(used), if total > 0 { tokens(total) } else { "—".into() }), fg(p.fg)));
+    let fraction = if total > 0 { used as f64 / total as f64 } else { 0.0 };
+    lines.push(pair(&format!("{} / {}", tokens(used), if total > 0 { tokens(total) } else { "—".into() }), if total > 0 { format!("{:.0}%", fraction * 100.0) } else { String::new() }, max, fg(p.fg), p));
     if total > 0 {
-        let fraction = used as f64 / total as f64;
-        lines.push(bar(max, fraction, if fraction > 0.85 { p.red } else { p.aqua }, p));
+        lines.push(bar(max, fraction, level(fraction, p.aqua, p), p));
     }
     if let Some(hit) = kv_hit(app) {
         lines.push(Line::styled(crate::lformat!("KV cache: {:.0}%", hit * 100.0), fg(p.aqua)));
@@ -500,7 +600,7 @@ fn context_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
     if let Some(s) = last_stats(app) {
         let mut push = |label: &str, value: Option<String>| {
             if let Some(v) = value {
-                lines.push(Line::from(vec![Span::styled(format!("{label} "), fg(p.muted)), Span::styled(v, fg(p.fg))]));
+                lines.push(pair(label, v, max, fg(p.fg), p));
             }
         };
         push(tr("prompt:"), s.prompt_tokens.map(tokens));
@@ -514,20 +614,20 @@ fn context_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
 }
 
 fn agent_overview(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
-    let mut lines = vec![heading(tr("Agents"), p)];
+    let mut lines = vec![section(tr("Agents"), max, p)];
     let answer = app.last_answer();
     let actions = answer.map(|m| m.agent_actions.len()).unwrap_or(0);
     let subs = answer.map(|m| m.subagents.as_slice()).unwrap_or(&[]);
     let main_active = app.busy && !subs.iter().any(|s| s.status == SubStatus::Running);
     let style = if main_active { Style::default().fg(p.accent).bg(p.select).add_modifier(Modifier::BOLD) } else { fg(p.fg) };
-    lines.push(Line::styled(clip(&format!("● {}", tr("Main")), max), style));
+    lines.push(Line::styled(clip(&format!("{} {}", if main_active { anim::activity(answer, clock(app)) } else { "●" }, tr("Main")), max), style));
     // The orchestrator's own context in sub-agent mode, else the chat's.
     let context = answer.filter(|m| !m.orchestrator.is_empty()).map(|m| m.orchestrator.context).unwrap_or(app.chat().last_tokens);
     let used = if context > 0 { crate::lformat!("{} tok · ", tokens(context)) } else { String::new() };
     lines.push(Line::styled(crate::lformat!("  {}actions: {}", used, actions), fg(p.muted)));
     let shown = subs.len().min(6);
     for (n, sub) in subs[subs.len() - shown..].iter().enumerate() {
-        let (first, second) = sub_line(sub, n + 1 == shown, p);
+        let (first, second) = sub_line(sub, n + 1 == shown, app.busy.then(|| clock(app)), p);
         let first = Line::from(first.spans.into_iter().map(|s| Span::styled(clip(&s.content, max.saturating_sub(2)), s.style)).collect::<Vec<_>>());
         lines.push(first);
         lines.push(second);
@@ -537,14 +637,16 @@ fn agent_overview(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
 
 fn changed_overview(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
     let files = app.last_answer().map(|m| crate::agent_changes::changed_files(&m.agent_actions)).unwrap_or_default();
-    let mut lines = vec![heading(tr("Changes"), p)];
+    let mut lines = vec![section(tr("Changes"), max, p)];
     if files.is_empty() {
         lines.push(Line::styled(tr("none"), fg(p.muted)));
     }
     for file in files.iter().take(4) {
         let name = std::path::Path::new(&file.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let counts = format!("+{} -{} ", file.added, file.removed);
-        lines.push(Line::from(vec![Span::styled(counts.clone(), fg(p.green)), Span::styled(clip(&name, max.saturating_sub(counts.len())), fg(p.fg))]));
+        let (added, removed) = (format!("+{}", file.added), format!(" -{}", file.removed));
+        let name = clip(&name, max.saturating_sub(added.len() + removed.len() + 1));
+        let free = max.saturating_sub(width(&name) + added.len() + removed.len());
+        lines.push(Line::from(vec![Span::styled(name, fg(p.fg)), Span::raw(" ".repeat(free)), Span::styled(added, fg(p.green)), Span::styled(removed, fg(p.red))]));
     }
     if files.len() > 4 {
         lines.push(Line::styled(crate::lformat!("{} more · tab 2", files.len() - 4), fg(p.muted)));
@@ -578,7 +680,7 @@ fn system_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
         lines.extend(part);
     }
     lines.push(Line::default());
-    lines.push(heading(tr("Log"), p));
+    lines.push(section(tr("Log"), column, p));
     lines.extend(app.log.iter().map(|l| Line::styled(clip(l, max), if l.contains("] !") { fg(p.red) } else { fg(p.muted) })));
     lines
 }
@@ -586,26 +688,31 @@ fn system_lines(app: &TuiApp, max: usize, p: &Palette) -> Vec<Line<'static>> {
 fn input_pane(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &Palette) {
     let focus = app.prefs.mode == Mode::Focus;
     let replying = app.busy && app.reply_chat == app.store.active;
-    let button = if focus { 0 } else { 15 };
-    let prompt = Rect { width: 2, height: 1, y: area.y + 1, ..area };
-    frame.buffer_mut().set_string(prompt.x, prompt.y, "›", fg(p.accent).add_modifier(Modifier::BOLD));
-    let field = Rect { x: area.x + 2, width: area.width.saturating_sub(2 + button), ..area };
+    let button = if focus { 0 } else { SEND_WIDTH };
+    let field = Rect { x: area.x + 1, width: area.width.saturating_sub(2 + button), ..area };
     let focused = app.screen == Screen::Chat && app.focus == Focus::Input;
     let block = Block::default().borders(Borders::ALL).border_style(fg(if focused { p.accent } else { p.line }));
     let inner = block.inner(field);
     frame.render_widget(block, field);
     hits.push((field, Hit::Input));
+    // The chat's mode is on the box: it says what a message will start.
+    let agent = app.chat().agent.enabled;
+    let mut pen = Pen { x: field.x + 2, y: field.y, end: field.x + field.width.saturating_sub(2) };
+    pen.put(frame, hits, &format!(" {} ", if agent { tr("agent") } else { tr("chat") }), fg(if agent { p.orange } else { p.aqua }).add_modifier(Modifier::BOLD), Some(Hit::AgentMode));
+    pen.put(frame, hits, "F2 ", fg(p.muted), Some(Hit::AgentMode));
+    frame.buffer_mut().set_string(inner.x, inner.y, "›", fg(if focused { p.accent } else { p.muted }).add_modifier(Modifier::BOLD));
+    let inner = Rect { x: inner.x + 2, width: input_width(area.width, focus), ..inner };
     let draft = &app.chat().draft;
     let width = inner.width as usize;
     if draft.is_empty() {
         let hint = if replying {
             tr("Answering · Esc — stop")
-        } else if app.chat().agent.enabled {
+        } else if agent {
             tr("Describe the task for the agent · Enter — send, Shift+Enter — new line")
         } else {
             tr("Write a message · Enter — send, Shift+Enter — new line")
         };
-        frame.buffer_mut().set_stringn(inner.x, inner.y, hint, width, fg(p.muted));
+        frame.buffer_mut().set_string(inner.x, inner.y, clip(hint, width), fg(p.muted));
     }
     let rows = text::hard_wrap(draft, width);
     let (col, row) = text::cursor_at(draft, app.cursor.min(draft.len()), width);
@@ -617,11 +724,12 @@ fn input_pane(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &
     }
     if button > 0 {
         let rect = Rect { x: field.x + field.width + 1, width: button - 1, ..area };
-        let (label, color, hit) = if replying { (format!("■ {}", tr("Stop")), p.red, Hit::Stop) } else { (format!("» {}", tr("Send")), p.accent, Hit::Send) };
-        let block = Block::default().borders(Borders::ALL).border_style(fg(p.line));
+        let (label, color, hit) = if replying { (format!("■ {}", tr("Stop")), p.red, Hit::Stop) } else { (format!("» {}", tr("Send")), if draft.trim().is_empty() { p.muted } else { p.accent }, Hit::Send) };
+        let block = Block::default().borders(Borders::ALL).border_style(fg(if color == p.muted { p.line } else { color }));
         let inside = block.inner(rect);
         frame.render_widget(block, rect);
-        frame.buffer_mut().set_stringn(inside.x, inside.y, clip(&label, inside.width as usize), inside.width as usize, fg(color).add_modifier(Modifier::BOLD));
+        let label = clip(&label, inside.width as usize);
+        frame.buffer_mut().set_string(inside.x + (inside.width - text::width(&label) as u16) / 2, inside.y, &label, fg(color).add_modifier(Modifier::BOLD));
         hits.push((rect, hit));
     }
     let popup = app.pending.is_some() || app.confirm_delete.is_some() || app.editing.is_some();
@@ -631,21 +739,26 @@ fn input_pane(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &
 }
 
 fn buttons_row(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &Palette) {
-    let button = Style::default().fg(p.fg).bg(p.panel);
-    let mut items: Vec<(String, Style, Hit)> = vec![];
+    let button = Style::default().bg(p.panel);
+    let mut items: Vec<(String, &str, Color, Hit)> = vec![];
     if app.busy {
-        items.push((format!(" ■ {} · Esc ", tr("Stop")), button.fg(p.red), Hit::Stop));
+        items.push((format!(" ■ {}", tr("Stop")), "Esc", p.red, Hit::Stop));
     }
     if app.plan_waiting() && !app.busy {
-        items.push((format!(" ► {} · Ctrl-E ", tr("Carry out the plan")), button.fg(p.green), Hit::RunPlan));
+        items.push((format!(" ► {}", tr("Carry out the plan")), "Ctrl-E", p.green, Hit::RunPlan));
     }
-    items.push((format!(" + {} · Ctrl-N ", tr("New chat")), button, Hit::NewChat));
-    items.push((format!(" ≡ {} · Tab ", tr("Chats")), button, Hit::Chats));
-    items.push((format!(" {} · F4 ", tr("Window")), button, Hit::Window));
+    items.push((format!(" + {}", tr("New chat")), "Ctrl-N", p.fg, Hit::NewChat));
+    items.push((format!(" ≡ {}", tr("Chats")), "Tab", p.fg, Hit::Chats));
+    items.push((format!(" {}", tr("Window")), "F4", p.fg, Hit::Window));
     let mut pen = Pen::at(area, 0);
-    pen.x += 2;
-    for (text, style, hit) in items {
-        pen.put(frame, hits, &text, style, Some(hit));
+    pen.x += 1;
+    for (text, key, color, hit) in items {
+        // A button that does not fit whole is not drawn: its key works.
+        if pen.x as usize + width(&text) + width(key) + 4 > pen.end as usize {
+            break;
+        }
+        pen.put(frame, hits, &text, button.fg(color), Some(hit));
+        pen.put(frame, hits, &format!(" · {key} "), button.fg(p.muted), Some(hit));
         pen.put(frame, hits, " ", Style::default(), None);
     }
 }
@@ -653,90 +766,128 @@ fn buttons_row(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: 
 fn status_bar(frame: &mut Frame, app: &TuiApp, area: Rect, p: &Palette) {
     let mode = app.prefs.mode;
     let stats = last_stats(app);
-    let speed = stats.as_ref().and_then(|s| s.tokens_per_s).filter(|v| v.is_finite()).unwrap_or(0.0);
-    let used = app.chat().last_tokens;
-    let total = context_size(app);
-    let ctx = if total > 0 { format!("{}/{}", tokens(used), tokens(total)) } else { tokens(used) };
+    // On the right: the speed, the context and the time, those there are.
+    let (used, total) = (app.chat().last_tokens, context_size(app));
+    let mut right: Vec<(String, Color)> = vec![];
     if mode == Mode::Focus {
-        let right = format!("{} · {} ctx · {speed:.0} t/s ", clip(&app.model_label(), 30), ctx);
-        let room = (area.width as usize).saturating_sub(width(&right) + 2);
-        let left = match &app.error {
-            Some(e) => Span::styled(clip(e.lines().next().unwrap_or(""), room), fg(p.red)),
-            None => Span::styled(clip(&app.status, room), fg(p.muted)),
-        };
-        let pad = (area.width as usize).saturating_sub(width(&left.content) + width(&right) + 1);
-        frame.render_widget(Paragraph::new(Line::from(vec![Span::raw(" "), left, Span::raw(" ".repeat(pad)), Span::styled(right, fg(p.muted))])), area);
-        return;
+        right.push((clip(&app.model_label(), 30), p.muted));
     }
-    frame.buffer_mut().set_style(area, Style::default().bg(p.panel));
-    let (badge, color) = if app.pending.is_some() {
-        (format!("? {}", tr("WAITING FOR YOU")), p.orange)
-    } else if app.busy {
-        (format!("● {}", tr("RUNNING")), p.green)
-    } else if app.connecting {
-        (format!("○ {}", tr("LOADING")), p.accent)
-    } else if app.model_ready() {
-        (format!("■ {}", tr("READY")), p.accent)
-    } else {
-        (format!("○ {}", tr("NO MODEL")), p.muted)
-    };
-    let badge = if mode == Mode::Developer { format!(" {badge} · {} ", tr("DEBUG")) } else { format!(" {badge} ") };
+    if let Some(speed) = stats.as_ref().and_then(|s| s.tokens_per_s).filter(|v| v.is_finite() && *v > 0.0) {
+        right.push((format!("{speed:.1} t/s"), p.fg));
+    }
+    if total > 0 {
+        let fraction = used as f64 / total as f64;
+        right.push((format!("{}/{} · {:.0}%", tokens(used), tokens(total), fraction * 100.0), level(fraction, p.fg, p)));
+    } else if used > 0 {
+        right.push((tokens(used), p.fg));
+    }
     let elapsed = match (&app.started, &stats) {
         (Some(start), _) if app.busy => start.elapsed().as_secs(),
         (_, Some(s)) => s.elapsed_s as u64,
         _ => 0,
     };
-    let right = format!("{speed:.1} t/s   {ctx}   {:02}:{:02} ", elapsed / 60, elapsed % 60);
-    let room = (area.width as usize).saturating_sub(width(&badge) + width(&right) + 2);
-    let middle = match &app.error {
-        Some(e) => Span::styled(clip(e.lines().next().unwrap_or(""), room), Style::default().fg(p.red).bg(p.panel)),
-        None => Span::styled(clip(&app.status, room), Style::default().fg(p.muted).bg(p.panel)),
+    if app.busy || elapsed > 0 {
+        right.push((format!("{:02}:{:02}", elapsed / 60, elapsed % 60), p.fg));
+    }
+    let (sign, word, color) = if app.pending.is_some() {
+        (if anim::lit(clock(app)) { "?" } else { " " }, tr("WAITING FOR YOU"), p.orange)
+    } else if app.busy {
+        (anim::activity(app.last_answer(), clock(app)), tr("RUNNING"), p.green)
+    } else if app.connecting {
+        (anim::pulse(clock(app)), tr("LOADING"), p.accent)
+    } else if app.model_ready() {
+        ("■", tr("READY"), p.accent)
+    } else {
+        ("○", tr("NO MODEL"), p.muted)
     };
-    let pad = (area.width as usize).saturating_sub(width(&badge) + width(&middle.content) + width(&right) + 1);
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(badge, Style::default().fg(color).bg(p.panel).add_modifier(Modifier::BOLD)),
-            Span::raw(" "),
-            middle,
-            Span::raw(" ".repeat(pad)),
-            Span::styled(right, Style::default().fg(p.fg).bg(p.panel)),
-        ]))
-        .style(Style::default().bg(p.panel)),
-        area,
-    );
+    let badge = if mode == Mode::Developer { format!(" {sign} {word} · {} ", tr("DEBUG")) } else { format!(" {sign} {word} ") };
+    // What does not fit goes from the left: the context and time stay.
+    let taken = |right: &[(String, Color)]| right.iter().map(|(t, _)| width(t) + 3).sum::<usize>();
+    while !right.is_empty() && width(&badge) + taken(&right) > area.width as usize {
+        right.remove(0);
+    }
+    let room = (area.width as usize).saturating_sub(width(&badge) + taken(&right) + 2);
+    let (message, tone) = match &app.error {
+        Some(e) => (e.lines().next().unwrap_or(""), p.red),
+        None => (app.status.as_str(), p.muted),
+    };
+    let message = if room > 3 { clip(message, room) } else { String::new() };
+    let pad = (area.width as usize).saturating_sub(width(&badge) + width(&message) + taken(&right) + 1);
+    let mut spans = vec![Span::styled(badge, Style::default().fg(p.ink()).bg(color).add_modifier(Modifier::BOLD)), Span::raw(" "), Span::styled(message, fg(tone)), Span::raw(" ".repeat(pad))];
+    for (n, (text, color)) in right.into_iter().enumerate() {
+        spans.push(Span::raw(if n > 0 { "   " } else { "  " }));
+        spans.push(Span::styled(text, fg(color)));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(Style::default().bg(p.panel)), area);
 }
 
 fn settings(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &Palette) {
-    let label_width = FIELDS.iter().map(|f| width(TuiApp::label(*f))).max().unwrap_or(10) + 2;
-    let inner = Rect { x: area.x + 2, width: area.width.saturating_sub(4), ..area };
-    let value_width = (inner.width as usize).saturating_sub(label_width + 2);
-    let mut pen = Pen::at(inner, 0);
-    pen.put(frame, hits, &tr("Settings").to_uppercase(), fg(p.accent).add_modifier(Modifier::BOLD), None);
-    let rows = inner.height.saturating_sub(4) as usize;
-    let first = (app.setting + 1).saturating_sub(rows);
-    for (n, field) in FIELDS.iter().enumerate().skip(first).take(rows) {
-        let row = Rect { y: inner.y + 2 + (n - first) as u16, height: 1, ..inner };
+    let label_width = FIELDS.iter().map(|f| width(TuiApp::label(*f))).max().unwrap_or(10) + 4;
+    let inner = Rect { x: area.x + 1, width: area.width.saturating_sub(3), height: area.height.saturating_sub(2), ..area };
+    let value_width = (inner.width as usize).saturating_sub(label_width + 1);
+    // The fields in groups: a blank row, the group's name, its fields.
+    enum Row {
+        Gap,
+        Group(&'static str),
+        Field(usize),
+    }
+    let mut rows = vec![];
+    for (n, field) in FIELDS.iter().enumerate() {
+        let group = match field {
+            Field::Model => "Model",
+            Field::Mode => "This chat",
+            Field::Language => "Interface",
+            _ => "",
+        };
+        if !group.is_empty() {
+            if n > 0 {
+                rows.push(Row::Gap);
+            }
+            rows.push(Row::Group(group));
+        }
+        rows.push(Row::Field(n));
+    }
+    let height = inner.height as usize;
+    if rows.len() > height {
+        rows.retain(|r| !matches!(r, Row::Gap));
+    }
+    let chosen = rows.iter().position(|r| matches!(r, Row::Field(n) if *n == app.setting)).unwrap_or(0);
+    let first = (chosen + 1).saturating_sub(height);
+    scroll_mark(frame, area.x + area.width.saturating_sub(1), inner, rows.len(), first, p);
+    for (line, item) in rows.iter().skip(first).take(height).enumerate() {
+        let row = Rect { y: inner.y + line as u16, height: 1, ..inner };
+        let n = match item {
+            Row::Gap => continue,
+            Row::Group(name) => {
+                frame.render_widget(Paragraph::new(section(tr(name), inner.width as usize, p)), row);
+                continue;
+            }
+            Row::Field(n) => *n,
+        };
         let selected = n == app.setting;
         if selected {
             frame.buffer_mut().set_style(row, Style::default().bg(p.select));
         }
-        let label = TuiApp::label(*field);
-        let chat_row = matches!(field, Field::Mode | Field::Project | Field::ReadOnly | Field::AutoApprove | Field::PlanFirst | Field::SubAgents | Field::SubContext | Field::SubChecks);
-        let tui_row = matches!(field, Field::Layout | Field::Theme | Field::Mouse | Field::ResetView);
-        let color = if chat_row { p.aqua } else if tui_row { p.orange } else { p.fg };
+        let label = TuiApp::label(FIELDS[n]);
+        let value = app.value(FIELDS[n]);
+        let color = if selected {
+            p.accent
+        } else if value == tr("on") {
+            p.green
+        } else if value == tr("off") || value.starts_with('(') {
+            p.muted
+        } else {
+            p.fg
+        };
         let mut pen = Pen::at(row, 0);
-        pen.put(frame, hits, &format!("{label}{}", " ".repeat(label_width.saturating_sub(width(label)))), fg(color), None);
-        pen.put(frame, hits, &clip(&app.value(*field), value_width), fg(if selected { p.accent } else { p.fg }), None);
+        pen.put(frame, hits, if selected { "► " } else { "  " }, fg(p.accent), None);
+        pen.put(frame, hits, &format!("{label}{}", " ".repeat(label_width.saturating_sub(width(label) + 2))), fg(p.fg), None);
+        pen.put(frame, hits, &clip(&value, value_width), fg(color), None);
         hits.push((row, Hit::Setting(n)));
     }
-    let hint = Rect { y: inner.y + inner.height.saturating_sub(1), height: 1, ..inner };
-    frame.render_widget(
-        Paragraph::new(Line::styled(
-            tr("↑↓ — choose · ←→ — change · Enter or click — toggle · blue — this chat, orange — the terminal · Esc — back"),
-            fg(p.muted),
-        )),
-        hint,
-    );
+    let hint = Rect { y: area.y + area.height.saturating_sub(1), height: 1, ..inner };
+    let text = tr("↑↓ — choose · ←→ — change · Enter or click — toggle · Esc — back");
+    frame.render_widget(Paragraph::new(Line::styled(clip(text, hint.width as usize), fg(p.muted))), hint);
 }
 
 fn help(frame: &mut Frame, area: Rect, p: &Palette) {
@@ -763,10 +914,11 @@ fn help(frame: &mut Frame, area: Rect, p: &Palette) {
         ("", "to select text with the mouse, turn «Mouse control» off in the settings"),
         ("F1", "close the help"),
     ];
-    let mut lines = vec![heading(tr("Keys"), p), Line::default()];
+    let mut lines = vec![section(tr("Keys"), area.width.saturating_sub(4) as usize, p), Line::default()];
     lines.extend(rows.iter().map(|(keys, what)| Line::from(vec![Span::styled(format!("{:<22}", tr(keys)), fg(p.accent)), Span::styled(tr(what), fg(p.fg))])));
     lines.push(Line::default());
     lines.push(Line::styled(tr("The chats are those of the loc.ai window. The window and text mode do not open at the same time."), fg(p.muted)));
+    lines.push(Line::styled(concat!("loc.ai v", env!("CARGO_PKG_VERSION")), fg(p.muted)));
     frame.render_widget(Paragraph::new(lines), Rect { x: area.x + 2, width: area.width.saturating_sub(4), ..area });
 }
 
@@ -792,7 +944,7 @@ fn question(frame: &mut Frame, hits: &mut Hits, area: Rect, title: &str, lines: 
 }
 
 fn popups(frame: &mut Frame, app: &TuiApp, hits: &mut Hits, area: Rect, p: &Palette) {
-    let button = |color| Style::default().fg(p.bg).bg(color).add_modifier(Modifier::BOLD);
+    let button = |color| Style::default().fg(p.ink()).bg(color).add_modifier(Modifier::BOLD);
     if let Some(pending) = &app.pending {
         let action = &pending.action;
         let width = area.width.saturating_sub(14).min(86) as usize;
@@ -870,6 +1022,46 @@ mod tests {
         for part in ["loc.ai", "First chat", "1 Session", "4 System", "Workspace", "› How are you?", "draft", "AGENTS", "RESOURCES", "MODEL", "Qwen4 Heretic", "NO MODEL", "Gruvbox", "Send", "Chats · Tab"] {
             assert!(shown.contains(part), "{part} is missing:\n{shown}");
         }
+    }
+
+    #[test]
+    fn an_empty_chat_greets_and_a_narrow_header_does_not_run_together() {
+        let mut app = app();
+        let shown = screen(&mut app, 110, 30);
+        assert!(shown.contains("Shall we start?") && shown.contains("load the chosen model"), "{shown}");
+        app.chat_mut().agent.project = r"D:\games\a-rather-long-project-folder-name".into();
+        for w in [40, 50, 60, 80] {
+            let shown = screen(&mut app, w, 24);
+            let row = shown.lines().nth(1).unwrap();
+            assert!(row.contains("   Gruvbox ▼") || !row.contains('~'), "{w}: {row}");
+        }
+    }
+
+    /// Nothing falls back to the console's own background.
+    #[test]
+    fn every_cell_has_the_themes_background() {
+        let mut app = app();
+        app.chat_mut().messages.push(Message::new("assistant", "# T\n- a\n\n```rust\nfn x() {}\n```\n|a|b|\n|-|-|\n|1|2|".into()));
+        for (mode, screen) in [(Mode::Workspace, Screen::Chat), (Mode::Developer, Screen::Chat), (Mode::Focus, Screen::Chat), (Mode::Workspace, Screen::Settings), (Mode::Workspace, Screen::Help)] {
+            (app.prefs.mode, app.screen) = (mode, screen);
+            let mut terminal = Terminal::new(TestBackend::new(110, 34)).unwrap();
+            terminal.draw(|f| draw(f, &mut app)).unwrap();
+            let bare = terminal.backend().buffer().content().iter().position(|c| c.bg == Color::Reset);
+            assert_eq!(bare, None, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_chat_shows_where_it_is_scrolled() {
+        let mut app = app();
+        let marked = |app: &mut TuiApp| screen(app, 110, 30).lines().enumerate().filter(|(_, l)| l.contains('▐')).map(|(n, _)| n).collect::<Vec<_>>();
+        app.chat_mut().messages.push(Message::new("user", "short".into()));
+        assert!(marked(&mut app).is_empty(), "it all fits");
+        app.chat_mut().messages.push(Message::new("user", "line\n".repeat(200)));
+        let end = marked(&mut app);
+        app.scroll = 10_000;
+        let top = marked(&mut app);
+        assert!(top[0] == 4 && end[0] > top[0], "{top:?} {end:?}");
     }
 
     #[test]

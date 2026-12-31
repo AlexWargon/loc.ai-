@@ -73,7 +73,7 @@ fn opening(line: &str) -> Option<(&'static str, usize, String)> {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Token {
+pub(crate) enum Token {
     Plain,
     Keyword,
     Str,
@@ -147,7 +147,7 @@ fn rules(lang: &str) -> Option<Rules> {
     })
 }
 /// Splits code into coloured tokens. Unknown languages stay plain.
-fn tokens<'a>(code: &'a str, lang: &str) -> Vec<(Token, &'a str)> {
+pub(crate) fn tokens<'a>(code: &'a str, lang: &str) -> Vec<(Token, &'a str)> {
     let Some(rules) = rules(lang) else {
         return vec![(Token::Plain, code)];
     };

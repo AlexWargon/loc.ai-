@@ -5,12 +5,12 @@
 use crate::agent_tools::{Action, State};
 use crate::i18n::tr;
 use crate::model::{Chat, Message, ReplyBlock, SubStatus};
-use super::look::Palette;
+use super::{anim, look::Palette};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
 
-fn width_of(c: char) -> usize {
+pub(crate) fn width_of(c: char) -> usize {
     if c == '\t' { 4 } else { c.width().unwrap_or(0) }
 }
 
@@ -165,19 +165,31 @@ fn mark(state: State, p: &Palette) -> (&'static str, Color) {
     }
 }
 
-/// One agent action as a line: its state, what it does and to what.
-pub(crate) fn action_line(action: &Action, max: usize, p: &Palette) -> Line<'static> {
-    let (sign, color) = mark(action.state, p);
+/// One agent action as a line: its state, what it does and to what. With
+/// `moving`, the time into the answer, it is drawn at work.
+pub(crate) fn action_line(action: &Action, max: usize, moving: Option<anim::Clock>, p: &Palette) -> Line<'static> {
     let (subject, _) = crate::agent_ui::subject(action);
-    let text = clip(&format!("{} {}", tr(action.label()), subject), max.saturating_sub(4));
-    let style = if action.state == State::Running { Style::default().fg(p.accent) } else { Style::default().fg(p.fg) };
-    Line::from(vec![Span::raw("  "), Span::styled(sign.to_string(), Style::default().fg(color)), Span::raw(" "), Span::styled(text, style)])
+    let what = clip(tr(action.label()), max.saturating_sub(2)) + " ";
+    let subject = clip(&subject, max.saturating_sub(width(&what) + 2));
+    let (sign, color) = mark(action.state, p);
+    let Some(clock) = moving else {
+        return Line::from(vec![Span::styled(format!("{sign} "), Style::default().fg(color)), Span::styled(what, Style::default().fg(p.muted)), Span::styled(subject, Style::default().fg(p.fg))]);
+    };
+    if action.state == State::Waiting {
+        let color = if anim::lit(clock) { p.orange } else { p.muted };
+        return Line::from(vec![Span::styled(format!("{sign} "), Style::default().fg(color)), Span::styled(what, Style::default().fg(p.orange)), Span::styled(subject, Style::default().fg(p.fg))]);
+    }
+    let length = what.chars().count() + subject.chars().count();
+    let mut spans = vec![Span::styled(format!("{} ", anim::tool(&action.tool, clock)), Style::default().fg(p.accent))];
+    spans.extend(anim::shimmer(&what, 0, length, p.muted, clock, p));
+    spans.extend(anim::shimmer(&subject, what.chars().count(), length, p.accent, clock, p));
+    Line::from(spans)
 }
 
 /// The developer view's lines under an action: an edit's old and new text,
 /// or the first lines of what the tool returned.
 fn action_details(out: &mut Vec<Line<'static>>, action: &Action, max: usize, p: &Palette) {
-    let pad = "      ";
+    let pad = "    ";
     let room = max.saturating_sub(pad.len());
     if action.tool == "edit_file" || action.tool == "create_file" {
         for (key, sign, color) in [("old_text", "-", p.red), ("new_text", "+", p.green), ("content", "+", p.green)] {
@@ -204,20 +216,6 @@ pub(crate) fn sub_status(status: SubStatus, p: &Palette) -> (&'static str, Color
     }
 }
 
-/// The text of an answer, with code fences set apart.
-fn text_lines(out: &mut Vec<Line<'static>>, text: &str, max: usize, code: &mut bool, p: &Palette) {
-    for source in text.split('\n') {
-        if source.trim_start().starts_with("```") {
-            *code = !*code;
-            out.push(Line::styled(source.trim_end().to_string(), Style::default().fg(p.muted)));
-            continue;
-        }
-        let style = if *code { Style::default().fg(p.aqua) } else { Style::default().fg(p.fg) };
-        let lines = if *code { hard_wrap(source, max) } else { wrap(source, max) };
-        out.extend(lines.into_iter().map(|l| Line::styled(l, style)));
-    }
-}
-
 /// How a chat is drawn: the column, the theme, whether its last answer
 /// is still coming, and the developer view's details.
 pub(crate) struct Look<'a> {
@@ -225,42 +223,95 @@ pub(crate) struct Look<'a> {
     pub p: &'a Palette,
     pub live: bool,
     pub detailed: bool,
+    /// The time since the coming answer began.
+    pub clock: anim::Clock,
+    /// The actions that only just showed: they still move, even if done.
+    pub fresh: &'a dyn Fn(u64) -> bool,
+}
+
+impl Look<'_> {
+    /// The time for an action that moves in the coming answer.
+    fn moving(&self, action: &Action, live: bool) -> Option<anim::Clock> {
+        let moves = live && (matches!(action.state, State::Running | State::Waiting) || (self.fresh)(action.id));
+        moves.then_some(self.clock)
+    }
+}
+
+/// How fast an answer came and how long it took, for its header.
+fn speed(m: &Message) -> Option<String> {
+    let s = m.stats.as_ref()?;
+    let rate = s.tokens_per_s.filter(|v| v.is_finite() && *v > 0.0)?;
+    let secs = s.elapsed_s as u64;
+    Some(format!("{rate:.0} t/s · {}:{:02}", secs / 60, secs % 60))
 }
 
 fn message_lines(out: &mut Vec<Line<'static>>, m: &Message, look: &Look, live: bool) {
     let (max, p) = (look.max, look.p);
     if m.role == "user" {
-        let prompt = Style::default().fg(p.aqua);
-        for (n, line) in wrap(m.content.trim_end(), max.saturating_sub(2)).into_iter().enumerate() {
-            out.push(Line::from(vec![Span::styled(if n == 0 { "› " } else { "  " }, prompt.add_modifier(Modifier::BOLD)), Span::styled(line, prompt)]));
+        // A band over the whole column; its own colour where there is none.
+        let band = Style::default().bg(p.panel);
+        let ink = if p.panel == Color::Reset { p.aqua } else { p.fg };
+        for (n, line) in wrap(m.content.trim_end(), max.saturating_sub(3)).into_iter().enumerate() {
+            let rest = max.saturating_sub(width(&line) + 2);
+            out.push(Line::from(vec![
+                Span::styled(if n == 0 { "› " } else { "  " }, band.fg(p.accent).add_modifier(Modifier::BOLD)),
+                Span::styled(line, band.fg(ink)),
+                Span::styled(" ".repeat(rest), band),
+            ]));
         }
         return;
     }
     let name = if m.model_name.is_empty() { tr("Assistant").to_string() } else { m.model_name.clone() };
-    out.push(Line::styled(format!("♦ {name}"), Style::default().fg(p.accent).add_modifier(Modifier::BOLD)));
+    let name = clip(&format!("♦ {name}"), max);
+    let mut head = vec![Span::styled(name.clone(), Style::default().fg(p.accent).add_modifier(Modifier::BOLD))];
+    if let Some(speed) = speed(m).filter(|s| !live && width(&name) + width(s) + 2 <= max) {
+        head.push(Span::raw(" ".repeat(max - width(&name) - width(&speed))));
+        head.push(Span::styled(speed, Style::default().fg(p.muted)));
+    }
+    out.push(Line::from(head));
+    // The answer stands two columns in, under its author's name.
+    let mut inside = vec![];
+    answer_lines(&mut inside, m, look, live);
+    out.extend(inside.into_iter().map(|mut line| {
+        if !line.spans.is_empty() {
+            line.spans.insert(0, Span::raw("  "));
+        }
+        line
+    }));
+}
+
+fn answer_lines(out: &mut Vec<Line<'static>>, m: &Message, look: &Look, live: bool) {
+    let (max, p) = (look.max.saturating_sub(2), look.p);
     let blocks = m.reply_blocks();
-    let mut code = false;
     for (n, block) in blocks.iter().enumerate() {
         let last = n + 1 == blocks.len();
+        // The text apart from the steps around it.
+        if matches!(block, ReplyBlock::Text(_)) || n > 0 && matches!(blocks[n - 1], ReplyBlock::Text(_)) {
+            super::markdown::gap(out);
+        }
         match block {
             ReplyBlock::Thinking(r) => {
                 let thought = m.reasoning.get(r.clone()).unwrap_or("");
-                let text = if live && last {
-                    // The newest thought, as it comes.
-                    let tail = thought.trim_end().rsplit('\n').next().unwrap_or("").trim();
-                    format!("{} {}", tr("thinking:"), tail)
+                let dim = Style::default().fg(p.muted).add_modifier(Modifier::ITALIC);
+                if live && last {
+                    // The newest thought, as it comes: its end if it is long.
+                    let mut tail = thought.trim_end().rsplit('\n').next().unwrap_or("").trim();
+                    let label = format!("{} ", tr("thinking:"));
+                    let room = max.saturating_sub(width(&label) + 4);
+                    while width(tail) > room {
+                        tail = &tail[tail.chars().next().map_or(1, char::len_utf8)..];
+                    }
+                    let mut spans = vec![Span::styled(format!("{} ", anim::dots(look.clock)), Style::default().fg(p.accent))];
+                    spans.extend(anim::shimmer(&label, 0, label.chars().count(), p.muted, look.clock, p));
+                    spans.push(Span::styled(tail.to_string(), dim));
+                    out.push(Line::from(spans));
                 } else {
-                    crate::lformat!("thinking · {} words", thought.split_whitespace().count())
-                };
-                let mut line = text;
-                if width(&line) > max {
-                    line = line.chars().rev().take(max.saturating_sub(1)).collect::<Vec<_>>().into_iter().rev().collect();
+                    out.push(Line::styled(clip(&crate::lformat!("thinking · {} words", thought.split_whitespace().count()), max), dim));
                 }
-                out.push(Line::styled(line, Style::default().fg(p.muted).add_modifier(Modifier::ITALIC)));
             }
             ReplyBlock::Tools(r) => {
                 for action in m.agent_actions.get(r.clone()).into_iter().flatten() {
-                    out.push(action_line(action, max, p));
+                    out.push(action_line(action, max, look.moving(action, live), p));
                     if look.detailed {
                         action_details(out, action, max, p);
                     }
@@ -270,28 +321,46 @@ fn message_lines(out: &mut Vec<Line<'static>>, m: &Message, look: &Look, live: b
                 if let Some(sub) = m.subagents.get(*index) {
                     let (word, color) = sub_status(sub.status, p);
                     let head = crate::lformat!("♦ Sub-agent · step {} of {} · ", sub.step, sub.steps);
+                    let working = live && sub.status == SubStatus::Running;
+                    let head = if working { head.replacen('♦', anim::gem(look.clock), 1) } else { head };
                     let tail = crate::lformat!(" · turn {}/{}, actions: {}", sub.turn, sub.max_turns, actions.len());
-                    out.push(Line::from(vec![Span::styled(format!("  {head}"), Style::default().fg(p.fg)), Span::styled(word.to_string(), Style::default().fg(color)), Span::styled(tail, Style::default().fg(p.muted))]));
-                    for line in wrap(&sub.goal, max.saturating_sub(4)).into_iter().take(2) {
-                        out.push(Line::styled(format!("    {line}"), Style::default().fg(p.muted)));
+                    out.push(Line::from(vec![Span::styled(head, Style::default().fg(if working { p.accent } else { p.fg })), Span::styled(word.to_string(), Style::default().fg(color)), Span::styled(tail, Style::default().fg(p.muted))]));
+                    for line in wrap(&sub.goal, max.saturating_sub(2)).into_iter().take(2) {
+                        out.push(Line::styled(format!("  {line}"), Style::default().fg(p.muted)));
                     }
                     let all: Vec<&Action> = m.agent_actions.get(actions.clone()).into_iter().flatten().collect();
                     // Its whole trace in the developer view, its newest
                     // steps while it works otherwise.
                     let shown = if look.detailed { all.len() } else if sub.status == SubStatus::Running { 3 } else { 0 };
                     for action in &all[all.len().saturating_sub(shown)..] {
-                        out.push(action_line(action, max, p));
+                        out.push(action_line(action, max, look.moving(action, live), p));
                         if look.detailed {
                             action_details(out, action, max, p);
                         }
                     }
                 }
             }
-            ReplyBlock::Text(r) => text_lines(out, m.content.get(r.clone()).unwrap_or(""), max, &mut code, p),
+            ReplyBlock::Text(r) => out.extend(super::markdown::lines(m.content.get(r.clone()).unwrap_or(""), max, p)),
         }
     }
-    if m.content.is_empty() && live {
-        out.push(Line::styled(format!("• {}", tr("Preparing response…")), Style::default().fg(p.accent)));
+    if live {
+        match blocks.last() {
+            // The caret after what is written so far, where there is room.
+            Some(ReplyBlock::Text(_)) => {
+                if let Some(line) = out.last_mut().filter(|l| l.width() < max && anim::lit(look.clock)) {
+                    line.spans.push(Span::styled("▌", Style::default().fg(p.accent)));
+                }
+            }
+            Some(ReplyBlock::Thinking(_)) => {}
+            // Between the steps the model writes the next one.
+            _ if m.agent_actions.iter().any(|a| look.moving(a, live).is_some()) => {}
+            _ => {
+                let text = tr("Preparing response…");
+                let mut spans = vec![Span::styled(format!("{} ", anim::pulse(look.clock)), Style::default().fg(p.accent))];
+                spans.extend(anim::shimmer(text, 0, text.chars().count(), p.muted, look.clock, p));
+                out.push(Line::from(spans));
+            }
+        }
     }
     if m.interrupted {
         out.push(Line::styled(tr("Response interrupted").to_string(), Style::default().fg(p.muted)));
@@ -331,15 +400,17 @@ pub(crate) fn diff_lines(change: &crate::agent_changes::FileChange, max: usize, 
             continue;
         }
         if gap && !out.is_empty() {
-            out.push(Line::styled("    ⋮".to_string(), Style::default().fg(p.muted)));
+            out.push(Line::styled("    ···".to_string(), Style::default().fg(p.muted)));
         }
         gap = false;
-        let (sign, color) = match kind {
-            Kind::Added => ("+", p.green),
-            Kind::Removed => ("-", p.red),
-            Kind::Same => (" ", p.muted),
+        let (sign, style) = match kind {
+            Kind::Added => ("+", Style::default().fg(p.green).bg(p.tint(p.green))),
+            Kind::Removed => ("-", Style::default().fg(p.red).bg(p.tint(p.red))),
+            Kind::Same => (" ", Style::default().fg(p.muted)),
         };
-        out.push(Line::styled(clip(&format!("{sign} {text}"), max), Style::default().fg(color)));
+        let text = clip(&format!("{sign} {}", text.replace('\t', "    ")), max);
+        let rest = " ".repeat(max.saturating_sub(width(&text)));
+        out.push(Line::from(vec![Span::styled(text, style), Span::styled(rest, style)]));
     }
     out
 }
@@ -427,14 +498,14 @@ mod tests {
         reply.append_text("Done:\n```rust\nfn main() {}\n```");
         chat.messages.push(reply);
         let p = super::super::look::Theme::Gruvbox.palette();
-        let look = Look { max: 40, p: &p, live: true, detailed: false };
-        let lines = |chat: &Chat, look: &Look| -> Vec<String> { transcript(chat, look).iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect() };
+        let look = Look { max: 40, p: &p, live: true, detailed: false, clock: anim::Clock::default(), fresh: &|_| false };
+        let lines = |chat: &Chat, look: &Look| -> Vec<String> { transcript(chat, look).iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>().trim_end().to_string()).collect() };
         let text = lines(&chat, &look);
         assert_eq!(text[0], "› Fix the build");
         assert_eq!(text[2], "♦ Qwen");
-        assert_eq!(text[3], "thinking · 4 words", "an earlier thought is folded");
+        assert_eq!(text[3], "  thinking · 4 words", "an earlier thought is folded");
         assert!(text[4].contains("√") && text[4].contains("main.rs"), "{text:?}");
-        assert_eq!(&text[5..], ["Done:", "```rust", "fn main() {}", "```"]);
+        assert_eq!(&text[5..], ["", "  Done:", &format!("{}rust", " ".repeat(35)), "   fn main() {}"]);
         // The developer view adds what the tool returned.
         chat.messages[1].agent_actions[0].result = "fn main() {}\n".into();
         let detailed = lines(&chat, &Look { detailed: true, ..look });
@@ -445,5 +516,33 @@ mod tests {
         chat.messages.push(live);
         let last: String = transcript(&chat, &look).last().unwrap().spans.iter().map(|s| s.content.as_ref()).collect();
         assert!(last.contains("second") || last.contains("Preparing response"), "{last}");
+    }
+
+    #[test]
+    fn an_action_moves_while_it_runs_or_is_fresh_and_then_stands() {
+        let p = super::super::look::Theme::Gruvbox.palette();
+        let mut chat = Chat::new();
+        let mut reply = Message::new("assistant", String::new());
+        let mut action = Action {
+            id: 5, tool: "run_command".into(), arguments: serde_json::json!({"command":"cargo test"}), project: String::new(),
+            state: State::Running, result: String::new(), before: None, after: None, image: None,
+        };
+        reply.update_action(action.clone());
+        chat.messages.push(reply);
+        let shown = |chat: &Chat, live: bool, ms: u128, fresh: bool| transcript(chat, &Look { max: 60, p: &p, live, detailed: false, clock: anim::Clock { ms, braille: false }, fresh: &|_| fresh });
+        let text = |lines: &[Line]| lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        assert_ne!(text(&shown(&chat, true, 0, false)), text(&shown(&chat, true, 100, false)), "the mark turns");
+        assert!(!text(&shown(&chat, true, 0, false)).contains("Preparing"), "one thing moves at a time");
+        assert_eq!(shown(&chat, false, 0, false), shown(&chat, false, 100, false), "an old answer stands still");
+        action.state = State::Done;
+        chat.messages[0].update_action(action);
+        assert!(!text(&shown(&chat, true, 0, true)).contains('√'), "just done: still seen at work");
+        let done = text(&shown(&chat, true, 0, false));
+        assert!(done.contains('√') && done.contains("Preparing"), "{done}");
+        // The caret blinks after the text and stays within the column.
+        chat.messages[0].append_text("written");
+        assert!(text(&shown(&chat, true, 0, false)).ends_with("written▌"));
+        assert!(text(&shown(&chat, true, 500, false)).ends_with("written"));
+        assert!(text(&shown(&chat, false, 0, false)).ends_with("written"));
     }
 }

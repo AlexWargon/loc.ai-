@@ -53,10 +53,11 @@ pub(crate) enum Field {
     Language,
     Layout,
     Theme,
+    Font,
     Mouse,
     ResetView,
 }
-pub(crate) const FIELDS: [Field; 19] = [
+pub(crate) const FIELDS: [Field; 20] = [
     Field::Model,
     Field::Load,
     Field::Temperature,
@@ -74,6 +75,7 @@ pub(crate) const FIELDS: [Field; 19] = [
     Field::Language,
     Field::Layout,
     Field::Theme,
+    Field::Font,
     Field::Mouse,
     Field::ResetView,
 ];
@@ -195,12 +197,18 @@ pub(crate) struct TuiApp {
     /// The console window is loc.ai's own, without its title bar: the
     /// header has the window's buttons.
     pub own_window: bool,
+    /// The console's font has the braille spinner.
+    pub braille: bool,
+    /// When the text mode opened: what moves without an answer goes by it.
+    pub opened: Instant,
     /// Its edges have grips of their own (with the resize cursor), so
     /// the edge cells need not resize it.
     pub window_grips: bool,
     pub window_action: Option<WindowAction>,
     title_clicked: Option<Instant>,
     logged: HashMap<u64, agent_tools::State>,
+    /// When each action of the answer first showed: what moves goes by it.
+    pub seen: HashMap<u64, Instant>,
     pub tx: Sender<Event>,
     rx: Receiver<Event>,
     ctx: eframe::egui::Context,
@@ -276,10 +284,13 @@ impl TuiApp {
             started: None,
             truecolor: true,
             own_window: false,
+            braille: false,
+            opened: Instant::now(),
             window_grips: false,
             window_action: None,
             title_clicked: None,
             logged: HashMap::new(),
+            seen: HashMap::new(),
             tx,
             rx,
             ctx: eframe::egui::Context::default(),
@@ -450,6 +461,7 @@ impl TuiApp {
             }
             Event::AgentAction(id, action) => {
                 if current(self, id) {
+                    self.seen.entry(action.id).or_insert_with(Instant::now);
                     if action.state != agent_tools::State::Running && self.logged.get(&action.id) != Some(&action.state) {
                         self.logged.insert(action.id, action.state);
                         let (subject, _) = crate::agent_ui::subject(&action);
@@ -698,6 +710,7 @@ impl TuiApp {
         self.request_id += 1;
         self.stats = GenerationStats::default();
         self.started = Some(Instant::now());
+        self.seen.clear();
         self.logged.clear();
         self.reply_chat = self.store.active;
         self.scroll = 0;
@@ -1160,6 +1173,9 @@ impl TuiApp {
             Field::Language => if crate::i18n::english() { "English".into() } else { "Русский".into() },
             Field::Layout => self.prefs.mode.label().into(),
             Field::Theme => self.theme_label(),
+            Field::Font if !self.own_window => tr("set by the terminal").into(),
+            Field::Font if self.prefs.font == super::look::Font::Cascadia && !self.braille => crate::lformat!("{} — not installed", self.prefs.font.label()),
+            Field::Font => self.prefs.font.label().into(),
             Field::ResetView => tr("Enter — scale, layout, theme, mouse and window size back to defaults").into(),
             Field::Mouse => if self.prefs.mouse { tr("on (turn off to select text with the mouse)") } else { tr("off") }.into(),
         }
@@ -1184,6 +1200,7 @@ impl TuiApp {
             Field::Language => "Interface language",
             Field::Layout => "Terminal layout",
             Field::Theme => "Terminal theme",
+            Field::Font => "Terminal font",
             Field::Mouse => "Mouse control",
             Field::ResetView => "Reset terminal view",
         })
@@ -1238,6 +1255,10 @@ impl TuiApp {
                 self.prefs.theme = all[(at + step).rem_euclid(all.len() as i32) as usize];
                 return self.save_prefs();
             }
+            Field::Font => {
+                self.prefs.font = self.prefs.font.other();
+                return self.save_prefs();
+            }
             Field::Mouse => {
                 self.prefs.mouse = !self.prefs.mouse;
                 return self.save_prefs();
@@ -1284,7 +1305,7 @@ impl TuiApp {
                 self.editing = Some(Editing { field, cursor: text.len(), text });
                 return;
             }
-            Field::Model | Field::Temperature | Field::MaxTokens | Field::Thinking | Field::Language | Field::Layout | Field::Theme | Field::Mouse => {
+            Field::Model | Field::Temperature | Field::MaxTokens | Field::Thinking | Field::Language | Field::Layout | Field::Theme | Field::Font | Field::Mouse => {
                 return self.adjust(field, 1);
             }
             Field::ResetView => return self.reset_view(),
@@ -1382,6 +1403,21 @@ pub(crate) mod tests {
         app.activate(Field::ResetView);
         assert_eq!(app.prefs, Prefs { font_base: 16, ..Prefs::default() });
         assert_eq!(Prefs::load(&prefs_path(&app.data_file)).scale, 1.0, "tui.json holds the defaults");
+    }
+
+    #[test]
+    fn the_font_switches_and_says_when_it_is_missing() {
+        use crate::tui::look::Font;
+        let mut app = app();
+        assert_eq!(app.value(Field::Font), "set by the terminal", "someone else's window");
+        app.own_window = true;
+        assert!(app.value(Field::Font).contains("not installed"));
+        app.braille = true;
+        assert_eq!(app.value(Field::Font), "Cascadia Mono");
+        app.activate(Field::Font);
+        assert_eq!(Prefs::load(&prefs_path(&app.data_file)).font, Font::Console);
+        app.adjust(Field::Font, -1);
+        assert_eq!(app.prefs.font, Font::Cascadia);
     }
 
     #[test]

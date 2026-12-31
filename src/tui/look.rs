@@ -24,7 +24,35 @@ pub(crate) struct Palette {
     pub select: Color,
 }
 
+/// `a` with `share` of `b` in it; the terminal's own colours do not mix.
+fn mix(a: Color, b: Color, share: f32) -> Color {
+    let (Color::Rgb(r, g, b_), Color::Rgb(r2, g2, b2)) = (a, b) else { return Color::Reset };
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * share).round() as u8;
+    Color::Rgb(m(r, r2), m(g, g2), m(b_, b2))
+}
+
 impl Palette {
+    /// The band under code: between the background and the bars.
+    pub fn code_bg(&self) -> Color {
+        mix(self.bg, self.panel, 0.55)
+    }
+    /// The band under a diff's added or removed line.
+    pub fn tint(&self, color: Color) -> Color {
+        mix(self.bg, color, 0.14)
+    }
+    /// `base` lit up towards the text's colour by `share`.
+    pub fn glow(&self, base: Color, share: f32) -> Color {
+        match (base, self.fg) {
+            (Color::Rgb(..), Color::Rgb(..)) => mix(base, self.fg, share.clamp(0.0, 1.0)),
+            _ if share > 0.5 => self.fg,
+            _ => base,
+        }
+    }
+    /// Text on a filled button or badge.
+    pub fn ink(&self) -> Color {
+        if self.bg == Color::Reset { Color::Black } else { self.bg }
+    }
+
     /// A window theme's colours in the terminal: its raised surface for the
     /// bars, its link colour for code, between its accent and danger
     /// colours for warnings.
@@ -242,6 +270,29 @@ impl Tab {
     }
 }
 
+/// The font of loc.ai's own console window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) enum Font {
+    /// Has the braille spinner; Windows' usual Consolas does not.
+    #[default]
+    Cascadia,
+    /// The one the console opens with.
+    Console,
+}
+
+impl Font {
+    pub const CASCADIA: &'static str = "Cascadia Mono";
+    pub fn label(self) -> &'static str {
+        match self {
+            Font::Cascadia => Font::CASCADIA,
+            Font::Console => tr("the console's own"),
+        }
+    }
+    pub fn other(self) -> Font {
+        if self == Font::Cascadia { Font::Console } else { Font::Cascadia }
+    }
+}
+
 /// The text mode's own settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -250,6 +301,7 @@ pub(crate) struct Prefs {
     pub theme: Theme,
     /// Clicks and the wheel go to loc.ai; off, the terminal selects text.
     pub mouse: bool,
+    pub font: Font,
     /// The console window rect [x, y, width, height] at the last close;
     /// an old tui.json without the key loads as None.
     #[serde(default)]
@@ -271,7 +323,7 @@ fn default_scale() -> f32 {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { mode: Mode::Workspace, theme: Theme::Gruvbox, mouse: true, rect: None, scale: 1.0, font_base: 0 }
+        Self { mode: Mode::Workspace, theme: Theme::Gruvbox, mouse: true, font: Font::default(), rect: None, scale: 1.0, font_base: 0 }
     }
 }
 
@@ -314,6 +366,8 @@ mod tests {
             assert!(contrast(p.muted, p.bg) >= 3.0, "{theme:?}: dim text");
             assert!(contrast(p.accent, p.bg) >= 3.0, "{theme:?}: accent");
             assert!(contrast(p.fg, p.panel) >= 4.5, "{theme:?}: bars");
+            assert!(contrast(p.fg, p.code_bg()) >= 4.5, "{theme:?}: code");
+            assert!(contrast(p.green, p.tint(p.green)) >= 2.5 && contrast(p.red, p.tint(p.red)) >= 2.5, "{theme:?}: diffs");
         }
     }
 
@@ -322,7 +376,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("locai-tui-prefs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tui.json");
-        let prefs = Prefs { mode: Mode::Developer, theme: Theme::Nord, mouse: false, rect: Some([10, 20, 120, 40]), scale: 1.2, font_base: 16 };
+        let prefs = Prefs { mode: Mode::Developer, theme: Theme::Nord, mouse: false, font: Font::Console, rect: Some([10, 20, 120, 40]), scale: 1.2, font_base: 16 };
         prefs.save(&path);
         assert_eq!(Prefs::load(&path), prefs);
         assert_eq!(Prefs::load(&path).rect, Some([10, 20, 120, 40]), "the window rect survives a save/load round-trip");

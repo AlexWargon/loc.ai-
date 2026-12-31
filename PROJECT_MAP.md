@@ -44,6 +44,8 @@ This file is a quick reference for the code structure. Use it to avoid studying 
   - `mod.rs` — entry, its own console window (the release exe has none), terminal, main loop
   - `app.rs` — `TuiApp`: chats, input, model, replies, agent approvals, settings; keys and events
   - `view.rs` — drawing with ratatui; `text.rs` — wrapping, input editing, chat → lines
+  - `anim.rs` — the moving marks of agent actions, by the time since the answer began
+  - `markdown.rs` — an answer's Markdown → styled lines (headings, lists, tables, code)
 
 ### Utility Modules
 

@@ -7,8 +7,10 @@
 //! `app` holds the state and what keys and events do, `view` draws it,
 //! `text` wraps and edits text. Only this file touches the terminal.
 
+mod anim;
 pub(crate) mod app;
 mod look;
+mod markdown;
 mod text;
 mod view;
 
@@ -43,6 +45,7 @@ pub(crate) fn run(root: PathBuf, data_file: PathBuf, store: Store, lock: std::fs
         previous(info);
     }));
     let result = setup().and_then(|mut terminal| {
+        let app = &mut app;
         // In loc.ai's own console window the header is the title bar.
         let window = frame::Window::own();
         app.own_window = window.is_some();
@@ -60,14 +63,15 @@ pub(crate) fn run(root: PathBuf, data_file: PathBuf, store: Store, lock: std::fs
             app.prefs.font_base = base;
             app.save_prefs();
         }
-        apply_console_scale(app.prefs.font_base, app.prefs.scale);
+        let first_face = console_face();
+        app.braille = apply_font(app, &first_face);
         // Back to the size and place it had when it last closed.
         if let (Some(window), Some(rect)) = (window.as_ref(), app.prefs.rect) {
             window.restore_rect(rect);
         }
-        let result = event_loop(&mut terminal, &mut app, window);
+        let result = event_loop(&mut terminal, app, window, &first_face);
         // Leave the console at its base font, so the next start begins there.
-        apply_console_scale(app.prefs.font_base, 1.0);
+        apply_console_font(app.prefs.font_base, 1.0, if app.own_window { &first_face } else { "" });
         result
     });
     restore();
@@ -158,11 +162,56 @@ fn current_font_height(_: f32) -> i32 {
     0
 }
 
+/// The chosen font and scale; whether braille shows in what came out. Only
+/// loc.ai's own window changes its font. A font that is not installed gives
+/// the console's first one, not whatever Windows puts in its place.
+fn apply_font(app: &app::TuiApp, first_face: &str) -> bool {
+    let (base, scale) = (app.prefs.font_base, app.prefs.scale);
+    if !app.own_window {
+        apply_console_font(base, scale, "");
+    } else if app.prefs.font == look::Font::Cascadia {
+        apply_console_font(base, scale, look::Font::CASCADIA);
+        if console_face() != look::Font::CASCADIA {
+            apply_console_font(base, scale, first_face);
+        }
+    } else {
+        apply_console_font(base, scale, first_face);
+    }
+    has_braille(&console_face(), std::env::var_os("WT_SESSION").is_some())
+}
+
+/// Windows Terminal takes missing characters from other fonts; the classic
+/// console shows boxes, and of Windows' console fonts only Cascadia has them.
+fn has_braille(face: &str, windows_terminal: bool) -> bool {
+    cfg!(not(windows)) || windows_terminal || face.starts_with("Cascadia")
+}
+
+/// The name of the console's font; empty if unknown.
+#[cfg(windows)]
+fn console_face() -> String {
+    use windows_sys::Win32::System::Console::{CONSOLE_FONT_INFOEX, GetCurrentConsoleFontEx, GetStdHandle, STD_OUTPUT_HANDLE};
+    // SAFETY: plain Win32 calls; `font` outlives them.
+    unsafe {
+        let mut font: CONSOLE_FONT_INFOEX = std::mem::zeroed();
+        font.cbSize = std::mem::size_of::<CONSOLE_FONT_INFOEX>() as u32;
+        if GetCurrentConsoleFontEx(GetStdHandle(STD_OUTPUT_HANDLE), 0, &mut font) == 0 {
+            return String::new();
+        }
+        let name = font.FaceName;
+        String::from_utf16_lossy(&name[..name.iter().position(|c| *c == 0).unwrap_or(name.len())])
+    }
+}
+#[cfg(not(windows))]
+fn console_face() -> String {
+    String::new()
+}
+
 /// The console's font at `scale` times `base` (the font height at scale 1):
 /// the text scale of Ctrl + wheel, kept in tui.json. A console without a
 /// settable font (a terminal someone started loc.ai in) keeps its own.
+/// An empty `face` keeps the font and changes its size only.
 #[cfg(windows)]
-fn apply_console_scale(base: i32, scale: f32) {
+fn apply_console_font(base: i32, scale: f32, face: &str) {
     use windows_sys::Win32::System::Console::{CONSOLE_FONT_INFOEX, GetCurrentConsoleFontEx, GetStdHandle, SetCurrentConsoleFontEx, STD_OUTPUT_HANDLE};
     // SAFETY: plain Win32 calls; `font` outlives them.
     unsafe {
@@ -173,15 +222,25 @@ fn apply_console_scale(base: i32, scale: f32) {
             return;
         }
         let h = scaled_font_height(base, scale);
-        if h <= 0 || h == font.dwFontSize.Y as i32 {
+        let mut name = [0u16; 32];
+        for (to, from) in name[..31].iter_mut().zip(face.encode_utf16()) {
+            *to = from;
+        }
+        let same_face = face.is_empty() || name == font.FaceName;
+        if h <= 0 || h == font.dwFontSize.Y as i32 && same_face {
             return;
         }
         font.dwFontSize.Y = h as i16;
+        if !same_face {
+            font.FaceName = name;
+            // The new font's own width for that height.
+            font.dwFontSize.X = 0;
+        }
         SetCurrentConsoleFontEx(out, 0, &font);
     }
 }
 #[cfg(not(windows))]
-fn apply_console_scale(_: i32, _: f32) {}
+fn apply_console_font(_: i32, _: f32, _: &str) {}
 
 fn setup() -> Result<Terminal<CrosstermBackend<io::Stdout>>, String> {
     enable_raw_mode().map_err(|e| crate::lformat!("The terminal did not switch mode: {}", e))?;
@@ -199,10 +258,10 @@ fn restore() {
     let _ = io::stdout().flush();
 }
 
-fn event_loop(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut app::TuiApp, window: Option<frame::Window>) -> Result<(), String> {
+fn event_loop(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut app::TuiApp, window: Option<frame::Window>, first_face: &str) -> Result<(), String> {
     let mut mouse = false;
     let mut painted = None;
-    let mut applied_scale = app.prefs.scale;
+    let mut applied = (app.prefs.scale, app.prefs.font);
     loop {
         if let Some(window) = &window {
             // The console puts its scroll bars back when it resizes.
@@ -254,10 +313,10 @@ fn event_loop(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut a
                 break;
             }
         }
-        // Ctrl + wheel changed the text scale: the console font follows.
-        if app.prefs.scale != applied_scale {
-            applied_scale = app.prefs.scale;
-            apply_console_scale(app.prefs.font_base, applied_scale);
+        // Ctrl + wheel or the settings changed the text: the console follows.
+        if (app.prefs.scale, app.prefs.font) != applied {
+            applied = (app.prefs.scale, app.prefs.font);
+            app.braille = apply_font(app, first_face);
         }
     }
 }
@@ -648,7 +707,14 @@ mod frame {
 
 #[cfg(test)]
 mod tests {
-    use super::scaled_font_height;
+    use super::{has_braille, scaled_font_height};
+
+    #[test]
+    #[cfg(windows)]
+    fn the_spinner_needs_a_font_with_braille() {
+        assert!(has_braille("Cascadia Mono", false) && has_braille("Consolas", true));
+        assert!(!has_braille("Consolas", false) && !has_braille("", false));
+    }
 
     #[test]
     fn the_font_height_is_the_base_times_the_scale_rounded() {
